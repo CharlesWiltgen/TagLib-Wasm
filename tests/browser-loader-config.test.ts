@@ -44,7 +44,9 @@ describe("browser module loader", () => {
     );
 
     factory.mockResolvedValueOnce({});
-    await expect(loadTagLibModule()).rejects.toThrow(/property spellings/);
+    await expect(loadTagLibModule()).rejects.toThrow(
+      /another version of TagLib-Wasm/,
+    );
   });
 
   it("maps .wasm requests to wasmUrl and leaves other files alone", async () => {

@@ -6,17 +6,13 @@
  */
 
 import type { LoadTagLibOptions } from "./loader-types.ts";
-import { describeNonWasmBinary } from "./loader-types.ts";
+import { assertWasmSource } from "./loader-types.ts";
+import { loadEmscriptenModule } from "./emscripten-loader.ts";
 import type { TagLibModule } from "../wasm.ts";
-import {
-  EnvironmentError,
-  errorMessage,
-  TagLibInitializationError,
-} from "../errors/classes.ts";
+import { taglibError } from "../errors/base.ts";
+import { startupError } from "../errors/unexpected-error.ts";
 import { isDenoCompiled } from "./deno-detect.ts";
 import { checkNodeVersion } from "./detector.ts";
-import { configureEmscriptenModule } from "./instantiate-wasm.ts";
-import { withPropertySpellings } from "./property-spellings.ts";
 
 /** Validate backend/version preconditions before loading. */
 function validateLoadPreconditions(options?: LoadTagLibOptions): void {
@@ -29,34 +25,14 @@ function validateLoadPreconditions(options?: LoadTagLibOptions): void {
   const nodeVersion = typeof node === "string" ? node : undefined;
   const versionError = checkNodeVersion(nodeVersion);
   if (versionError) {
-    throw new EnvironmentError("Node.js", versionError, "WASI support");
-  }
-
-  if (options?.forceWasmType === "wasi" && options?.wasmBinary) {
-    throw new TagLibInitializationError(
-      "wasmBinary is not supported by the WASI backend: it loads from a " +
-        "filesystem path or URL. Use wasmUrl, or omit forceWasmType to " +
-        "use the Emscripten backend",
-      { forceWasmType: "wasi" },
+    throw taglibError(
+      "ENVIRONMENT",
+      versionError,
+      {},
+      { operation: "initialize" },
     );
   }
-
-  if (options?.forceWasmType === "wasi" && options?.wasmModule) {
-    throw new TagLibInitializationError(
-      "wasmModule is not supported by the WASI backend: it uses the " +
-        "Emscripten backend only. Omit forceWasmType or use wasmUrl",
-      { forceWasmType: "wasi" },
-    );
-  }
-
-  if (options?.wasmBinary) {
-    const problem = describeNonWasmBinary(options.wasmBinary);
-    if (problem) {
-      throw new TagLibInitializationError(problem, {
-        byteLength: options.wasmBinary.byteLength,
-      });
-    }
-  }
+  assertWasmSource(options);
 }
 
 /** Deno compile: load the embedded Wasm, or warn and use the default path. */
@@ -70,7 +46,7 @@ async function loadDenoCompiled(
         "Include taglib-web.wasm with: deno compile --include taglib-web.wasm",
     );
   }
-  return loadBufferModeTagLibModule({
+  return loadEmscriptenModule({
     ...options,
     forceWasmType: "emscripten",
     ...(wasmBinary ? { wasmBinary } : {}),
@@ -102,19 +78,12 @@ async function loadUnified(options?: LoadTagLibOptions): Promise<TagLibModule> {
     // An explicit backend choice must fail loudly: silently serving the other
     // backend masks backend-specific bugs (taglib-3o4). Auto mode keeps the
     // fallback for resilience.
-    if (options?.forceWasmType === "wasi") {
-      throw new TagLibInitializationError(
-        `WASI backend failed to load: ${errorMessage(error)}. ` +
-          `forceWasmType is "wasi", so the Emscripten fallback was not attempted`,
-        { cause: error, forceWasmType: "wasi" },
-      );
-    }
+    const failure = startupError(error);
+    if (options?.forceWasmType === "wasi") throw failure;
     console.warn(
-      `[TagLib] Unified loader failed, falling back to buffer mode: ${errorMessage(
-        error,
-      )}`,
+      `[TagLib] Unified loader failed, falling back to buffer mode: ${failure.message}`,
     );
-    return loadBufferModeTagLibModule(options || {});
+    return loadEmscriptenModule(options);
   }
 }
 
@@ -169,43 +138,10 @@ export async function loadTagLibModule(
   }
 
   if (options?.forceWasmType === "emscripten") {
-    return loadBufferModeTagLibModule(options);
+    return loadEmscriptenModule(options);
   }
 
   return loadUnified(options);
-}
-
-/**
- * Emscripten-only module loader for buffer mode (in-memory I/O).
- * Used for fallback compatibility and when forceWasmType is "emscripten".
- *
- * @internal
- */
-async function loadBufferModeTagLibModule(
-  options: LoadTagLibOptions,
-): Promise<TagLibModule> {
-  let createTagLibModule;
-  try {
-    const module = await import("../../build/taglib-wrapper.js");
-    createTagLibModule = module.default;
-  } catch {
-    try {
-      const module = await import("../../dist/taglib-wrapper.js");
-      createTagLibModule = module.default;
-    } catch {
-      throw new TagLibInitializationError(
-        "Could not load taglib-wrapper.js from either ./build or ./dist",
-      );
-    }
-  }
-
-  const moduleConfig = configureEmscriptenModule(
-    options,
-    () => new URL("../../build/taglib-web.wasm", import.meta.url),
-  );
-
-  const module = await createTagLibModule(moduleConfig);
-  return withPropertySpellings(module as TagLibModule);
 }
 
 /** @internal Try to load embedded Wasm from the default path. */

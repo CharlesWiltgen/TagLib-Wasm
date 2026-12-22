@@ -34,19 +34,21 @@ import type {
   ContainerFormat,
   MpegAudioProperties,
 } from "../types.ts";
-import { taglibError } from "../errors/base.ts";
+import { type TagLibError, taglibError } from "../errors/base.ts";
+import { unexpectedError } from "../errors/unexpected-error.ts";
 import { type NativeCall, nativeError } from "../runtime/native-error.ts";
 import { isBitrateMode } from "../utils/bitrate-mode.ts";
 
 /**
  * The public error of what a raw call threw: the C++ code gives its failures a
- * `nativeCode` (build/taglib_embind.cpp throw_native_error). Others pass unchanged.
+ * `nativeCode` (build/taglib_embind.cpp throw_native_error). Anything else is a trap, or an exception
+ * that the C++ code did not catch.
  */
-function publicError(error: unknown, call: NativeCall): unknown {
+function publicError(error: unknown, call: NativeCall): TagLibError {
   const code = (error as { nativeCode?: unknown } | null)?.nativeCode;
   return typeof code === "number"
     ? nativeError(code, (error as Error).message, call)
-    : error;
+    : unexpectedError(error, call.operation);
 }
 
 /** What a failed call says of its input; a load gives the size of the audio. */

@@ -10,6 +10,11 @@ import { isTagLibError, TagLibError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
+import {
+  type EmbindFileHandle,
+  wrapEmbindHandle,
+} from "../src/taglib/embind-adapter.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 
@@ -286,4 +291,42 @@ describe("a file that is no longer usable", () => {
       });
     }
   }
+});
+
+describe("a trap of the Wasm module", () => {
+  const trap = async (run: () => unknown) => {
+    try {
+      await run();
+    } catch (error) {
+      const { code, cause } = error as TagLibError;
+      return { code, trapped: cause instanceof WebAssembly.RuntimeError };
+    }
+    return undefined;
+  };
+  const expected = { code: "INTERNAL", trapped: true };
+
+  it("[wasi] is INTERNAL, with the trap as its cause", async () => {
+    using wasi = await loadWasiHost({ wasmPath: "build/taglib-wasi.wasm" });
+    expect(
+      await trap(() => wasi.tl_live_open_buffer(0xfffffff0, 4096, 0)),
+    ).toStrictEqual(expected);
+  });
+
+  it("[emscripten] is INTERNAL, with the trap as its cause", async () => {
+    const handle = wrapEmbindHandle({
+      getFormat() {
+        throw new WebAssembly.RuntimeError("unreachable");
+      },
+    } as unknown as EmbindFileHandle);
+    expect(await trap(() => handle.getFormat())).toStrictEqual(expected);
+  });
+});
+
+describe("what is no TagLib module", () => {
+  it("is refused when the TagLib object is made", async () => {
+    expect(await told(() => new TagLib({} as never))).toMatchObject({
+      code: "INVALID_ARGUMENT",
+      details: { argument: "module" },
+    });
+  });
 });

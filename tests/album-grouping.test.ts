@@ -7,6 +7,7 @@
  * compilation, error paths.
  */
 
+import { taglibError } from "../src/errors/base.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -53,7 +54,8 @@ function okFile(path: string, tags: TagSeed = {}): FolderScanItem {
 }
 
 function errorFile(path: string): FolderScanItem {
-  return { status: "error", path, error: new Error("boom") };
+  const error = taglibError("INVALID_FORMAT", "boom", {});
+  return { status: "error", path, error };
 }
 
 /** Build a scan from [path, tags?] pairs. */
@@ -968,7 +970,7 @@ describe("error paths", () => {
     );
     expect(result.errors.length).toStrictEqual(1);
     expect(result.errors[0].path).toStrictEqual(R("Album/broken.flac"));
-    expect(result.errors[0].error.message).toStrictEqual("boom");
+    expect(result.errors[0].error.code).toStrictEqual("INVALID_FORMAT");
     expect(albumByTitle(result, "Album").items.length).toStrictEqual(2);
   });
 });

@@ -1,4 +1,4 @@
-import { atPath } from "../errors/base.ts";
+import { atPath, taglibError } from "../errors/base.ts";
 import type { TagLibModule, WasmModule } from "../wasm.ts";
 import type {
   AudioFileInput,
@@ -12,7 +12,7 @@ import {
   isNamedAudioInput,
   type NamedAudioInput,
 } from "../types/audio-formats.ts";
-import { FileOperationError, TagLibInitializationError } from "../errors.ts";
+import { fileChanged } from "../errors/file-error.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { mergeTagUpdates } from "../utils/tag-mapping.ts";
 import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
@@ -30,6 +30,12 @@ import { saveToFileWithTargetExpectation } from "./audio-file-impl.ts";
 import { VERSION } from "../version.ts";
 
 const tagLibModules = new WeakMap<TagLib, TagLibModule>();
+
+function moduleOf(taglib: TagLib): TagLibModule {
+  const module = tagLibModules.get(taglib);
+  if (module !== undefined) return module;
+  throw taglibError("INTERNAL", "This TagLib object has no Wasm module", {});
+}
 
 async function openWithModule(
   module: TagLibModule,
@@ -50,13 +56,6 @@ async function openInput(
   options: OpenOptions | undefined,
   expectedIdentity: FileIdentity | undefined,
 ): Promise<AudioFile> {
-  if (!module.createFileHandle) {
-    throw new TagLibInitializationError(
-      "TagLib module not properly initialized: createFileHandle not found. " +
-        "Make sure the module is fully loaded before calling open.",
-    );
-  }
-
   const createHandle = () => module.createFileHandle();
   const actualInput = isNamedAudioInput(input) ? input.data : input;
   const filenameHint = isNamedAudioInput(input)
@@ -101,20 +100,13 @@ async function openInput(
  * captured by the caller (used by utilities that must verify the descriptor
  * against an earlier read of the same path).
  */
-export function openWithExpectedIdentity(
+export async function openWithExpectedIdentity(
   taglib: TagLib,
   input: string,
   expectedIdentity: FileIdentity,
   options?: OpenOptions,
 ): Promise<AudioFile> {
-  const module = tagLibModules.get(taglib);
-  if (module === undefined) {
-    return Promise.reject(
-      new TagLibInitializationError(
-        "TagLib instance is not bound to an initialized module",
-      ),
-    );
-  }
+  const module = moduleOf(taglib);
   return openWithModule(module, input, options, expectedIdentity);
 }
 
@@ -138,17 +130,12 @@ export async function openWithDestinationExpectation(
       options,
     );
   }
-  const module = tagLibModules.get(taglib);
-  if (module === undefined) {
-    throw new TagLibInitializationError(
-      "TagLib instance is not bound to an initialized module",
-    );
-  }
+  const module = moduleOf(taglib);
   if (resolveFileIdentity(boundPath) !== undefined) {
-    throw new FileOperationError(
-      "write",
-      `${boundPath} changed before it could be opened. Nothing was written`,
+    throw fileChanged(
       boundPath,
+      "It was created before it could be opened",
+      "open",
     );
   }
   return openWithModule(module, boundPath, options);
@@ -164,18 +151,7 @@ export function openPrivateBufferWithHint(
   filenameHint: string | undefined,
   identity: FileIdentity | undefined,
 ): AudioFile {
-  const module = tagLibModules.get(taglib);
-  if (module === undefined) {
-    throw new TagLibInitializationError(
-      "TagLib instance is not bound to an initialized module",
-    );
-  }
-  if (!module.createFileHandle) {
-    throw new TagLibInitializationError(
-      "TagLib module not properly initialized: createFileHandle not found. " +
-        "Make sure the module is fully loaded before calling open.",
-    );
-  }
+  const module = moduleOf(taglib);
   return openPrivateBuffer(module, bytes, filenameHint, identity, () =>
     module.createFileHandle(),
   );
@@ -189,6 +165,13 @@ export class TagLib {
 
   constructor(module: WasmModule) {
     this.module = module as TagLibModule;
+    if (typeof this.module?.createFileHandle !== "function") {
+      throw taglibError(
+        "INVALID_ARGUMENT",
+        "new TagLib() takes what loadTagLibModule() resolves. TagLib.initialize() does both",
+        { argument: "module" },
+      );
+    }
     tagLibModules.set(this, this.module);
   }
 

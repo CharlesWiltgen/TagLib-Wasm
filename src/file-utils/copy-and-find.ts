@@ -1,4 +1,5 @@
-import { MetadataError } from "../errors/classes.ts";
+import type { Picture } from "../types.ts";
+import { coverOf, readPictures } from "../simple/picture-operations.ts";
 import {
   withAudioFileSave,
   withAudioFileWithIdentity,
@@ -20,8 +21,8 @@ import {
  * @param sourcePath - Path to source audio file
  * @param targetPath - Path to target audio file (modified in place)
  * @param options - Copy options
- * @returns Promise that resolves when cover art is copied
- * @throws Error if source has no cover art
+ * @returns How many pictures the target now holds from the copy. With `0` there was
+ *   nothing to copy, or the target cannot hold it, and the target is as it was
  *
  * @example
  * ```typescript
@@ -38,7 +39,7 @@ export async function copyCoverArt(
   options: {
     copyAll?: boolean;
   } = {},
-): Promise<void> {
+): Promise<number> {
   // Bind both paths and capture BOTH generations before the first await so a
   // source retarget while TagLib initializes cannot supply another file's art.
   const boundSource = resolveAbsolutePath(sourcePath);
@@ -58,46 +59,24 @@ export async function copyCoverArt(
     (audioFile) => audioFile.getPictures(),
     { partial: false },
   );
-  if (options.copyAll) {
-    if (pictures.length === 0) {
-      throw new MetadataError("read", `No pictures found. Path: ${sourcePath}`);
-    }
-    const modifiedBuffer = await withAudioFileSave(
-      boundTarget,
-      (audioFile) => audioFile.setPictures(pictures),
-      identity,
-    );
-    await publishExistingFile(
-      boundTarget,
-      modifiedBuffer,
-      destinationExpectation,
-    );
-    return;
-  }
-  const coverPicture =
-    pictures.find((picture) => picture.type === "FrontCover") ?? pictures[0];
-  if (!coverPicture) {
-    throw new MetadataError("read", `No cover art found. Path: ${sourcePath}`);
-  }
-  const modifiedBuffer = await withAudioFileSave(
+  const copied = options.copyAll ? pictures : asFrontCover(coverOf(pictures));
+  if (copied.length === 0) return 0;
+  const bytes = await withAudioFileSave(
     boundTarget,
-    (audioFile) => {
-      audioFile.setPictures([
-        {
-          mimeType: coverPicture.mimeType,
-          data: coverPicture.data,
-          type: "FrontCover",
-          description: "Front Cover",
-        },
-      ]);
-    },
+    (audioFile) => audioFile.setPictures(copied),
     identity,
   );
-  await publishExistingFile(
-    boundTarget,
-    modifiedBuffer,
-    destinationExpectation,
-  );
+  const held = (await readPictures({ name: targetPath, data: bytes })).length;
+  if (held > 0) {
+    await publishExistingFile(boundTarget, bytes, destinationExpectation);
+  }
+  return held;
+}
+
+function asFrontCover(cover: Picture | undefined): Picture[] {
+  if (cover === undefined) return [];
+  const { mimeType, data } = cover;
+  return [{ mimeType, data, type: "FrontCover", description: "Front Cover" }];
 }
 
 async function fileExists(path: string): Promise<boolean> {

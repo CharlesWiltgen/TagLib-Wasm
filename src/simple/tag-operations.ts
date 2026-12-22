@@ -9,7 +9,8 @@ import type {
   TagWriteResult,
 } from "../types.ts";
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
-import { FileOperationError, MetadataError } from "../errors.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import { taglibError } from "../errors/base.ts";
 
 import { BaseAudioFileImpl } from "../taglib/audio-file-base.ts";
 import { carriesId3v2 } from "../taglib/id3v2-frames.ts";
@@ -102,9 +103,10 @@ export async function applyTagsToFile(
   options?: PropertyWriteOptions,
 ): Promise<TagWriteResult> {
   if (typeof file !== "string") {
-    throw new FileOperationError(
-      "save",
-      "applyTagsToFile requires a file path string to save changes",
+    throw invalidArgument(
+      "file",
+      "applyTagsToFile() takes the path of a file. Use applyTags() for data",
+      { operation: "applyTagsToFile" },
     );
   }
 
@@ -130,10 +132,11 @@ export async function readProperties(
   return withAudioFile(bindPath(file), (audioFile) => {
     const props = audioFile.audioProperties();
     if (!props) {
-      throw new MetadataError(
-        "read",
-        "File may not contain valid audio data",
-        "audioProperties",
+      throw taglibError(
+        "INVALID_FORMAT",
+        "It has no audio properties, so it may hold no audio",
+        {},
+        { operation: "readProperties" },
       );
     }
     return props;

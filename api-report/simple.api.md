@@ -52,14 +52,14 @@ export interface AudioProperties {
 }
 
 // @public
-export type BatchItem<T> = {
+export type BatchItem<T, E extends Error = TagLibError> = {
     status: "ok";
     path: string;
     data: T;
 } | {
     status: "error";
     path: string;
-    error: Error;
+    error: E;
 };
 
 // @public
@@ -74,11 +74,11 @@ export interface BatchOptions {
 }
 
 // @public
-export interface BatchResult<T> {
+export interface BatchResult<T, E extends Error = TagLibError> {
     // (undocumented)
     duration: number;
     // (undocumented)
-    items: BatchItem<T>[];
+    items: BatchItem<T, E>[];
 }
 
 // @public
@@ -96,7 +96,7 @@ export function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 // Warning: (ae-forgotten-export) The symbol "AudioFile" needs to be exported by the entry point simple.d.ts
 //
 // @public
-export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => void, options?: BatchOptions): Promise<BatchResult<void>>;
+export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => void, options?: BatchOptions): Promise<BatchResult<void, Error>>;
 
 // @public
 export interface ExtendedTag extends Tag {

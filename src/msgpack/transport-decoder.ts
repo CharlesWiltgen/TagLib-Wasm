@@ -13,6 +13,7 @@
  * instead of silently restoring BOM stripping.
  */
 
+import { taglibError } from "../errors/base.ts";
 import { DecodeError, Decoder, type DecoderOptions } from "@msgpack/msgpack";
 import { UTF8_DECODER } from "../utils/utf8.ts";
 
@@ -47,8 +48,10 @@ function decoderInternals(decoder: Decoder): DecoderStringInternals {
     "bytes" in candidate &&
     "rawStrings" in candidate;
   if (!compatible) {
-    throw new Error(
-      "@msgpack/msgpack decoder shape is incompatible with the BOM-preserving transport (pinned to 3.1.3): expected decodeString, stateIsMapKey, bytes, pos, rawStrings, maxStrLength, maxBinLength",
+    throw taglibError(
+      "INTERNAL",
+      "This version of @msgpack/msgpack is incompatible: it is not the one that TagLib-Wasm was made for (3.1.3)",
+      {},
     );
   }
   return decoder as unknown as DecoderStringInternals;

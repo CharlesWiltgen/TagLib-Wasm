@@ -350,7 +350,7 @@ describe("canvasToPicture", () => {
     await expectRejects(
       () => canvasToPicture(canvas),
       Error,
-      "Failed to convert canvas to blob",
+      "could not make an image",
     );
   });
 });

@@ -2,38 +2,14 @@ import { detectRuntime, type RuntimeDetectionResult } from "../detector.ts";
 import type { WasiModule } from "../wasi-adapter/types.ts";
 import type { TagLibModule } from "../../wasm.ts";
 import type { UnifiedLoaderOptions, UnifiedTagLibModule } from "./types.ts";
-import { ModuleLoadError } from "./types.ts";
-import { describeNonWasmBinary } from "../loader-types.ts";
+import { assertWasmSource } from "../loader-types.ts";
 import { selectWasmType } from "./module-selection.ts";
 import { loadModule } from "./module-loading.ts";
-
-/** Reject unsupported source/backend combinations before loading. */
-function validateUnifiedOptions(options: UnifiedLoaderOptions): void {
-  if (options.forceWasmType === "wasi" && options.wasmBinary) {
-    throw new ModuleLoadError(
-      "wasmBinary is not supported by the WASI backend: it loads from a " +
-        "filesystem path or URL. Use wasmUrl, or omit forceWasmType to " +
-        "select the Emscripten backend",
-      "wasi",
-    );
-  }
-  if (options.forceWasmType === "wasi" && options.wasmModule) {
-    throw new ModuleLoadError(
-      "wasmModule is not supported by the WASI backend: it uses the " +
-        "Emscripten backend only. Omit forceWasmType or use wasmUrl",
-      "wasi",
-    );
-  }
-  if (options.wasmBinary) {
-    const problem = describeNonWasmBinary(options.wasmBinary);
-    if (problem) throw new ModuleLoadError(problem, "emscripten");
-  }
-}
 
 export async function loadUnifiedTagLibModule(
   options: UnifiedLoaderOptions = {},
 ): Promise<UnifiedTagLibModule> {
-  validateUnifiedOptions(options);
+  assertWasmSource(options);
   const startTime = performance.now();
   const runtime = detectRuntime();
 

@@ -73,7 +73,7 @@ export type TagLibErrorCode = keyof TagLibErrorDetails;
 
 // Warnings were encountered during analysis:
 //
-// src/web-utils/canvas.ts:69:5 - (ae-forgotten-export) The symbol "PictureType" needs to be exported by the entry point web.d.ts
+// src/web-utils/canvas.ts:70:5 - (ae-forgotten-export) The symbol "PictureType" needs to be exported by the entry point web.d.ts
 
 // (No @packageDocumentation comment for this package)
 

@@ -19,6 +19,7 @@
  *   7. singles holds exactly the ok items whose resolved album has one file.
  */
 
+import type { TagLibError } from "../errors/base.ts";
 import { basename } from "../utils/path.ts";
 import type { FolderScanResult } from "./types.ts";
 import type {
@@ -62,10 +63,10 @@ function flatPrefix(
 /** Step 1: split ok items from errors. */
 function normalizeOk(result: FolderScanResult): {
   okItems: OkItem[];
-  errors: Array<{ path: string; error: Error }>;
+  errors: Array<{ path: string; error: TagLibError }>;
 } {
   const okItems: OkItem[] = [];
-  const errors: Array<{ path: string; error: Error }> = [];
+  const errors: Array<{ path: string; error: TagLibError }> = [];
   for (const item of result.items) {
     if (item.status === "ok") {
       okItems.push({ path: item.path, tags: item.tags, metadata: item });

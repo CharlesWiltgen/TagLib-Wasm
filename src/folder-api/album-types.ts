@@ -3,6 +3,7 @@
  * every module in the disc-folder graph must stay Wasm-free (taglib-cd7b).
  */
 
+import type { TagLibError } from "../errors/base.ts";
 import type { AudioFileMetadata } from "./types.ts";
 
 /** Opaque, stable album identity. */
@@ -65,7 +66,7 @@ export interface AlbumGroupingResult {
   /** Ok items not attributable to any album (untagged, no folder title evidence). */
   unmatched: AudioFileMetadata[];
   /** Per-file scan errors, surfaced exactly as the scan produced them. */
-  errors: Array<{ path: string; error: Error }>;
+  errors: Array<{ path: string; error: TagLibError }>;
 }
 
 export interface GroupAlbumsOptions {

@@ -1,3 +1,4 @@
+import { invalidArgument } from "../errors/argument-error.ts";
 import type { Picture, PictureType } from "../types.ts";
 import { applyPictures } from "../simple/index.ts";
 import { dataURLToPicture } from "./data-url.ts";
@@ -81,7 +82,13 @@ export async function canvasToPicture(
     canvas.toBlob(
       (blob) => {
         if (!blob) {
-          reject(new Error("Failed to convert canvas to blob"));
+          reject(
+            invalidArgument(
+              "canvas",
+              "The browser could not make an image of it. It may be empty or too large",
+              { operation: "canvasToPicture" },
+            ),
+          );
           return;
         }
 

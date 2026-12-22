@@ -35,7 +35,7 @@ export interface AlbumGroupingResult {
     albums: AlbumGroup[];
     errors: Array<{
         path: string;
-        error: Error;
+        error: TagLibError;
     }>;
     singles: AudioFileMetadata[];
     unmatched: AudioFileMetadata[];
@@ -109,7 +109,7 @@ export type FolderScanItem = ({
 } & AudioFileMetadata) | {
     status: "error";
     path: string;
-    error: Error;
+    error: TagLibError;
 };
 
 // @public
@@ -177,6 +177,10 @@ export type TagLibErrorCategory =
 //
 // @public
 export type TagLibErrorCode = keyof TagLibErrorDetails;
+
+// Warnings were encountered during analysis:
+//
+// src/folder-api/album-types.ts:69:33 - (ae-forgotten-export) The symbol "TagLibError" needs to be exported by the entry point folder.d.ts
 
 // (No @packageDocumentation comment for this package)
 

@@ -9,6 +9,8 @@ import type {
   TagInput,
   TagWriteResult,
 } from "../types.ts";
+import type { TagLibError } from "../errors/base.ts";
+import { unexpectedError } from "../errors/unexpected-error.ts";
 import { bindPathSafely } from "../utils/file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
 import {
@@ -67,7 +69,7 @@ type TagUpdateTarget = BoundWriteTarget & { update: WriteTagUpdate };
 /** A path binding that failed before any await; carried as a per-input error. */
 type FailedWriteTarget = {
   readonly slot: WriteSlot;
-  readonly error: Error;
+  readonly error: TagLibError;
 };
 
 /**
@@ -89,10 +91,7 @@ function bindTarget(
       destination: destinationOf(captureDestinationExpectation(binding.bound)),
     };
   } catch (error) {
-    return {
-      slot,
-      error: error instanceof Error ? error : new Error(String(error)),
-    };
+    return { slot, error: unexpectedError(error, "write") };
   }
 }
 
@@ -139,14 +138,19 @@ function inOrderPerFile<T extends BoundWriteTarget | FailedWriteTarget>(
  * destination, which is rewritten in place through its verified inode and can
  * expose partial bytes if the write fails partway through.
  */
-async function executeWriteBatch<T extends BoundWriteTarget, D>(
+async function executeWriteBatch<
+  T extends BoundWriteTarget,
+  D,
+  E extends Error,
+>(
   targets: readonly (T | FailedWriteTarget)[],
   options: BatchOptions,
   writer: (
     target: T,
     expectation: PublishExpectation,
   ) => Promise<{ identity: FileIdentity; data: D }>,
-): Promise<BatchResult<D>> {
+  errorOf: (error: unknown) => TagLibError | E,
+): Promise<BatchResult<D, TagLibError | E>> {
   const total = targets.length;
   if (total === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
@@ -160,7 +164,7 @@ async function executeWriteBatch<T extends BoundWriteTarget, D>(
     onProgress,
     signal,
   } = options;
-  const items: BatchItem<D>[] = [];
+  const items: BatchItem<D, TagLibError | E>[] = [];
   let processed = 0;
 
   for (let i = 0; i < targets.length; i += concurrency) {
@@ -179,7 +183,7 @@ async function executeWriteBatch<T extends BoundWriteTarget, D>(
             data: written.data,
           };
         } catch (error) {
-          const err = error instanceof Error ? error : new Error(String(error));
+          const err = errorOf(error);
           items[target.slot.index] = {
             status: "error",
             path: target.slot.displayPath,
@@ -237,6 +241,7 @@ export async function writeTagsBatch(
       );
       return { identity, data: { notStored } };
     },
+    (error): TagLibError => unexpectedError(error, "write"),
   );
 }
 
@@ -256,14 +261,15 @@ export async function writeTagsBatch(
  *   path; changes are saved automatically.
  * @param options - Batch processing options (concurrency, error handling,
  *   progress, abort).
- * @returns A `BatchItem` per file in input order plus total duration in ms.
+ * @returns A `BatchItem` per file in input order plus total duration in ms. An
+ *   item's `error` is a `TagLibError`, or what the mutator threw.
  * @throws If `continueOnError` is `false` and any file fails to process.
  */
 export async function editTagsBatch(
   files: string[],
   mutator: (audioFile: AudioFile, path: string) => void,
   options: BatchOptions = {},
-): Promise<BatchResult<void>> {
+): Promise<BatchResult<void, Error>> {
   return executeWriteBatch(
     bindEditTargets(files),
     options,
@@ -275,5 +281,7 @@ export async function editTagsBatch(
       ),
       data: undefined,
     }),
+    // What the mutator throws is the caller's own.
+    (error) => (error instanceof Error ? error : new Error(String(error))),
   );
 }

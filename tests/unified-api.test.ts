@@ -7,13 +7,11 @@
 
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
-import { TagLibInitializationError } from "../src/errors/classes.ts";
 import { detectRuntime } from "../src/runtime/detector.ts";
 import {
   getRecommendedConfig,
   isWasiAvailable,
   loadUnifiedTagLibModule,
-  ModuleLoadError,
 } from "../src/runtime/unified-loader/index.ts";
 import { loadTagLibModule, TagLib } from "../src/index.ts";
 import { expectRejects } from "./_assert-helpers.ts";
@@ -117,8 +115,8 @@ describe("Unified loader", () => {
           forceWasmType: "wasi",
           wasmBinary: new Uint8Array([1, 2, 3]),
         }),
-      ModuleLoadError,
-      "wasmBinary",
+      "INVALID_ARGUMENT",
+      "wasmUrl",
     );
   });
 
@@ -131,8 +129,8 @@ describe("Unified loader", () => {
           forceWasmType: "wasi",
           wasmUrl: "/nonexistent/path.wasm",
         }),
-      ModuleLoadError,
-      "WASI",
+      "INITIALIZATION",
+      "/nonexistent/path.wasm",
     );
   });
 });
@@ -148,8 +146,8 @@ describe("Main API", () => {
           forceWasmType: "wasi",
           wasmUrl: "/nonexistent/taglib-wasi.wasm",
         }),
-      TagLibInitializationError,
-      "WASI",
+      "INITIALIZATION",
+      "/nonexistent/taglib-wasi.wasm",
     );
   });
 
@@ -160,7 +158,7 @@ describe("Main API", () => {
           forceWasmType: "wasi",
           wasmBinary: new Uint8Array([1, 2, 3]),
         }),
-      TagLibInitializationError,
+      "INVALID_ARGUMENT",
       "wasmBinary",
     );
   });

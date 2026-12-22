@@ -2,11 +2,11 @@ import { dirname, join } from "node:path";
 import { defineConfig } from "vite-plus";
 import type { TsdownPlugin } from "vite-plus/pack";
 
-// Copied from the retired esbuild browser build's redirect plugin — the stub
-// bodies (and their error text) must stay identical.
+const FILE_ERROR = join(import.meta.dirname, "src/errors/file-error.ts");
 const PLATFORM_IO_BROWSER_STUB = `
+  import { noFileSystem } from ${JSON.stringify(FILE_ERROR)};
   export function getPlatformIO() {
-    throw new Error("Filesystem operations are not available in the browser.");
+    throw noFileSystem("open", "A browser has no access to files by path");
   }
   export function _setPlatformIOForTesting() {}
   export function _resetPlatformIO() {}
@@ -242,7 +242,7 @@ export default defineConfig({
         // CI (no dist/) stays green. `warn` keeps the finding visible on both.
         files: [
           "src/runtime/module-loader-browser.ts",
-          "src/runtime/unified-loader/module-loading.ts",
+          "src/runtime/emscripten-loader.ts",
         ],
         rules: {
           "typescript/no-unnecessary-type-assertion": "warn",

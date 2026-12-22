@@ -10,7 +10,6 @@ import {
   setBufferMode,
 } from "../src/simple/index.ts";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 setBufferMode(true);
@@ -61,8 +60,8 @@ describe("applyTagsToFile error paths", () => {
     const buffer = new Uint8Array(100);
     await expectRejects(
       () => applyTagsToFile(buffer as unknown as string, { title: "Test" }),
-      FileOperationError,
-      "requires a file path string",
+      "INVALID_ARGUMENT",
+      "takes the path of a file",
     );
   });
 
@@ -70,8 +69,8 @@ describe("applyTagsToFile error paths", () => {
     const buffer = new ArrayBuffer(100);
     await expectRejects(
       () => applyTagsToFile(buffer as unknown as string, { title: "Test" }),
-      FileOperationError,
-      "requires a file path string",
+      "INVALID_ARGUMENT",
+      "takes the path of a file",
     );
   });
 });

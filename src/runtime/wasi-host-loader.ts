@@ -13,7 +13,8 @@ import {
 } from "./wasi-host.ts";
 import type { FileSystemProvider } from "./wasi-fs-provider.ts";
 import type { WasiModule } from "./wasi-adapter/types.ts";
-import { TagLibError } from "../errors/base.ts";
+import { taglibError } from "../errors/base.ts";
+import { startupError, unexpectedError } from "../errors/unexpected-error.ts";
 import { fileUrlToPath, hostPathForPreopens } from "../utils/path.ts";
 import { isDeno } from "./detector.ts";
 
@@ -21,13 +22,6 @@ export interface WasiHostLoaderConfig {
   wasmPath?: string;
   preopens?: Record<string, string>;
   fs?: FileSystemProvider;
-}
-
-export class WasiHostLoadError extends TagLibError {
-  constructor(message: string, cause?: unknown) {
-    super("WASI_HOST", message, "runtime", { cause });
-    this.name = "WasiHostLoadError";
-  }
 }
 
 async function resolveFs(
@@ -93,7 +87,18 @@ async function instantiateWasi(
   return { instance, memory };
 }
 
+/** Load the WASI backend. A failure of any part is an INITIALIZATION error with its cause. */
 export async function loadWasiHost(
+  config: WasiHostLoaderConfig,
+): Promise<WasiModule & Disposable> {
+  try {
+    return await startWasiHost(config);
+  } catch (error) {
+    throw startupError(error);
+  }
+}
+
+async function startWasiHost(
   config: WasiHostLoaderConfig,
 ): Promise<WasiModule & Disposable> {
   const wasmPath = config.wasmPath ?? defaultWasiPath();
@@ -127,17 +132,13 @@ async function loadWasmBinary(
   if (path.startsWith("http://") || path.startsWith("https://")) {
     const response = await fetch(path);
     if (!response.ok) {
-      throw new WasiHostLoadError(
-        `Failed to fetch Wasm binary: ${response.statusText}`,
+      throw startupError(
+        `${path} gave status ${response.status} ${response.statusText}`,
       );
     }
     return new Uint8Array(await response.arrayBuffer());
   }
-  try {
-    return await fs.readFile(path);
-  } catch (cause) {
-    throw new WasiHostLoadError(`Failed to read Wasm binary: ${path}`, cause);
-  }
+  return fs.readFile(path);
 }
 
 /** Read a NUL-terminated string from guest memory at `ptr`. */
@@ -149,199 +150,61 @@ function readCString(memory: WebAssembly.Memory, ptr: number): string {
   return new TextDecoder().decode(u8.slice(ptr, end));
 }
 
-type MetadataOps = Pick<
-  WasiModule,
-  | "tl_version"
-  | "tl_api_version"
-  | "malloc"
-  | "free"
-  | "tl_get_last_error"
-  | "tl_get_last_error_code"
-  | "tl_clear_error"
->;
+/** The functions of the module that the adapter calls by their own name. */
+const GUEST_FUNCTIONS = [
+  "tl_api_version",
+  "tl_get_last_error",
+  "tl_get_last_error_code",
+  "tl_clear_error",
+  "tl_set_property_spellings",
+  "tl_live_open_buffer",
+  "tl_live_open_buffer_like",
+  "tl_live_open_window",
+  "tl_live_open_window_like",
+  "tl_live_open_path",
+  "tl_live_detach",
+  "tl_live_is_valid",
+  "tl_live_invalidate",
+  "tl_live_is_mp4",
+  "tl_live_dispose",
+  "tl_live_handle_count",
+  "tl_live_get_state",
+  "tl_live_apply_write",
+  "tl_live_set_properties",
+  "tl_live_set_pictures",
+  "tl_live_get_id3v2_frames",
+  "tl_live_holds",
+  "tl_live_strip_id3",
+  "tl_live_save",
+  "tl_live_buffer_size",
+  "tl_live_buffer_ptr",
+] as const satisfies readonly (keyof WasiModule)[];
 
-function createMetadataOps(
+type GuestFunctions = Pick<WasiModule, (typeof GUEST_FUNCTIONS)[number]>;
+
+/**
+ * The function `name` of the module. What it throws is a trap, or an exception that the C++
+ * code did not catch: this is the one place that makes our error of it.
+ */
+function guestFunction(
   exports: WebAssembly.Exports,
-  readCStringAt: (ptr: number) => string,
-): MetadataOps {
-  return {
-    tl_version: () => readCStringAt((exports.tl_version as () => number)()),
-    tl_api_version: () =>
-      exports.tl_api_version ? (exports.tl_api_version as () => number)() : 100,
-    malloc: (size: number) =>
-      (exports.tl_malloc as (size: number) => number)(size),
-    free: (ptr: number) => (exports.tl_free as (ptr: number) => void)(ptr),
-    tl_get_last_error: () => (exports.tl_get_last_error as () => number)(),
-    tl_get_last_error_code: () =>
-      (exports.tl_get_last_error_code as () => number)(),
-    tl_clear_error: () => (exports.tl_clear_error as () => void)(),
-  };
-}
-
-type LiveOps = Pick<
-  WasiModule,
-  | "tl_live_open_buffer"
-  | "tl_live_open_buffer_like"
-  | "tl_live_open_window_like"
-  | "tl_live_open_window"
-  | "tl_live_open_path"
-  | "tl_live_detach"
-  | "tl_live_is_valid"
-  | "tl_live_invalidate"
-  | "tl_live_is_mp4"
-  | "tl_live_dispose"
-  | "tl_live_handle_count"
-  | "tl_set_property_spellings"
-  | "tl_live_get_state"
-  | "tl_live_apply_write"
-  | "tl_live_set_properties"
-  | "tl_live_set_pictures"
-  | "tl_live_get_id3v2_frames"
-  | "tl_live_holds"
-  | "tl_live_strip_id3"
-  | "tl_live_save"
-  | "tl_live_buffer_size"
-  | "tl_live_buffer_ptr"
->;
-
-/** The live handle table. Absent exports mean a binary built before the live
- * model; calling them then fails with a clear message instead of silently
- * falling back to the snapshot. */
-function liveExport<T>(exports: WebAssembly.Exports, name: string): T {
-  const value = exports[name];
-  if (typeof value !== "function") {
-    throw new Error(
-      `This taglib-wasm build has no ${name} export: rebuild build/taglib-wasi.wasm`,
+  name: string,
+): (...args: number[]) => number {
+  const call = exports[name];
+  if (typeof call !== "function") {
+    throw taglibError(
+      "INITIALIZATION",
+      `The Wasm file has no function ${name}, so it is of another version of TagLib-Wasm`,
+      {},
+      { operation: "initialize" },
     );
   }
-  return value as T;
-}
-
-function createLiveOps(exports: WebAssembly.Exports): LiveOps {
-  return {
-    tl_live_open_buffer: (bufPtr, len, filenamePtr) =>
-      liveExport<(b: number, l: number, f: number) => number>(
-        exports,
-        "tl_live_open_buffer",
-      )(bufPtr, len, filenamePtr),
-    tl_live_open_buffer_like: (bufPtr, len, like) =>
-      liveExport<(b: number, l: number, h: number) => number>(
-        exports,
-        "tl_live_open_buffer_like",
-      )(bufPtr, len, like),
-    tl_live_open_window_like: (
-      headPtr,
-      headLen,
-      tailPtr,
-      tailLen,
-      total,
-      like,
-    ) =>
-      liveExport<
-        (
-          h: number,
-          hl: number,
-          t: number,
-          tl: number,
-          s: number,
-          l: number,
-        ) => number
-      >(exports, "tl_live_open_window_like")(
-        headPtr,
-        headLen,
-        tailPtr,
-        tailLen,
-        total,
-        like,
-      ),
-    tl_live_open_window: (
-      headPtr,
-      headLen,
-      tailPtr,
-      tailLen,
-      totalSize,
-      filenamePtr,
-    ) =>
-      liveExport<
-        (
-          h: number,
-          hl: number,
-          t: number,
-          tl: number,
-          total: number,
-          f: number,
-        ) => number
-      >(exports, "tl_live_open_window")(
-        headPtr,
-        headLen,
-        tailPtr,
-        tailLen,
-        totalSize,
-        filenamePtr,
-      ),
-    tl_live_open_path: (pathPtr) =>
-      liveExport<(p: number) => number>(exports, "tl_live_open_path")(pathPtr),
-    tl_live_detach: (handle) =>
-      liveExport<(h: number) => number>(exports, "tl_live_detach")(handle),
-    tl_live_is_valid: (handle) =>
-      liveExport<(h: number) => number>(exports, "tl_live_is_valid")(handle),
-    tl_live_invalidate: (handle) =>
-      liveExport<(h: number) => void>(exports, "tl_live_invalidate")(handle),
-    tl_live_is_mp4: (handle) =>
-      liveExport<(h: number) => number>(exports, "tl_live_is_mp4")(handle),
-    tl_live_dispose: (handle) =>
-      liveExport<(h: number) => void>(exports, "tl_live_dispose")(handle),
-    tl_live_handle_count: () =>
-      liveExport<() => number>(exports, "tl_live_handle_count")(),
-    tl_set_property_spellings: (dataPtr, len) =>
-      liveExport<(d: number, l: number) => number>(
-        exports,
-        "tl_set_property_spellings",
-      )(dataPtr, len),
-    tl_live_get_state: (handle, outSizePtr) =>
-      liveExport<(h: number, o: number) => number>(
-        exports,
-        "tl_live_get_state",
-      )(handle, outSizePtr),
-    tl_live_apply_write: (handle, dataPtr, len) =>
-      liveExport<(h: number, d: number, l: number) => number>(
-        exports,
-        "tl_live_apply_write",
-      )(handle, dataPtr, len),
-    tl_live_set_properties: (handle, dataPtr, len, outSizePtr) =>
-      liveExport<(h: number, d: number, l: number, o: number) => number>(
-        exports,
-        "tl_live_set_properties",
-      )(handle, dataPtr, len, outSizePtr),
-    tl_live_set_pictures: (handle, dataPtr, len) =>
-      liveExport<(h: number, d: number, l: number) => number>(
-        exports,
-        "tl_live_set_pictures",
-      )(handle, dataPtr, len),
-    tl_live_get_id3v2_frames: (handle, idPtr, outSizePtr) =>
-      liveExport<(h: number, i: number, o: number) => number>(
-        exports,
-        "tl_live_get_id3v2_frames",
-      )(handle, idPtr, outSizePtr),
-    tl_live_holds: (handle, whatPtr) =>
-      liveExport<(h: number, w: number) => number>(exports, "tl_live_holds")(
-        handle,
-        whatPtr,
-      ),
-    tl_live_strip_id3: (handle, stripV1, stripV2) =>
-      liveExport<(h: number, v1: number, v2: number) => number>(
-        exports,
-        "tl_live_strip_id3",
-      )(handle, stripV1, stripV2),
-    tl_live_save: (handle, version, id3v1Mode) =>
-      liveExport<(h: number, v: number, m: number) => number>(
-        exports,
-        "tl_live_save",
-      )(handle, version, id3v1Mode),
-    tl_live_buffer_size: (handle) =>
-      liveExport<(h: number) => number>(exports, "tl_live_buffer_size")(handle),
-    tl_live_buffer_ptr: (handle) =>
-      liveExport<(h: number) => number>(exports, "tl_live_buffer_ptr")(handle),
+  return (...args) => {
+    try {
+      return (call as (...args: number[]) => number)(...args);
+    } catch (error) {
+      throw unexpectedError(error, name);
+    }
   };
 }
 
@@ -352,9 +215,14 @@ function createWasiModuleFromInstance(
   preopens: Record<string, string>,
 ): WasiModule & Disposable {
   const exports = instance.exports;
+  const version = guestFunction(exports, "tl_version");
   return {
-    ...createMetadataOps(exports, (ptr) => readCString(memory, ptr)),
-    ...createLiveOps(exports),
+    ...(Object.fromEntries(
+      GUEST_FUNCTIONS.map((name) => [name, guestFunction(exports, name)]),
+    ) as unknown as GuestFunctions),
+    tl_version: () => readCString(memory, version()),
+    malloc: guestFunction(exports, "tl_malloc"),
+    free: guestFunction(exports, "tl_free"),
     resetOpenedFileTrace: () => wasiImports.resetOpenedFileTrace(),
     takeOpenedFileIdentities: () => wasiImports.takeOpenedFileIdentities(),
     takeSystemError: () => wasiImports.takeSystemError(),

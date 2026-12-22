@@ -7,7 +7,8 @@ import type { AudioFile, TagLib } from "../taglib.ts";
 import type { AudioDynamics } from "../folder-api/types.ts";
 import type { AudioFileInput, AudioProperties, ExtendedTag } from "../types.ts";
 import { isNamedAudioInput } from "../types/audio-formats.ts";
-import { InvalidFormatError } from "../errors.ts";
+import type { TagLibError } from "../errors/base.ts";
+import { unexpectedError } from "../errors/unexpected-error.ts";
 import { bindPath, bindPathSafely } from "../utils/file.ts";
 import { readExtendedTag } from "../utils/tag-mapping.ts";
 import { getTagLib } from "./config.ts";
@@ -23,7 +24,7 @@ function fileNameFor(file: AudioFileInput, index: number): string {
 
 type BoundBatchFile =
   | { readonly fileName: string; readonly file: AudioFileInput }
-  | { readonly fileName: string; readonly error: Error };
+  | { readonly fileName: string; readonly error: TagLibError };
 
 /** Open, validate, and process one file; the error item is the catch result. */
 async function processBatchFile<T>(
@@ -37,17 +38,12 @@ async function processBatchFile<T>(
     if ("error" in bound) throw bound.error;
     const audioFile = await taglib.open(bound.file);
     try {
-      if (!audioFile.isValid()) {
-        throw new InvalidFormatError(
-          "File may be corrupted or in an unsupported format",
-        );
-      }
       return { status: "ok", path: fileName, data: processor(audioFile) };
     } finally {
       audioFile.dispose();
     }
   } catch (error) {
-    const err = error instanceof Error ? error : new Error(String(error));
+    const err = unexpectedError(error, "read");
     if (!continueOnError) throw err;
     return { status: "error", path: fileName, error: err };
   }
@@ -180,21 +176,6 @@ export async function readMetadata(
   const taglib = await getTagLib();
   const audioFile = await taglib.open(bound);
   try {
-    if (!audioFile.isValid()) {
-      let name: string;
-      if (typeof file === "string") {
-        name = file;
-      } else if (file instanceof File) {
-        name = file.name;
-      } else if (isNamedAudioInput(file)) {
-        name = file.name;
-      } else {
-        name = `buffer (${file.byteLength} bytes)`;
-      }
-      throw new InvalidFormatError(
-        `File may be corrupted or in an unsupported format. File: ${name}`,
-      );
-    }
     const dynamics = extractDynamics(audioFile);
     return {
       tags: readExtendedTag(audioFile, options.includeProperties),

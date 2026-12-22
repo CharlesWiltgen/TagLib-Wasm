@@ -2,6 +2,7 @@
  * Scanning operations for folder-level metadata reading
  */
 
+import { unexpectedError } from "../errors/unexpected-error.ts";
 import type { TagLib } from "../taglib.ts";
 import { getTagLib } from "../simple/config.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
@@ -28,35 +29,27 @@ async function scanWithTagLib(
   const { includeProperties, continueOnError, onProgress, totalFound, signal } =
     opts;
   const items: FolderScanItem[] = [];
-  const progress = { count: 0 };
+  let processed = 0;
 
-  const processor = async (file: ScanFile): Promise<FolderScanItem> => {
-    const report =
-      onProgress === undefined
-        ? undefined
-        : (processed: number, total: number, _current: string) =>
-            onProgress(processed, total, file.displayPath);
+  const scan = async (file: ScanFile): Promise<FolderScanItem> => {
     try {
       const metadata = await processFileWithTagLib(
         file.path,
         taglib,
         includeProperties,
-        report,
-        progress,
-        totalFound,
       );
       return { status: "ok", ...metadata, path: file.displayPath };
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
-
-      if (continueOnError) {
-        const current = ++progress.count;
-        onProgress?.(current, totalFound, file.displayPath);
-        return { status: "error", path: file.displayPath, error: err };
-      } else {
-        throw err;
-      }
+      const failure = unexpectedError(error, "scan");
+      if (!continueOnError) throw failure;
+      return { status: "error", path: file.displayPath, error: failure };
     }
+  };
+  // Outside the try of scan(): an error of the callback is the caller's, not the file's.
+  const processor = async (file: ScanFile): Promise<FolderScanItem> => {
+    const item = await scan(file);
+    onProgress?.(++processed, totalFound, file.displayPath);
+    return item;
   };
 
   const concurrency = 4;

@@ -8,9 +8,11 @@
  */
 
 import { TagLib } from "./taglib.ts";
-import { FileOperationError } from "./errors/classes.ts";
+import { taglibError } from "./errors/base.ts";
+import { fileError, isFileNotFound } from "./errors/file-error.ts";
 import { isDenoCompiled } from "./runtime/deno-detect.ts";
 import { fileUrlToPath } from "./utils/path.ts";
+import { writeFileData } from "./utils/write.ts";
 export { isDenoCompiled } from "./runtime/deno-detect.ts";
 
 /**
@@ -113,42 +115,30 @@ export async function initializeForDenoCompile(
 export async function prepareWasmForEmbedding(
   outputPath = "./taglib-web.wasm",
 ): Promise<void> {
-  try {
-    const possiblePaths = WASM_EMBED_SEARCH_PATHS.map(
-      (p) => new URL(p, import.meta.url),
+  const candidates = WASM_EMBED_SEARCH_PATHS.map(
+    (path) => new URL(path, import.meta.url),
+  );
+  for (const source of candidates) {
+    let wasm: Uint8Array;
+    try {
+      wasm = await Deno.readFile(source);
+    } catch (error) {
+      if (isFileNotFound(error)) continue;
+      throw fileError(error, { operation: "read", path: source.href });
+    }
+    await writeFileData(outputPath, wasm);
+    console.log(
+      `WASM file copied from ${fileUrlToPath(source)} to ${outputPath}`,
     );
-
-    let wasmData: Uint8Array | null = null;
-    let sourcePath: string | null = null;
-
-    for (const path of possiblePaths) {
-      try {
-        wasmData = await Deno.readFile(path);
-        sourcePath = fileUrlToPath(path);
-        break;
-      } catch {
-        // Try next path
-      }
-    }
-
-    if (!wasmData || !sourcePath) {
-      throw new FileOperationError(
-        "read",
-        "Could not find taglib-web.wasm in expected locations",
-      );
-    }
-
-    // Write to output path
-    await Deno.writeFile(outputPath, wasmData);
-    console.log(`WASM file copied from ${sourcePath} to ${outputPath}`);
     console.log(
       `Include this file when compiling: deno compile --include ${outputPath} ...`,
     );
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    throw new FileOperationError(
-      "read",
-      `Failed to prepare WASM for embedding: ${message}`,
-    );
+    return;
   }
+  throw taglibError(
+    "FILE_NOT_FOUND",
+    `taglib-web.wasm is in none of ${WASM_EMBED_SEARCH_PATHS.join(", ")}`,
+    {},
+    { operation: "read" },
+  );
 }

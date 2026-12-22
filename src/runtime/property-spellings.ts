@@ -8,7 +8,7 @@
 import type { TagLibModule } from "../wasm.ts";
 import type { WasiModule } from "./wasi-adapter/types.ts";
 import { PROPERTY_SPELLINGS } from "../constants/properties.ts";
-import { TagLibInitializationError } from "../errors/classes.ts";
+import { taglibError } from "../errors/base.ts";
 import { encodeMessagePack } from "../msgpack/encoder.ts";
 import { WasmArena } from "./wasi-memory.ts";
 
@@ -18,8 +18,11 @@ function spellingsTable(): Uint8Array {
 
 function assertTaken(taken: boolean, backend: string): void {
   if (taken) return;
-  throw new TagLibInitializationError(
-    `The ${backend} module did not take the property spellings table. Rebuild it, so that it matches this version of the library`,
+  throw taglibError(
+    "INITIALIZATION",
+    `The Wasm file of the ${backend} backend is of another version of TagLib-Wasm`,
+    {},
+    { operation: "initialize" },
   );
 }
 

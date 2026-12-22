@@ -15,6 +15,10 @@ export async function readPictures(file: AudioFileInput): Promise<Picture[]> {
   return withAudioFile(bindPath(file), (audioFile) => audioFile.getPictures());
 }
 
+/** The picture that stands for the audio: the front cover, or else the first one. */
+export const coverOf = (pictures: readonly Picture[]): Picture | undefined =>
+  pictures.find((picture) => picture.type === "FrontCover") ?? pictures[0];
+
 /**
  * Replaces all embedded pictures in an audio file and returns the modified content as a buffer.
  *
@@ -85,17 +89,7 @@ export async function clearPictures(file: AudioFileInput): Promise<Uint8Array> {
 export async function readCoverArt(
   file: AudioFileInput,
 ): Promise<Uint8Array | undefined> {
-  const pictures = await readPictures(bindPath(file));
-  if (pictures.length === 0) {
-    return undefined;
-  }
-
-  const frontCover = pictures.find((pic) => pic.type === "FrontCover");
-  if (frontCover) {
-    return frontCover.data;
-  }
-
-  return pictures[0].data;
+  return coverOf(await readPictures(bindPath(file)))?.data;
 }
 
 /**

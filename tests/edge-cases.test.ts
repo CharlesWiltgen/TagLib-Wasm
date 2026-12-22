@@ -15,10 +15,7 @@ import {
   readTags,
   setBufferMode,
 } from "../src/simple/index.ts";
-import {
-  InvalidFormatError,
-  type TagLibInitializationError,
-} from "../src/errors.ts";
+import { isTagLibError } from "../src/errors.ts";
 import { TEST_FILES } from "./test-utils.ts";
 
 // Force Emscripten backend for Simple API calls
@@ -313,7 +310,7 @@ describe("EdgeCases", () => {
     } catch (error) {
       // Either opening failed or properties failed - both are acceptable
       expect(
-        error instanceof InvalidFormatError || error instanceof Error,
+        isTagLibError(error, "INVALID_FORMAT"),
         "Should throw an error for corrupted data",
       ).toBeTruthy();
     }

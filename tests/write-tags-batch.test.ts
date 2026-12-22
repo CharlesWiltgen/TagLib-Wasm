@@ -200,6 +200,19 @@ function runScenarios(): void {
     expect(flacTags.title).toStrictEqual(["Mutated"]);
   });
 
+  it("editTagsBatch gives back what the mutator threw", async () => {
+    const { mp3 } = await makeTempFiles();
+    const mine = new RangeError("mine");
+    const mutator = (): never => {
+      throw mine;
+    };
+    const { items } = await editTagsBatch([mp3], mutator);
+    expect(items).toStrictEqual([{ status: "error", path: mp3, error: mine }]);
+    await expect(
+      editTagsBatch([mp3], mutator, { continueOnError: false }),
+    ).rejects.toBe(mine);
+  });
+
   it("empty input returns an empty result", async () => {
     const result = await writeTagsBatch([]);
     expect(result.items).toStrictEqual([]);

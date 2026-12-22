@@ -1,3 +1,4 @@
+import { taglibError } from "../errors/base.ts";
 import type {
   FileSystemProvider,
   OpenedFileIdentity,
@@ -303,7 +304,11 @@ export function createWasiImports(
       return WASI_ESUCCESS;
     },
     proc_exit: (code: number) => {
-      throw new Error(`WASI proc_exit called: code ${code}`);
+      throw taglibError(
+        "INTERNAL",
+        `The C++ code ended itself with code ${code}`,
+        {},
+      );
     },
     resetOpenedFileTrace: () => {
       openedFiles.length = 0;

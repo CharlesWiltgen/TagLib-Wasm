@@ -1,6 +1,5 @@
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
-import { taglibError } from "../errors/base.ts";
 import {
   bindPath,
   readFileAcquisition,
@@ -19,23 +18,11 @@ import {
 } from "../utils/publish.ts";
 import { getTagLib } from "./config.ts";
 
-/** Refuse a file that open() took, but whose content cannot be used. */
-export function assertReadable(audioFile: AudioFile, path?: string): void {
-  if (audioFile.isValid()) return;
-  throw taglibError(
-    "INVALID_FORMAT",
-    "Its content cannot be read as audio",
-    {},
-    { operation: "open", path },
-  );
-}
-
 async function usingAudioFile<T>(
   audioFile: AudioFile,
   fn: (audioFile: AudioFile) => T | Promise<T>,
 ): Promise<T> {
   try {
-    assertReadable(audioFile);
     return await fn(audioFile);
   } finally {
     audioFile.dispose();

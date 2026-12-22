@@ -26,7 +26,6 @@ import {
   replacePictureByType,
   setBufferMode,
 } from "../src/simple/index.ts";
-import { FileOperationError } from "../src/errors.ts";
 import type { Picture, PictureType } from "../src/types.ts";
 import { readFileData } from "../src/utils/file.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -718,8 +717,8 @@ describe("applyTagsToFile error handling", () => {
         applyTagsToFile(new Uint8Array([1]) as unknown as string, {
           title: "test",
         }),
-      FileOperationError,
-      "applyTagsToFile requires a file path string",
+      "INVALID_ARGUMENT",
+      "takes the path of a file",
     );
   });
 });

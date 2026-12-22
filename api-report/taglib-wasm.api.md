@@ -38,7 +38,7 @@ export interface AlbumGroupingResult {
     albums: AlbumGroup[];
     errors: Array<{
         path: string;
-        error: Error;
+        error: TagLibError;
     }>;
     singles: AudioFileMetadata[];
     unmatched: AudioFileMetadata[];
@@ -198,14 +198,14 @@ export interface AudioProperties {
 }
 
 // @public
-export type BatchItem<T> = {
+export type BatchItem<T, E extends Error = TagLibError> = {
     status: "ok";
     path: string;
     data: T;
 } | {
     status: "error";
     path: string;
-    error: Error;
+    error: E;
 };
 
 // @public
@@ -220,11 +220,11 @@ export interface BatchOptions {
 }
 
 // @public
-export interface BatchResult<T> {
+export interface BatchResult<T, E extends Error = TagLibError> {
     // (undocumented)
     duration: number;
     // (undocumented)
-    items: BatchItem<T>[];
+    items: BatchItem<T, E>[];
 }
 
 // @public
@@ -296,7 +296,7 @@ export type ContainerFormat = "MP3" | "ADTS" | "MP4" | "FLAC" | "OGG" | "WAV" | 
 // @public
 export function copyCoverArt(sourcePath: string, targetPath: string, options?: {
     copyAll?: boolean;
-}): Promise<void>;
+}): Promise<number>;
 
 // @public
 export function createPictureDownloadURL(picture: Picture, filename?: string): string;
@@ -379,14 +379,16 @@ export function exportAllPictures(audioPath: string, outputDir: string, options?
     nameFormat?: (picture: Picture, index: number) => string;
 }): Promise<string[]>;
 
+// Warning: (ae-forgotten-export) The symbol "ExportedPicture" needs to be exported by the entry point index.d.ts
+//
 // @public
-export function exportCoverArt(audioPath: string, imagePath: string): Promise<void>;
+export function exportCoverArt(audioPath: string, imagePath: string): Promise<ExportedPicture | undefined>;
 
 // @public
 export function exportFolderMetadata(folderPath: string, outputPath: string, options?: FolderScanOptions): Promise<void>;
 
 // @public
-export function exportPictureByType(audioPath: string, imagePath: string, type: PictureType): Promise<void>;
+export function exportPictureByType(audioPath: string, imagePath: string, type: PictureType): Promise<ExportedPicture | undefined>;
 
 // @public
 export interface ExtendedTag extends Tag {
@@ -497,7 +499,7 @@ export type FolderScanItem = ({
 } & AudioFileMetadata) | {
     status: "error";
     path: string;
-    error: Error;
+    error: TagLibError;
 };
 
 // @public

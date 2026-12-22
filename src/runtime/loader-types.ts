@@ -4,6 +4,9 @@
  * Extracted to prevent circular dependencies between index.ts and unified-loader.ts
  */
 
+import type { TagLibError } from "../errors/base.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+
 /**
  * Options for loading the TagLib WebAssembly module
  */
@@ -46,27 +49,36 @@ export interface LoadTagLibOptions {
   disableOptimizations?: boolean;
 }
 
+const invalidOption = (argument: string, reason: string): TagLibError =>
+  invalidArgument(argument, reason, { operation: "initialize" });
+
+const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d]; // "\0asm"
+
 /**
- * Describe why `wasmBinary` is not a WebAssembly module, or `null` if it is.
+ * Refuse a Wasm source that the chosen backend cannot take, or that is no Wasm.
  *
- * Both loader entry points validate this before handing the buffer to
- * Emscripten. Left to the glue, a bad buffer surfaces as an asynchronous
- * `Aborted(CompileError: ...)` written straight to the console AFTER the
- * returned promise settles — so a caller can neither attach it to their own
- * failure nor suppress it. The two entry points raise different error types,
- * hence a shared predicate rather than a shared throw.
+ * Left to the Emscripten glue, wrong bytes give an asynchronous
+ * `Aborted(CompileError: ...)` that goes straight to the console after the returned
+ * promise settles, which a caller can neither attach to a failure nor suppress.
  */
-export function describeNonWasmBinary(
-  binary: ArrayBuffer | Uint8Array,
-): string | null {
-  const bytes = binary instanceof Uint8Array ? binary : new Uint8Array(binary);
-  const MAGIC = [0x00, 0x61, 0x73, 0x6d]; // "\0asm"
-  if (bytes.length >= 4 && MAGIC.every((b, i) => bytes[i] === b)) return null;
+export function assertWasmSource(options: LoadTagLibOptions = {}): void {
+  const { forceWasmType, wasmBinary, wasmModule } = options;
+  if (forceWasmType === "wasi" && (wasmBinary || wasmModule)) {
+    const given = wasmBinary ? "wasmBinary" : "wasmModule";
+    throw invalidOption(
+      given,
+      `The WASI backend cannot take ${given}: it loads from a path or URL. Use wasmUrl, or leave forceWasmType out to use the Emscripten backend`,
+    );
+  }
+  if (!wasmBinary) return;
+  const bytes =
+    wasmBinary instanceof Uint8Array ? wasmBinary : new Uint8Array(wasmBinary);
+  if (WASM_MAGIC.every((byte, i) => bytes[i] === byte)) return;
   const found = Array.from(bytes.slice(0, 4))
-    .map((b) => b.toString(16).padStart(2, "0"))
+    .map((byte) => byte.toString(16).padStart(2, "0"))
     .join(" ");
-  return (
-    "wasmBinary is not a WebAssembly module: expected magic bytes " +
-    `00 61 73 6d, found ${found || "(empty)"}. Size: ${bytes.length} bytes`
+  throw invalidOption(
+    "wasmBinary",
+    `wasmBinary is not a WebAssembly module: expected the first bytes 00 61 73 6d, found ${found || "none"}, in ${bytes.length} bytes`,
   );
 }
