@@ -232,7 +232,8 @@ export interface AudioFile {
    * detected after a path-backed handle detaches: the detached stream is no
    * longer trusted, so the handle is invalidated. Overlapping
    * `saveToFile()` calls apply in call order, also to one file under several
-   * names, and `save()` throws while any `saveToFile()` is in flight. It throws
+   * names (a new file on a case-insensitive disk under one spelling only), and
+   * `save()` throws while any `saveToFile()` is in flight. It throws
    * {@link FileOperationError} when the source cannot be re-read or changed
    * since it was opened, or when anything but an earlier save of this handle
    * changed the destination before commit.

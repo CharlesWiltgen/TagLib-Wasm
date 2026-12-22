@@ -13,13 +13,14 @@ to the others. The rules are the same in every format and on both backends.
 1. **You see one value for each field.** It comes from the first tag that has one.
    The format's own tag is first: ID3v2 in an MP3, FLAC's own tags in a FLAC file.
 2. **An edit reaches every tag that has the field.** No old value stays behind for
-   another program to show. A tag that never had the field doesn't gain it, except
-   the format's own, which always gets the new value.
+   another program to show. A tag that never had the field doesn't gain it, with
+   these exceptions, which always get the new value: the format's own tag, in a WAV
+   file both ID3v2 and RIFF INFO, and an ID3v1 tag that the file has already.
 3. **Clearing a field clears it in every tag.**
 4. **Writing back what you read changes nothing.** The other tags keep their values,
    and nothing is copied between tags.
-5. **Removing a tag loses nothing you were shown.** What only that tag holds moves to
-   the format's own tag first.
+5. **Removing a tag keeps what you were shown.** What only that tag holds moves to
+   the format's own tag first. [Remove a tag](#remove-a-tag) names what can't move.
 
 They hold for text, pictures, ratings and lyrics, whichever call you use: `tag()`,
 `setProperty()`, `setProperties()`, `applyTags()`, `setPictures()` and the others.
@@ -46,7 +47,8 @@ file.setProperties({ title });
 file.save();
 ```
 
-The value is then stored once, in the format's own tag.
+The value is then stored in the format's own tag, and in the ID3v1 tag or RIFF INFO
+of a file that has one. All of them agree.
 
 `tag()` never deletes what it can't show you, such as a year that is not a number;
 to delete it, use `setProperty()` or `applyTags()` with an empty string.
@@ -59,9 +61,10 @@ ratings that only the removed tag holds move to the format's own tag, so the fil
 shows the same values before and after. To drop a value along with the tag, clear
 the field first.
 
-A total may change its form, between `"3/12"` and a `totalTracks` of its own. One
-kind of value can't move: a FLAC comment has no room for a field whose name has
-characters outside plain ASCII, or a `=` or `~`, such as a custom `Größe`.
+A total may change its form, between `"3/12"` and a `totalTracks` of its own. Two
+things can't move, because a FLAC comment has no room for them: a field whose name has
+characters outside plain ASCII, or a `=` or `~`, such as a custom `Größe`; and the play
+counter and email address of a rating. The rating itself moves.
 
 ## Track and disc numbers
 
