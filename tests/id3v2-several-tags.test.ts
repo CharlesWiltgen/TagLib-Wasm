@@ -2579,6 +2579,14 @@ describe("stacked ID3v2 tags fold into the first", () => {
           lowercase: [tag, enc.encode("3di"), tag.subarray(3, 10)],
           "a copy of the header": [tag, tag.subarray(0, 10)],
           other: [tag, enc.encode("BADFOOTER!")],
+          "like an MPEG frame": [
+            tag,
+            Uint8Array.of(0xff, 0xe3, 1, 2, 3, 4, 5, 6, 7, 8),
+          ],
+          "like an MPEG frame of a known length": [
+            tag,
+            Uint8Array.of(0xff, 0xfb, 0x90, 0x64, 3, 4, 5, 6, 7, 8),
+          ],
           "missing before a tag": [tag, later],
           "missing in an empty tag": [empty],
           "missing in an empty tag before a tag": [empty, later],

@@ -300,9 +300,10 @@ inline constexpr unsigned int kBehindFrames = 10 + 2881 + 4;
 
 /**
  * Whether the footer that the header \a head flags is there, where \a behind follows
- * the tag's frames. A damaged one is known by what starts right behind it: a mark or
- * MPEG frames, for a copy of the header also what looks like one frame. All other bytes
- * can be audio of a kind that TagLib does not know (AC-3, DTS), and are not the tag's.
+ * the tag's frames. A damaged one is known by what starts right behind it and not in its
+ * place: a mark or MPEG frames, for a copy of the header also what looks like one frame.
+ * All other bytes can be audio of a kind that TagLib does not know (AC-3, DTS), and are
+ * not the tag's.
  * The same rule is in src/taglib/metadata-extent-id3.ts (footerAt), which has the
  * bytes before any C++ code; the test named in core/live_stream.h holds the two
  * together.
@@ -310,8 +311,11 @@ inline constexpr unsigned int kBehindFrames = 10 + 2881 + 4;
 inline bool footer_follows(const ByteVector& head, const ByteVector& behind) {
     if (behind.startsWith("3DI")) return true;
     const ByteVector next = behind.mid(TagLib::ID3v2::Header::size());
-    if (!content_starts(behind)) return mark_starts(next) || mpeg_frames_start(next);
-    return behind.startsWith(head) && content_starts(next);
+    if (behind.startsWith(head)) return content_starts(next);
+    const auto known = [](const ByteVector& bytes) {
+        return mark_starts(bytes) || mpeg_frames_start(bytes);
+    };
+    return !known(behind) && known(next);
 }
 
 /** A tag whose every byte is accounted for: header, frames, zero padding. */

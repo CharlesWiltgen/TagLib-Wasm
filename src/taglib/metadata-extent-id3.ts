@@ -43,18 +43,21 @@ function contentStarts(bytes: Uint8Array, at: number): boolean {
  */
 function footerAt(bytes: Uint8Array, head: number, at: number): boolean {
   if (startsWith(bytes, "3DI", at)) return true;
-  if (!contentStarts(bytes, at)) {
-    const next = at + 10;
-    const frame = mpegFrameLength(bytes, next);
-    const isCut =
-      bytes.length < at + BEHIND_FRAMES ||
-      (frame > 0 && bytes.length < next + frame + 4);
-    return isCut || markStarts(bytes, next) || isMpegFrameSync(bytes, next);
-  }
+  const next = at + 10;
   const isCopy = bytes
     .subarray(head, head + 10)
     .every((byte, i) => byte === bytes[at + i]);
-  return isCopy && contentStarts(bytes, at + 10);
+  if (isCopy) return contentStarts(bytes, next);
+  const known = (from: number) =>
+    markStarts(bytes, from) || isMpegFrameSync(bytes, from);
+  if (known(at)) return false;
+  const frameIsCut = (from: number) => {
+    const frame = mpegFrameLength(bytes, from);
+    return frame > 0 && bytes.length < from + frame + 4;
+  };
+  const isCut =
+    bytes.length < at + BEHIND_FRAMES || frameIsCut(at) || frameIsCut(next);
+  return isCut || known(next);
 }
 
 /**
