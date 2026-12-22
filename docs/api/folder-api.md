@@ -201,7 +201,7 @@ The mutator-callback variant opens each file, applies `mutator(audioFile, path)`
 ```typescript
 function editTagsBatch(
   files: string[],
-  mutator: (audioFile: AudioFile, path: string) => void,
+  mutator: (audioFile: AudioFile, path: string) => unknown,
   options?: BatchOptions,
 ): Promise<BatchResult<void>>;
 ```
@@ -210,7 +210,7 @@ function editTagsBatch(
 
 - `files` - Paths on disk to open, mutate, and save in place
 - `mutator` - Called once per file with the open `AudioFile` and the `path` it
-  was opened from; changes are saved automatically after it returns. The pair is
+  was opened from. It may be async; changes are saved once it has finished. The pair is
   a per-invocation contract, so a precomputed per-path plan needs no order
   coupling (a one-argument mutator keeps working)
 - `options` - `BatchOptions`

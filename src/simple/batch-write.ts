@@ -255,7 +255,7 @@ export async function writeTagsBatch(
  *
  * @param files - File paths on disk, updated in place.
  * @param mutator - Called once per file with the open audio file and its
- *   path; changes are saved automatically.
+ *   path. It may be async; changes are saved once it has finished.
  * @param options - Batch processing options (concurrency, error handling,
  *   progress, abort).
  * @returns A `BatchItem` per file in input order plus total duration in ms. An
@@ -264,7 +264,7 @@ export async function writeTagsBatch(
  */
 export async function editTagsBatch(
   files: string[],
-  mutator: (audioFile: AudioFile, path: string) => void,
+  mutator: (audioFile: AudioFile, path: string) => unknown,
   options: BatchOptions = {},
 ): Promise<BatchResult<void, Error>> {
   return executeWriteBatch(

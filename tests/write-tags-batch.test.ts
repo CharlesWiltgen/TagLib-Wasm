@@ -200,6 +200,26 @@ function runScenarios(): void {
     expect(flacTags.title).toStrictEqual(["Mutated"]);
   });
 
+  it("editTagsBatch saves once an async mutator has finished", async () => {
+    const { mp3, flac } = await makeTempFiles();
+    const mine = new RangeError("late");
+    const { items } = await editTagsBatch([mp3, flac], async (file, path) => {
+      file.tag().setTitle("First");
+      await Promise.resolve();
+      if (path === flac) throw mine;
+      file.tag().setArtist("Second");
+    });
+    expect(items.map(({ status }) => status)).toStrictEqual(["ok", "error"]);
+    expect(items[1]).toStrictEqual({
+      status: "error",
+      path: flac,
+      error: mine,
+    });
+    const saved = await readTags(mp3);
+    expect([saved.title, saved.artist]).toStrictEqual([["First"], ["Second"]]);
+    expect((await readTags(flac)).title).not.toStrictEqual(["First"]);
+  });
+
   it("editTagsBatch gives back what the mutator threw", async () => {
     const { mp3 } = await makeTempFiles();
     const mine = new RangeError("mine");

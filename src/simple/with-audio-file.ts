@@ -63,7 +63,7 @@ export async function withAudioFileWithIdentity<T>(
 
 export async function withAudioFileSave(
   file: AudioFileInput,
-  fn: (audioFile: AudioFile) => void,
+  fn: (audioFile: AudioFile) => unknown,
   expectedIdentity?: FileIdentity,
 ): Promise<Uint8Array> {
   // A path is an input here, never a write target (taglib-chrs): these writers
@@ -83,16 +83,16 @@ export async function withAudioFileSave(
       bound,
       acquired.identity ?? expectedIdentity,
     );
-    return usingAudioFile(audioFile, (audioFile) => {
-      fn(audioFile);
+    return usingAudioFile(audioFile, async (audioFile) => {
+      await fn(audioFile);
       audioFile.save();
       return audioFile.getFileBuffer();
     });
   }
   return withAudioFile(
     bound,
-    (audioFile) => {
-      fn(audioFile);
+    async (audioFile) => {
+      await fn(audioFile);
       audioFile.save();
       return audioFile.getFileBuffer();
     },
@@ -103,7 +103,7 @@ export async function withAudioFileSave(
 /** Edits a file in place. Resolves to the identity of the file it left there. */
 export async function withAudioFileSaveToFile(
   file: string,
-  fn: (audioFile: AudioFile) => void,
+  fn: (audioFile: AudioFile) => unknown,
   expectation?: PublishExpectation,
 ): Promise<FileIdentity> {
   const bound = resolveAbsolutePath(file);
@@ -118,7 +118,7 @@ export async function withAudioFileSaveToFile(
     destinationExpectation,
   );
   return usingAudioFile(audioFile, async (audioFile) => {
-    fn(audioFile);
+    await fn(audioFile);
     return saveToFileWithTargetExpectation(
       audioFile,
       bound,

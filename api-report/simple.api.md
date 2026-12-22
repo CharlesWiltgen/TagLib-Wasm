@@ -96,7 +96,7 @@ export function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 // Warning: (ae-forgotten-export) The symbol "AudioFile" needs to be exported by the entry point simple.d.ts
 //
 // @public
-export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => void, options?: BatchOptions): Promise<BatchResult<void, Error>>;
+export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => unknown, options?: BatchOptions): Promise<BatchResult<void, Error>>;
 
 // Warning: (ae-forgotten-export) The symbol "OtherTextField" needs to be exported by the entry point simple.d.ts
 //
