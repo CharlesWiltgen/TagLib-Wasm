@@ -18,6 +18,10 @@
  * is written, and the bytes the fold did not read (the rest of a damaged tag,
  * tags past the limits) stay behind it. Appended ID3v2 tags are not read.
  *
+ * TagLib also counts a footer wherever a header flags one. Where it is not there
+ * (footer_size), it does not see the tag behind, and a save, of one tag as well,
+ * replaced the 10 bytes behind the tag: audio (taglib-mfmy.90).
+ *
  * A save compares the first tag with its stored form: its own bytes, or the
  * fold's. Only the frames of a field that differs are replaced; everything else,
  * frames TagLib cannot represent included, keeps its bytes (saved_frames).
@@ -126,29 +130,29 @@ inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
         location = file->find(Header::fileIdentifier());
         if (location < 0) return later;
     }
-    const ByteVector ownHead = read_at(file, location, Header::size());
-    const Header own(ownHead);
-    // The live header states the first tag's size plus all those behind it.
-    if (own.tagSize() >= first->header()->tagSize()) return later;
+    const auto size_at = [&](TagLib::offset_t start, const ByteVector& head) {
+        return whole_size(head, [&](unsigned int from, unsigned int size) {
+            return read_at(file, start + from, size);
+        });
+    };
+    const ByteVector own = read_at(file, location, Header::size());
+    const unsigned int ownSize = size_at(location, own);
+    // The live header states the first tag's size plus all those TagLib found.
+    const TagLib::offset_t end = location + first->header()->completeTagSize();
+    TagLib::offset_t at = location + ownSize;
+    if (at == end) return later;
     stack.stacked = true;
     stack.location = location;
-    stack.version = own.majorVersion();
-    stack.end = location + first->header()->completeTagSize();
-    // A footer the header flags but that is not there is audio, or a later tag.
-    const unsigned int whole = Header::size() + own.tagSize();
-    stack.readSize = whole + footer_size(ownHead, read_at(file, location + whole, 3));
-    if (stack.readSize < own.completeTagSize()) {
-        stack.unread.emplace_back(location + stack.readSize,
-                                  location + own.completeTagSize());
-    }
+    stack.version = Header(own).majorVersion();
+    stack.end = end;
+    stack.readSize = ownSize;
     const bool partly = dynamic_cast<TagLib::TrueAudio::File*>(file) == nullptr;
-    TagLib::offset_t at = location + own.completeTagSize();
     unsigned int frames = 0;
     bool rest = false;
-    while (at < stack.end) {
+    while (true) {
         const ByteVector head = read_at(file, at, Header::size());
         if (!is_tag_header(head)) break;
-        const unsigned int size = Header(head).completeTagSize();
+        const unsigned int size = size_at(at, head);
         const ByteVector raw = read_at(file, at, size);
         auto extent = rest ? std::nullopt : read_size(raw);
         // Bytes left behind the one tag would stand between a TrueAudio file's
@@ -168,6 +172,7 @@ inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
         }
         at += size;
     }
+    stack.tagsEnd = std::min(at, file->length());
     return later;
 }
 
@@ -633,7 +638,7 @@ inline void fold_later_id3v2_tags(TagLib::File* file) {
     note_folded(file, first, later, *stack);
 }
 
-/** \a file's record of its stacked tags, or nullptr when it has one tag. */
+/** \a file's record of its tags, or nullptr when TagLib needs no help with them. */
 inline StackedId3v2Tags* stacked_id3v2_tags(TagLib::File* file) {
     auto* stack = dynamic_cast<StackedId3v2Tags*>(file);
     return stack != nullptr && stack->stacked ? stack : nullptr;
@@ -725,6 +730,8 @@ struct StackedId3v2Save {
     /** Whether \a bytes are all the tags, to stand in place of the one TagLib wrote. */
     bool whole = false;
     TagLib::ByteVector bytes;
+    /** How many bytes of the tags stand behind those TagLib replaces. */
+    TagLib::offset_t left = 0;
 };
 
 /**
@@ -736,7 +743,7 @@ inline StackedId3v2Save prepare_stacked_id3v2(TagLib::File* file,
     StackedId3v2Save save;
     const StackedId3v2Tags* stack = stacked_id3v2_tags(file);
     auto* first = file_id3v2_tag(file, false);
-    if (stack == nullptr || first == nullptr) return save;
+    if (stack == nullptr) return save;
     save.active = true;
     save.whole = keeps_stacked_id3v2(file, version);
     if (save.whole) {
@@ -747,8 +754,16 @@ inline StackedId3v2Save prepare_stacked_id3v2(TagLib::File* file,
     for (const auto& [from, to] : stack->unread) {
         save.bytes.append(read_at(file, from, static_cast<unsigned int>(to - from)));
     }
-    first->header()->setTagSize(
-        static_cast<unsigned int>(stack->readSize) - TagLib::ID3v2::Header::size());
+    if (stack->tagsEnd < stack->end) {
+        save.bytes.append(read_at(file, stack->tagsEnd,
+                                  static_cast<unsigned int>(stack->end - stack->tagsEnd)));
+    } else {
+        save.left = stack->tagsEnd - stack->end;
+    }
+    if (first != nullptr) {
+        first->header()->setTagSize(static_cast<unsigned int>(stack->readSize) -
+                                    TagLib::ID3v2::Header::size());
+    }
     return save;
 }
 
@@ -757,15 +772,17 @@ inline void settle_stacked_id3v2(TagLib::File* file, const StackedId3v2Save& sav
     using TagLib::ID3v2::Header;
     const StackedId3v2Tags* stack = stacked_id3v2_tags(file);
     const auto* first = file_id3v2_tag(file, false);
-    if (!save.active || stack == nullptr || first == nullptr) return;
+    if (!save.active || stack == nullptr) return;
     const TagLib::offset_t at = stack->location;
     const TagLib::ByteVector head = read_at(file, at, Header::size());
     const unsigned int written =
-        !first->isEmpty() && id3v2_layout::is_tag_header(head) ? Header(head).completeTagSize() : 0;
+        first != nullptr && !first->isEmpty() && id3v2_layout::is_tag_header(head)
+            ? Header(head).completeTagSize()
+            : 0;
     if (save.whole) {
         file->insert(save.bytes, at, written);
     } else {
-        file->insert(save.bytes, at + written, 0);
+        file->insert(save.bytes, at + written, static_cast<size_t>(save.left));
     }
 }
 

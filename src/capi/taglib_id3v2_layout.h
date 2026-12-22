@@ -192,16 +192,15 @@ inline std::optional<unsigned int> frames_start(const ByteVector& data,
 }
 
 /**
- * The header flags of \a raw, a whole tag, that its version defines. TagLib passes
- * over the others, as \a raw states nothing by them.
+ * The header flags of \a raw, a whole tag, that its version defines and that say
+ * how to read its body. The others state nothing. TagLib passes over them, but for
+ * the footer's, which it counts in every version (footer_size).
  */
 inline char defined_flags(const ByteVector& raw) {
     constexpr char kAllVersions = kUnsynchronised;
     constexpr char kSince3 = kAllVersions | kExtended | kExperimental;
     const unsigned char version = raw[3];
-    const char defined = version == 4   ? kSince3 | kFooter
-                         : version == 3 ? kSince3
-                                        : kAllVersions;
+    const char defined = version >= 3 ? kSince3 : kAllVersions;
     return static_cast<char>(raw[5] & defined);
 }
 
@@ -243,14 +242,31 @@ inline std::optional<TagBody> tag_body(const ByteVector& raw) {
     return body;
 }
 
+/** How many bytes behind a tag's frames footer_size() asks for. */
+inline constexpr unsigned int kBehindFrames = 20;
+
 /**
- * The size of the footer of the tag whose header is \a head and that \a behind,
- * the bytes behind its frames, follow: 10 for an ID3v2.4 footer, else 0. TagLib
- * counts 10 wherever the header flags one (id3v2header.cpp).
+ * The size of the footer of the tag whose header is \a head, and whose frames
+ * \a behind follows: 10, or 0. TagLib counts 10 wherever the header flags one, in
+ * any version (id3v2header.cpp); where there is none, those bytes are audio, or
+ * the next tag. A damaged one is told by the tag behind it.
  */
 inline unsigned int footer_size(const ByteVector& head, const ByteVector& behind) {
-    const bool flagged = (defined_flags(head) & kFooter) != 0;
-    return flagged && behind.startsWith("3DI") ? TagLib::ID3v2::Header::size() : 0;
+    using TagLib::ID3v2::Header;
+    if (!Header(head).footerPresent() || is_tag_header(behind)) return 0;
+    const bool there = behind.startsWith("3DI") || is_tag_header(behind.mid(Header::size()));
+    return there ? Header::size() : 0;
+}
+
+/**
+ * The size of the whole tag whose header is \a head, its footer included. \a read
+ * gives bytes of the file, by where they start behind the start of the tag.
+ */
+template <typename Read>
+inline unsigned int whole_size(const ByteVector& head, Read&& read) {
+    using TagLib::ID3v2::Header;
+    const unsigned int size = Header::size() + Header(head).tagSize();
+    return size + footer_size(head, read(size, kBehindFrames));
 }
 
 /** A tag whose every byte is accounted for: header, frames, zero padding. */
@@ -297,8 +313,8 @@ inline std::optional<PlainTag> plain_form(const ByteVector& raw) {
 }
 
 /**
- * How many bytes of \a raw, a whole tag as TagLib counts it, a reading of it
- * covers: all of one that divides into frames and padding, and its footer; of a
+ * How many bytes of \a raw, a whole tag (whole_size), a reading of it covers: all
+ * of one that divides into frames and padding, and its footer; of a
  * damaged one, the frames up to the damage, as TagLib reads them, which takes the
  * frame in front of the damage where it fits. Nothing when that cannot be told
  * in \a raw (a damaged tag unsynchronised as a whole), or the tag is not read.
@@ -309,8 +325,7 @@ inline std::optional<unsigned int> read_size(const ByteVector& raw) {
     // A tag that states no size, as TagLib reads one that is not syncsafe, holds
     // nothing TagLib reads.
     if (!body || Header(raw).tagSize() == 0) return std::nullopt;
-    const unsigned int whole = Header::size() + Header(raw).tagSize();
-    if (plain_form(*body)) return whole + footer_size(raw, raw.mid(whole, 3));
+    if (plain_form(*body)) return raw.size();
     const bool decoded = body->frames.version < 4 && (defined_flags(raw) & kUnsynchronised) != 0;
     if (decoded) return std::nullopt;
     const FrameArea& area = body->frames;
@@ -324,7 +339,7 @@ inline std::optional<unsigned int> read_size(const ByteVector& raw) {
         }
         at = *end;
     }
-    return whole - area.size() + at;
+    return Header::size() + Header(raw).tagSize() - area.size() + at;
 }
 
 /** An ID3v2.\a version tag of \a frames, \a padding zeros after them. */

@@ -156,7 +156,10 @@ TagLib::offset_t after_id3v2_tags(TagLib::IOStream* stream) {
             !data.startsWith(TagLib::ID3v2::Header::fileIdentifier())) {
             return at;
         }
-        at += TagLib::ID3v2::Header(data).completeTagSize();
+        at += taglib_wasm::id3v2_layout::whole_size(
+            data, [&](unsigned int from, unsigned int size) {
+                return read_at(stream, at + from, size);
+            });
     }
     return at;
 }

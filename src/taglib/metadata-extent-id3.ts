@@ -5,13 +5,27 @@
 import { startsWith } from "./metadata-extent-util.ts";
 
 /**
+ * Whether the footer a tag flags is at `at`: some tags lack it (footer_size in
+ * src/capi/taglib_id3v2_layout.h). Past the end of `bytes` the flag is believed,
+ * which can only cost a full read.
+ */
+function footerAt(bytes: Uint8Array, at: number): boolean {
+  if (startsWith(bytes, "ID3", at)) return false;
+  return (
+    startsWith(bytes, "3DI", at) ||
+    startsWith(bytes, "ID3", at + 10) ||
+    at + 13 > bytes.length
+  );
+}
+
+/**
  * End of the ID3v2 tags at offset 0, or undefined when there is none. Some
  * files start with several, and all of them are read
  * (src/capi/taglib_later_id3v2.h).
  *
  * The size field is "syncsafe": seven bits per byte, so the high bit can never
- * produce a false frame sync. A footer, when the flags say there is one, adds
- * ten bytes that the size does not cover.
+ * produce a false frame sync. A footer adds ten bytes that the size does not
+ * cover.
  *
  * The `ID3` magic check is part of the contract, not a convenience: the size
  * arithmetic reads a number out of any ten bytes, so a tagless buffer would
@@ -28,8 +42,9 @@ export function id3v2End(bytes: Uint8Array): number | undefined {
       (bytes[at + 7] << 14) |
       (bytes[at + 8] << 7) |
       bytes[at + 9];
-    const hasFooter = (bytes[at + 5] & 0x10) !== 0;
-    at += 10 + size + (hasFooter ? 10 : 0);
+    const flagsFooter = (bytes[at + 5] & 0x10) !== 0;
+    at += 10 + size;
+    if (flagsFooter && footerAt(bytes, at)) at += 10;
     end = at;
   }
   return end;

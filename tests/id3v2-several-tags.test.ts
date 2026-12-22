@@ -2422,6 +2422,106 @@ describe("stacked ID3v2 tags fold into the first", () => {
       expect(Buffer.compare(bytes.subarray(end), audio)).toBe(0);
     });
 
+    // TagLib counts a footer wherever the header flags one, in any version, and a
+    // save took 10 bytes behind a tag without one along (taglib-mfmy.90).
+    const footless = (tag: Uint8Array) => {
+      const out = tag.slice();
+      out[5] |= 0x10;
+      return out;
+    };
+    /**
+     * Whether `audio` starts at `at` in `bytes` and is whole. A FLAC save writes the
+     * blocks behind its marker anew; the fixture's audio is far more than half of it.
+     */
+    const follows = (audio: Uint8Array, bytes: Uint8Array, at: number) => {
+      const start = Buffer.compare(
+        bytes.subarray(at, at + 4),
+        audio.subarray(0, 4),
+      );
+      const half = Math.ceil(audio.length / 2);
+      return (
+        start === 0 &&
+        Buffer.compare(bytes.subarray(-half), audio.subarray(-half)) === 0
+      );
+    };
+    for (const format of FORMATS) {
+      it(`[${backend}] ${format}: one tag that flags a footer it lacks takes no audio along`, async () => {
+        const tl = await init();
+        const audio = await audioOf(format);
+        for (const version of [3, 4] as const) {
+          const source = cat(footless(id3v2(FIRST, 20, version)), audio);
+          const behind = async (edit: (file: AudioFile) => void) => {
+            const bytes = await edited(tl, source, edit);
+            const tagged =
+              Buffer.from(bytes.subarray(0, 3)).toString() === "ID3";
+            const end = tagged ? 10 + readSyncsafe(bytes, 6) : 0;
+            return follows(audio, bytes, end);
+          };
+          expect(
+            [
+              await behind((f) =>
+                f.setId3v2Frames("TCOM", [enc.encode("\u0003New")]),
+              ),
+              await behind((f) => {
+                for (const id of ["TIT2", "TPE1"]) f.removeId3v2Frames(id);
+              }),
+              Buffer.compare(await edited(tl, source), source),
+            ],
+            `ID3v2.${version}`,
+          ).toStrictEqual([true, true, 0]);
+        }
+      });
+
+      it(`[${backend}] ${format}: a tag right behind one that lacks its flagged footer is folded`, async () => {
+        const tl = await init();
+        const audio = await audioOf(format);
+        const later = id3v2([text("TCOM", "Composer")], 30);
+        const last = id3v2([text("TCON", "Jazz")]);
+        for (const tags of [
+          [footless(id3v2(FIRST)), later],
+          [footless(id3v2(FIRST)), footless(later), last],
+          [id3v2(FIRST), footless(later), last],
+          [id3v2(FIRST), later, footless(last)],
+        ]) {
+          const source = cat(...tags, audio);
+          const bytes = await edited(tl, source, (f) =>
+            f.setId3v2Frames("TPE1", [enc.encode("\u0003New")]),
+          );
+          const end = 10 + readSyncsafe(bytes, 6);
+          expect({
+            ids: tagsOf(bytes).map((frames) =>
+              frames.map((f) => f.slice(0, 4)).sort(),
+            ),
+            audio: follows(audio, bytes, end),
+            untouched: Buffer.compare(await edited(tl, source), source),
+          }).toStrictEqual({
+            ids: [
+              [
+                "TCOM",
+                "TIT2",
+                "TPE1",
+                ...(tags.includes(last) || tags.length === 3 ? ["TCON"] : []),
+              ].sort(),
+            ],
+            audio: true,
+            untouched: 0,
+          });
+        }
+      });
+    }
+
+    it(`[${backend}] a FLAC file loses no byte when tags that lack a flagged footer go`, async () => {
+      const tl = await init();
+      const audio = await audioOf("flac");
+      const later = id3v2([text("TCOM", "Composer")], 30);
+      const bytes = await edited(
+        tl,
+        cat(footless(id3v2(FIRST)), later, audio),
+        (f) => f.stripId3Tags({ v2: true }),
+      );
+      expect(Buffer.from(bytes.subarray(0, 4)).toString()).toBe("fLaC");
+    });
+
     it(`[${backend}] removing ID3v1 refuses to write a frame only TagLib's render could`, async () => {
       const tl = await init();
       const v1 = new Uint8Array(128);

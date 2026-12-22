@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  id3v2End,
   metadataFitsInHeader,
   partialGeometryAvailable,
   trailerFitsInFooter,
@@ -104,6 +105,25 @@ describe("metadataFitsInHeader", () => {
     expect(metadataFitsInHeader(id3v2Tag(almost, 0x10), LIMIT)).toStrictEqual(
       false,
     );
+  });
+
+  it("counts a flagged ID3v2 footer only where there is one", () => {
+    // Some tags flag a footer they lack: the audio, or the next tag, starts right
+    // behind the frames (taglib-mfmy.90).
+    const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
+    const audio = Uint8Array.from({ length: 40 }, () => 0xff);
+    const footer = new Uint8Array(10);
+    footer.set(new TextEncoder().encode("3DI"));
+    const damaged = new Uint8Array(10);
+    const next = id3v2Tag(20).subarray(0, 30);
+    expect(
+      [
+        [flagged, audio],
+        [flagged, footer, audio],
+        [flagged, next, audio],
+        [flagged, damaged, next, audio],
+      ].map((parts) => id3v2End(concat(...parts))),
+    ).toStrictEqual([30, 40, 60, 70]);
   });
 
   it("walks FLAC metadata blocks to the last one", () => {

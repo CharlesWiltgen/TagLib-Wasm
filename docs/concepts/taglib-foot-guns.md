@@ -142,8 +142,7 @@ genre and MusicBrainz IDs.
   a `FileOperationError` that names it, and writes nothing; remove it with
   `removeId3v2Frames()`.
 - Of a damaged later tag (a cut-off frame, junk in the padding, a size that runs
-  into the audio, a footer its header flags but that is not there), what TagLib
-  reads is folded, and the bytes it does not read stay right behind the one tag,
+  into the audio), what TagLib reads is folded, and the bytes it does not read stay right behind the one tag,
   so no audio is overwritten. A TrueAudio file needs its audio right behind its
   tags, so there a damaged later tag stays whole and is not read. So does a later
   tag of which nothing can be told: an ID3v2.2 tag that states it is compressed,
@@ -188,7 +187,7 @@ deleted, and one it read in part is cut, even when nothing was edited:
 a frame's size, the one that leads to the next frames is used. The request to be
 dropped is ignored. A frame too short for the length it states is kept as one of
 unknown content, and the frames behind it are read. Header flags that no version
-defines are passed over, as TagLib does. In a damaged tag, frames are read up to the damage, as TagLib
+defines are passed over, as TagLib does (all but [the footer's](#id3v2-a-tag-that-flags-a-footer-it-lacks-takes-audio-along)). In a damaged tag, frames are read up to the damage, as TagLib
 does, and a save writes only those.
 
 In an undamaged tag that keeps its version (ID3v2.4, or ID3v2.3 with
@@ -203,6 +202,22 @@ fill the memory. A frame that is damaged or too large to unpack is treated like 
 encrypted one, [below](#id3v2-a-save-turns-encrypted-or-grouped-frames-into-ordinary-text).
 
 **Tests.** `tests/id3v2-unread-frames.test.ts`.
+
+## ID3v2: a tag that flags a footer it lacks takes audio along
+
+This applies to MP3, FLAC and TrueAudio files.
+
+**TagLib.** A flag in the header of an ID3v2.4 tag says that a 10-byte footer
+follows. TagLib counts those bytes wherever the flag is set, also in ID3v2.2 and
+2.3 tags, which have no footer, and does not look whether one is there. Where it is
+not, every save replaced the first 10 bytes behind the tag: audio, or the header of
+the next tag, whose frames then stood without one in front of the audio.
+
+**TagLib-Wasm.** A footer counts where it is there. A tag right behind one without
+its footer is read and folded like [any other](#id3v2-a-second-tag-at-the-start-of-the-file-is-deleted), and
+the audio keeps every byte.
+
+**Tests.** `tests/id3v2-several-tags.test.ts`.
 
 ## ID3v2: a genre in parentheses is deleted
 
