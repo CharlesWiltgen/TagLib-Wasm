@@ -12,14 +12,7 @@ import {
   readTags,
   setBufferMode,
 } from "../src/simple/index.ts";
-import {
-  type isFileOperationError,
-  isInvalidFormatError,
-  type isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  type TagLibInitializationError,
-} from "../src/errors.ts";
+import { isTagLibError } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 
 setBufferMode(true);
@@ -91,7 +84,7 @@ describe("Error Handling", () => {
   it("environment errors indicate missing features", async () => {
     // Hiding every runtime global simulates an unsupported embedder: the
     // detector falls through to the browser-shaped tail, so filesystem access
-    // must throw EnvironmentError and readTags must reject. With the globals
+    // must throw ENVIRONMENT and readTags must reject. With the globals
     // intact (and the memoized platform IO reset) the same fixture read
     // succeeds, so these assertions can fail. Measured: readTags on the hidden
     // path rejects while intact it resolves.

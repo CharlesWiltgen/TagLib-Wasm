@@ -8,8 +8,8 @@ import { withAudioFile, withAudioFileSave } from "./with-audio-file.ts";
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Array of all pictures embedded in the file
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readPictures(file: AudioFileInput): Promise<Picture[]> {
   return withAudioFile(bindPath(file), (audioFile) => audioFile.getPictures());
@@ -28,10 +28,10 @@ export const coverOf = (pictures: readonly Picture[]): Picture | undefined =>
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param pictures - Complete set of pictures to embed; replaces any existing pictures
  * @returns Modified audio file contents with the updated picture set
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {UnsupportedFormatError} If a non-empty picture set is written to a format with no picture-capable tag (MOD, S3M, XM, IT, SHN)
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified picture data fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the format cannot store pictures (MOD, S3M, XM, IT, SHN)
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function applyPictures(
   file: AudioFileInput,
@@ -51,10 +51,10 @@ export async function applyPictures(
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param picture - Picture to append to the file
  * @returns Modified audio file contents with the new picture added
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {UnsupportedFormatError} If the format has no picture-capable tag (MOD, S3M, XM, IT, SHN)
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified picture data fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the format cannot store pictures (MOD, S3M, XM, IT, SHN)
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function addPicture(
   file: AudioFileInput,
@@ -70,9 +70,9 @@ export async function addPicture(
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Modified audio file contents with all pictures removed
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified file fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function clearPictures(file: AudioFileInput): Promise<Uint8Array> {
   return applyPictures(bindPath(file), []);
@@ -83,8 +83,8 @@ export async function clearPictures(file: AudioFileInput): Promise<Uint8Array> {
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Raw image bytes for the cover art, or `undefined` if no pictures are embedded
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readCoverArt(
   file: AudioFileInput,
@@ -99,10 +99,10 @@ export async function readCoverArt(
  * @param imageData - Raw image bytes to embed as the front cover
  * @param mimeType - MIME type of the image (e.g., `"image/jpeg"`, `"image/png"`)
  * @returns Modified audio file contents with the new cover art
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {UnsupportedFormatError} If the format has no picture-capable tag (MOD, S3M, XM, IT, SHN)
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified picture data fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the format cannot store pictures (MOD, S3M, XM, IT, SHN)
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function applyCoverArt(
   file: AudioFileInput,
@@ -138,10 +138,10 @@ export function findPictureByType(
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param newPicture - Replacement picture; its `type` determines which existing pictures are removed
  * @returns Modified audio file contents with the updated picture
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {UnsupportedFormatError} If the format has no picture-capable tag (MOD, S3M, XM, IT, SHN)
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified picture data fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the format cannot store pictures (MOD, S3M, XM, IT, SHN)
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function replacePictureByType(
   file: AudioFileInput,
@@ -159,8 +159,8 @@ export async function replacePictureByType(
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Array of metadata objects for each embedded picture; `size` is the byte length of the image data
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readPictureMetadata(file: AudioFileInput): Promise<
   Array<{

@@ -28,7 +28,7 @@ file.save();
 
 > **Formats:** `getBext` / `setBext` / `getBextData` / `setBextData` / `getIxml`
 > / `setIxml` work on WAV and FLAC. On any other format the setters throw
-> `UnsupportedFormatError`; the getters return `undefined`.
+> `UNSUPPORTED_OPERATION`; the getters return `undefined`.
 
 ## The `BroadcastAudioExtension` type
 

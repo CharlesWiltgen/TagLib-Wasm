@@ -10,22 +10,5 @@ export { createTagLib, TagLib } from "./taglib-class.ts";
 /**
  * Re-export error types for convenient error handling
  */
-export {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  MemoryError,
-  MetadataError,
-  SUPPORTED_FORMATS,
-  TagLibError,
-  TagLibInitializationError,
-  UnsupportedFormatError,
-} from "../errors.ts";
+export { isTagLibError, SUPPORTED_FORMATS, TagLibError } from "../errors.ts";
 export type { TagLibErrorCode } from "../errors.ts";

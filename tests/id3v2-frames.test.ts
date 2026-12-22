@@ -11,7 +11,6 @@ import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expectThrows } from "./_assert-helpers.ts";
-import { UnsupportedFormatError } from "../src/errors/classes.ts";
 import type { ExtendedTag } from "../src/types/tags.ts";
 import type { RawId3v2Frame } from "../src/wasm.ts";
 import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
@@ -381,7 +380,7 @@ for (const backend of BACKENDS) {
 
   // The raw frame API covers every format with an ID3v2 tag (FLAC included);
   // a format without one throws.
-  it(`[${backend}] a format without ID3v2 throws UnsupportedFormatError`, async () => {
+  it(`[${backend}] a format without ID3v2 throws UNSUPPORTED_OPERATION`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });
     const file = await taglib.open(new Uint8Array(await readFile(OGG_FIXTURE)));
     try {

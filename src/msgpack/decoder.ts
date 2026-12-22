@@ -1,4 +1,4 @@
-import { errorMessage } from "../errors/classes.ts";
+import { errorMessage } from "../errors/base.ts";
 import { taglibError } from "../errors/base.ts";
 import { decodeMessagePackBytes } from "./transport-decoder.ts";
 

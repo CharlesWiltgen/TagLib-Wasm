@@ -1,5 +1,5 @@
 import { encode } from "@msgpack/msgpack";
-import { errorMessage } from "../errors/classes.ts";
+import { errorMessage } from "../errors/base.ts";
 import { taglibError } from "../errors/base.ts";
 
 /** `value` as MessagePack for the C++ code; an undefined field is left out. */

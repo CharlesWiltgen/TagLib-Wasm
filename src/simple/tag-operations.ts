@@ -30,8 +30,8 @@ import {
  * @param options - Read options; `includeProperties` (wire keys) surfaces raw
  *   values in `extraProperties` (taglib-3s1f)
  * @returns Parsed tag fields including extended metadata from the audio file
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readTags(
   file: AudioFileInput,
@@ -64,9 +64,9 @@ export interface AppliedTags extends TagWriteResult {
  * @param options - `strict`: throw instead when a field cannot be stored
  * @returns The modified file, and the fields it cannot store
  * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified metadata fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function applyTags(
   file: AudioFileInput,
@@ -92,10 +92,10 @@ export async function applyTags(
  *   cannot be stored
  * @returns The fields that the file cannot store, once it has been written
  * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
- * @throws {FileOperationError} If a non-string input is provided, saving fails, or the file write fails
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {EnvironmentError} If the runtime does not support filesystem write access
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} `ENVIRONMENT` if there is no file system
  */
 export async function applyTagsToFile(
   file: string,
@@ -122,9 +122,8 @@ export async function applyTagsToFile(
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Audio codec properties for the file
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {MetadataError} If the file does not contain valid audio property data
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readProperties(
   file: AudioFileInput,
@@ -169,7 +168,7 @@ export async function isValidAudioFile(file: AudioFileInput): Promise<boolean> {
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns The detected `FileType`, or `undefined` if the format cannot be determined
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
  */
 export async function readFormat(
   file: AudioFileInput,
@@ -216,9 +215,9 @@ const ITUNSMPB = /^.(?:ÿþ|þÿ)?\0?i\0?T\0?u\0?n\0?S\0?M\0?P\0?B/is;
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Modified audio file contents with all tags and pictures cleared
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified metadata fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
   return withAudioFileSave(bindPath(file), (audioFile) => {

@@ -241,12 +241,12 @@ describe("createPlatformIOFor routing (taglib-2b4)", () => {
       expect(typeof io.stat).toStrictEqual("function");
       // Every filesystem provider must implement partial reads (taglib-essc):
       // a bare provider that omits readPartial turns path opens of tag-only
-      // files into an EnvironmentError that blames the runtime.
+      // files into an ENVIRONMENT error that blames the runtime.
       expect(typeof io.readPartial).toStrictEqual("function");
     }
   });
 
-  it("throws EnvironmentError for filesystem-less environments", () => {
+  it("throws ENVIRONMENT for filesystem-less environments", () => {
     for (const env of ["browser", "worker", "cloudflare"] as const) {
       expectThrows(
         () => createPlatformIOFor(env),

@@ -134,7 +134,7 @@ export interface AudioFile {
    * value. One item per data value; a multi-value atom repeats mean/name.
    * Returns an empty array when the file has no freeform items.
    *
-   * @throws {UnsupportedFormatError} When the file is not MP4/M4A
+   * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the file is not MP4/M4A
    */
   getMP4FreeformItems(): MP4FreeformItem[];
 
@@ -146,8 +146,8 @@ export interface AudioFile {
    * MP4 atoms are unaffected. Each encoded value is limited to 1 MiB; a larger
    * value rejects the whole list before any atom changes.
    *
-   * @throws {UnsupportedFormatError} When the file is not MP4/M4A
-   * @throws {MetadataError} When an item is malformed
+   * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the file is not MP4/M4A
+   * @throws {TagLibError} `INVALID_ARGUMENT` if an item is malformed
    */
   setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
 
@@ -172,10 +172,9 @@ export interface AudioFile {
 
   /**
    * Get the current file data as a buffer, including any modifications.
-   * @throws {FileOperationError} If the handle is partially loaded (only its
-   * header/footer windows are in memory), or if the data lives on disk (WASI
-   * path mode) and cannot be read back — never returns an empty buffer on
-   * failure.
+   * @throws {TagLibError} `INVALID_ARGUMENT` (`partial`) if the file was opened in part,
+   * or a code of the category `file` if it lives on disk (WASI path mode) and cannot
+   * be read back. It never returns an empty buffer on failure.
    */
   getFileBuffer(): Uint8Array;
 
@@ -189,10 +188,10 @@ export interface AudioFile {
    *
    * Pass `{ basis: "pcm" }` for FLAC's STREAMINFO MD5 — the digest of the
    * *uncompressed* stream, read straight from the file's first metadata block.
-   * Other formats throw {@link UnsupportedFormatError}.
+   * Other formats throw `UNSUPPORTED_OPERATION`.
    *
-   * @throws {MetadataError} If the handle holds no file bytes and has no
-   * readable source (a partial handle whose source cannot be re-read).
+   * @throws {TagLibError} A code of the category `file` if the file cannot be read,
+   * or changed since it was opened.
    */
   mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
 
@@ -238,9 +237,9 @@ export interface AudioFile {
    * `saveToFile()` calls apply in call order, also to one file under several
    * names (a new file on a case-insensitive disk under one spelling only), and
    * `save()` throws while any `saveToFile()` is in flight. It throws
-   * {@link FileOperationError} when the source cannot be re-read or changed
-   * since it was opened, or when anything but an earlier save of this handle
-   * changed the destination before commit.
+   * `FILE_CHANGED` when anything but an earlier save of this handle changed the
+   * source since it was opened, or the destination before commit, and another code
+   * of the category `file` when either cannot be read or written.
    *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.
@@ -269,7 +268,7 @@ export interface AudioFile {
    * Set pictures/cover art in the audio file (replaces all existing).
    *
    * An empty list clears them and always succeeds. A non-empty list throws
-   * {@link UnsupportedFormatError} on a format with no picture-capable tag
+   * `UNSUPPORTED_OPERATION` on a format with no picture-capable tag
    * (MOD, S3M, XM, IT and SHN) before either backend sees the write.
    */
   setPictures(pictures: Picture[]): void;
@@ -282,7 +281,7 @@ export interface AudioFile {
    * otherwise the first non-back picture is kept, and extras are discarded;
    * back covers are first-wins. Adding a FrontCover therefore replaces the
    * front slot, while a BackCover or other type fills its slot only when empty
-   * and is discarded when occupied. Throws {@link UnsupportedFormatError} on
+   * and is discarded when occupied. Throws `UNSUPPORTED_OPERATION` on
    * formats with no picture storage (see `setPictures()`).
    */
   addPicture(picture: Picture): void;
@@ -340,7 +339,7 @@ export interface AudioFile {
    */
   getBext(): import("../types/bwf.ts").BroadcastAudioExtension | undefined;
 
-  /** Encode and write a `bext` chunk. Throws UnsupportedFormatError for non-WAV/FLAC. */
+  /** Encode and write a `bext` chunk. Throws `UNSUPPORTED_OPERATION` for non-WAV/FLAC. */
   setBext(bext: import("../types/bwf.ts").BroadcastAudioExtension): void;
 
   /** Raw `bext` chunk bytes (escape hatch for vendor extensions), or `undefined` if absent. */

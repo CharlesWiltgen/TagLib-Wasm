@@ -686,7 +686,7 @@ Use `file.getFileBuffer()` and write the result to disk using your platform's
 file API. (Files opened from a path on the WASI backend are the exception:
 there `save()` writes directly to the source path.)
 
-Note that `getFileBuffer()` throws `FileOperationError` if the data lives on
+Note that `getFileBuffer()` throws an error of the category `file` if the data lives on
 disk (WASI path mode) and cannot be read back — it never returns an empty
 buffer on failure. If you catch that error after calling `save()`, the save
 itself has already been written to disk; only the read-back failed.

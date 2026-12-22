@@ -271,14 +271,11 @@ function showPictureTypes() {
 async function quickExtractCover() {
   console.log("\n🎯 Example 7: Quick cover extraction with new helpers");
 
-  // Extract just the primary cover art
-  const coverData = await readCoverArt("song.mp3");
-  if (coverData) {
-    console.log(`Found cover art: ${coverData.length} bytes`);
-
-    // Using file-utils for easy export
-    await exportCoverArt("song.mp3", "extracted-cover.jpg");
-    console.log("✅ Saved cover art to extracted-cover.jpg");
+  const cover = await exportCoverArt("song.mp3", "extracted-cover.jpg");
+  if (cover) {
+    console.log(
+      `✅ Saved ${cover.size} bytes (${cover.mimeType}) to ${cover.path}`,
+    );
   } else {
     console.log("No cover art found");
   }

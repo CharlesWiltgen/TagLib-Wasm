@@ -550,7 +550,7 @@ inline std::vector<TagLib::List<TagLib::VariantMap>> stored_pictures(
  * An empty list always succeeds: there is nothing to store, so a format with no
  * picture-capable tag has no work to fail. A non-empty list returns false when
  * no tag accepted it. The public surface rejects those formats with
- * `UnsupportedFormatError` before either backend calls this, so the return is a
+ * `UNSUPPORTED_OPERATION` before either backend calls this, so the return is a
  * backstop rather than the user-facing contract.
  *
  * \returns whether the write found a tag that can store pictures. */

@@ -1,0 +1,9 @@
+id: one-error-maker
+valid:
+  - 'throw taglibError("INTERNAL", "why", {});'
+  - "throw error;"
+  - "const failure = new Error(text);"
+invalid:
+  - 'throw new Error("no code");'
+  - 'throw new TypeError("no code");'
+  - 'const error = new TagLibError("INTERNAL", "x", "internal");'

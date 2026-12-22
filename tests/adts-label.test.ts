@@ -46,7 +46,7 @@ forEachBackend("ADTS / raw AAC labels", (adapter) => {
 // The identity change has a blast radius beyond the labels: gates that keyed on
 // FileType "MP3" now see "AAC". Chapter writes were one of them — the guard
 // accepted only MP3/MP4, so setChapters (and clearTags, which calls it with [])
-// regressed to UnsupportedFormatError on .aac files on BOTH backends, where it
+// regressed to UNSUPPORTED_OPERATION on .aac files on BOTH backends, where it
 // previously worked (found by independent review; verified against the pre-fix
 // binaries, where fmt read "MP3" and this same round-trip succeeded).
 for (const backend of ["wasi", "emscripten"] as const) {

@@ -182,6 +182,7 @@ function writeLoop(
   let offset = 0;
   while (offset < data.length) {
     const wrote = write(data.subarray(offset));
+    // ast-grep-ignore: one-error-maker
     if (wrote <= 0) throw new Error("Short write");
     offset += wrote;
   }
@@ -268,6 +269,7 @@ function denoSyncFs(): SyncFs | undefined {
   let nextFd = 1e6;
   const fileFor = (fd: number): DenoFileSync => {
     const file = files.get(fd);
+    // ast-grep-ignore: one-error-maker
     if (file === undefined) throw new Error("Unknown file descriptor");
     return file;
   };

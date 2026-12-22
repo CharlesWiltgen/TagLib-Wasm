@@ -61,7 +61,7 @@ Object.values(PROPERTIES).forEach((prop) => {
   `getProperty`/`setProperty`/`setProperties` also accept the ALL_CAPS TagLib
   wire names (e.g., "ALBUMARTIST")
 - Property values in `setProperties()` are arrays of strings, or a string for a
-  single value; anything else throws `MetadataError`. A typed
+  single value; anything else throws `INVALID_ARGUMENT`. A typed
   boolean passed to `setProperty()` (for example `compilation`) is converted to
   the canonical `"1"`/`"0"` wire string before dispatch on both backends
 - The `PROPERTIES` constant from `taglib-wasm` provides:

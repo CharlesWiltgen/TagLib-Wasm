@@ -469,7 +469,7 @@ either `"sha256"` or `"md5"`.
 | `"encoded"` (default) | `"sha256"`  | `"file"`                | the whole file — a format with no payload rule (Ogg, WMA, …) or a walk that gave up on the bytes it was given   | the file's byte count    |
 | `"pcm"`               | `"md5"`     | `"flac-streaminfo-md5"` | FLAC's own STREAMINFO MD5: the digest of the _uncompressed_ stream, read out of the file's first metadata block | `16`                     |
 
-`basis: "pcm"` is FLAC-only and throws `UnsupportedFormatError` for any other
+`basis: "pcm"` is FLAC-only and throws `UNSUPPORTED_OPERATION` for any other
 format. Everything else is `basis: "encoded"`, the SHA-256 over the media
 payload as it is stored.
 
@@ -522,8 +522,8 @@ not move the digest" promise is a promise about `"audio-payload"` only.
 
 An input TagLib cannot read fails by content, and for everything that is simply
 nothing it fails the same way whatever the input form and whichever backend: a
-zero-length input or junk bytes throw `InvalidFormatError`, a path that is not
-there throws `FileOperationError`, and none of them reports a `source`.
+zero-length input or junk bytes throw `INVALID_FORMAT`, a path that is not
+there throws `FILE_NOT_FOUND`, and none of them reports a `source`.
 
 **A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
 buffer has none.** Both bindings use the same native selector, which weighs the
@@ -539,7 +539,7 @@ tracker, whose patterns fit in the file, and whose bytes TagLib does not detect
 as MPEG; then TagLib's own unanchored probes; then MPEG; then extension
 admission, which requires audio evidence. When anchored evidence is tied, the
 extension breaks the tie; an anonymous buffer that is a valid file of two
-formats throws `InvalidFormatError` ("Ambiguous audio content…") and names the
+formats throws `AMBIGUOUS_FORMAT`, whose message names the
 remedy, opening it as `{ name, data }`. A partial save and the handle it
 settles keep the class chosen at open. A
 named input whose bytes the selector reads _something_ out of can still answer
@@ -1091,8 +1091,8 @@ interface OpenOptions {
 WASI path open is normally seek-based and ignores it, but a path the WASI guest
 cannot resolve directly (for example a POSIX path containing `..` or a
 backslash) falls back to host-buffer I/O and can be partially loaded like any
-other path open. A partially loaded handle cannot `save()` or `getFileBuffer()`
-(both throw `FileOperationError`) because only its header and footer windows are
+other path open. A partially loaded handle cannot `save()` (`SAVE_REFUSED`)
+or `getFileBuffer()` (`INVALID_ARGUMENT`) because only its header and footer windows are
 in memory: use `saveToFile()` (in place or to a different destination — the
 complete source is re-read and the accepted edits replayed onto a fresh full
 handle), or open with `{ partial: false }` when you need the bytes in memory.
@@ -1113,9 +1113,10 @@ Promise resolving to an `AudioFile` instance.
 
 ##### Throws
 
-- `InvalidFormatError` if the file cannot be parsed as audio
-- `FileOperationError` if a path cannot be read (for example a path outside
-  the WASI preopens)
+- `INVALID_FORMAT` if the file cannot be parsed as audio, `AMBIGUOUS_FORMAT` if it
+  is a valid file of two formats
+- `FILE_NOT_FOUND`, `PERMISSION_DENIED`, `PATH_OUTSIDE_SANDBOX` or `IO_FAILED` if a
+  path cannot be read
 
 ##### Example
 
@@ -1502,8 +1503,8 @@ nothing follows them (`"199?"` names no year), and ID3v1 gets the same one.
 `date` falls back to a legacy `YEAR` as `year` does. An empty string or a `0`
 year or track clears the field, unless that is what the field already reads
 (a `TRACKNUMBER` of `"A1"` reads `0`, so `setTrack(0)` leaves it); use
-`removeProperty()` to clear it then. The text setters take strings only and throw a
-`MetadataError` for anything else.
+`removeProperty()` to clear it then. The text setters take strings only and throw
+`INVALID_ARGUMENT` for anything else.
 Use `properties()`, `getProperty()`, and `setProperties()` for the array view.
 
 A field holding several values reads as one string joined with `" / "`
@@ -1551,7 +1552,7 @@ Merge a partial PropertyMap into the file's live TagLib property map: keys in
 the map are replaced, keys it omits are left unchanged in their existing native
 spelling, and an empty array or string removes a key. A field with one value can
 be given as a string: `{ title: "New" }` is `{ title: ["New"] }`. Anything else,
-such as a number, throws `MetadataError` before anything changes. For the projected PropertyMap, an
+such as a number, throws `INVALID_ARGUMENT` before anything changes. For the projected PropertyMap, an
 edited field also replaces or removes the other ASCII-uppercased alias spellings
 that resolve to the same canonical key (for example `ALBUM ARTIST` for
 `albumArtist`). Only the named keys change, in every tag of the file that
@@ -1567,7 +1568,7 @@ When one map names a field under two spellings, the later entry wins, so
 `{ ...file.properties(), UPC: ["2"] }` sets the barcode. An empty entry never
 erases a value given under the other spelling.
 
-A value containing an embedded NUL throws `MetadataError` before anything
+A value containing an embedded NUL throws `INVALID_ARGUMENT` before anything
 changes, as in every method that writes text: no tag can store one. Write
 several values as separate list entries.
 
@@ -1687,7 +1688,7 @@ setPictures(pictures: Picture[]): void
 ```
 
 An empty list clears pictures on every format. A non-empty list throws
-`UnsupportedFormatError` on formats with no picture-capable tag (MOD, S3M, XM,
+`UNSUPPORTED_OPERATION` on formats with no picture-capable tag (MOD, S3M, XM,
 IT, SHN) before either backend sees the write.
 
 ##### addPicture()
@@ -1698,7 +1699,7 @@ Add a single picture to the audio file.
 addPicture(picture: Picture): void
 ```
 
-Throws `UnsupportedFormatError` on the same formats. APEv2 (APE, WavPack, MPC)
+Throws `UNSUPPORTED_OPERATION` on the same formats. APEv2 (APE, WavPack, MPC)
 keeps one front and one back picture; other types share the front slot, and
 extras are discarded. Adding a FrontCover replaces the front slot; a BackCover
 or other type fills its slot only when empty and is discarded when occupied —
@@ -1755,7 +1756,7 @@ interface Chapter {
 ```
 
 Chapter timestamps must be finite numbers: non-finite values (`NaN`,
-`Infinity`) are rejected with `MetadataError` before ordering or end-time
+`Infinity`) are rejected with `INVALID_ARGUMENT` before ordering or end-time
 inference. Finite values round to the nearest integer millisecond and clamp to 0.
 The bound is selected from the requested destination before ordering and
 end-time inference: ID3v2 CHAP (MP3/AAC) and MP4 QuickTime (`"quicktime"`
@@ -1786,7 +1787,7 @@ interface SetChaptersOptions {
 ```
 
 MP3 (ID3v2 CHAP), ADTS/raw AAC and MP4 are supported; other formats throw
-`UnsupportedFormatError`. `setChapters([])` clears all chapters. For MP3 and
+`UNSUPPORTED_OPERATION`. `setChapters([])` clears all chapters. For MP3 and
 ADTS/raw AAC, an omitted `endTimeMs` is filled from the next chapter's start,
 and from the track duration for the last chapter. MP4 writers serialize only the
 title and start time. Timestamps are rounded to the nearest integer millisecond,
@@ -1814,7 +1815,7 @@ file.save();
 
 Typed ID3v2 synchronized lyrics (SYLT) and event timing codes (ETCO). Neither
 frame is a text property, and both are MP3/ADTS AAC only — every other format
-throws `UnsupportedFormatError`. Raw payloads remain reachable through
+throws `UNSUPPORTED_OPERATION`. Raw payloads remain reachable through
 `getId3v2Frames("SYLT")` / `getId3v2Frames("ETCO")`. `timeMs` values are
 rounded to the nearest integer and clamped to 0 on write.
 
@@ -1944,7 +1945,7 @@ interface BroadcastAudioExtension {
 
 ##### setBext()
 
-Encode and write a `bext` chunk. Throws `UnsupportedFormatError` for
+Encode and write a `bext` chunk. Throws `UNSUPPORTED_OPERATION` for
 non-WAV/FLAC files. `version` defaults to 2 when any loudness field is present;
 over-long string fields are truncated to their widths and loudness values are
 clamped.
@@ -1998,9 +1999,9 @@ file.save();
 Escape hatch for reading/writing raw ID3v2 frame bodies by frame ID — for vendor
 or unmodeled frames (`RGAD`, `NCON`, `SYTC`, custom `TXXX`, …) that have no
 dedicated `AudioFile` method. Available on every format with an ID3v2 tag:
-MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UnsupportedFormatError`. An
+MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UNSUPPORTED_OPERATION`. An
 encrypted or grouped frame of an ID3v2.4 tag keeps its bytes. When it would have to be
-written anew, as when the tag changes version, `save()` throws a `FileOperationError`;
+written anew, as when the tag changes version, `save()` throws `SAVE_REFUSED`;
 remove the frame with `removeId3v2Frames()` or replace it first.
 
 ##### getId3v2Frames()
@@ -2086,8 +2087,8 @@ a fresh read (`trkn` `"07/09"` reads `"7/9"`, `disk` `"5/0"` reads `"5"`,
 
 ##### Throws
 
-- Error if not an MP4 file
-- `MetadataError` for `covr`, `stem`, `chpl`, or `gnre` (`covr`/`stem` use the
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` for `covr`, `stem`, `chpl`, or `gnre` (`covr`/`stem` use the
   picture API, `chpl` uses `getChapters()`, and `gnre` is the legacy numeric
   genre atom — use the property `genre` API instead)
 
@@ -2115,9 +2116,9 @@ setMP4Item(key: string, value: string): void
 
 ##### Throws
 
-- Error if not an MP4 file, or if the key is neither a 4-character atom name
-  nor a well-formed `----:mean:name` freeform key
-- `MetadataError` for `covr`, `stem`, `chpl`, or `gnre`, for an `rtng` value
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` if the key is neither a 4-character atom name nor a well-formed
+  `----:mean:name` freeform key, for `covr`, `stem`, `chpl`, or `gnre`, for an `rtng` value
   that is not an integer 0–255, or for an ill-formed UTF-16 key/value
 
 ##### removeMP4Item()
@@ -2138,8 +2139,9 @@ Removes exactly the atom named. Other atoms are left alone. `covr`, `stem`,
 
 ##### Throws
 
-- Error if not an MP4 file, or if the key is neither form
-- `MetadataError` for `covr`, `stem`, `chpl`, or `gnre`
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` if the key is neither form, and for `covr`, `stem`, `chpl`, or
+  `gnre`
 
 ##### Example
 
@@ -2213,7 +2215,7 @@ freeform atoms with an empty or colon-bearing `mean`/`name`, so those are
 neither read nor replaced. Entries with the same `mean`, `name`, and `type`
 are grouped into one atom; an empty array clears every representable freeform
 item. Standard MP4 atoms are unaffected. A single atom cannot mix types; a
-mixed list throws `MetadataError`. Each encoded value is limited to 1 MiB; a
+mixed list throws `INVALID_ARGUMENT`. Each encoded value is limited to 1 MiB; a
 larger value rejects the whole list before any atom changes.
 
 The write is an ordered diff over the representable list: only atoms whose
@@ -2256,8 +2258,8 @@ file.setMP4FreeformItems([
 
 ##### Throws
 
-- Error if not an MP4 file
-- `MetadataError` for an empty/colon-containing mean or name, an out-of-range
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` for an empty/colon-containing mean or name, an out-of-range
   integer, or a value shape that does not match the type
 
 #### AcoustID Integration
@@ -2335,13 +2337,13 @@ Save changes to the in-memory buffer; a handle opened from a path saves in
 place (on either backend).
 
 ```typescript
-save(options?: SaveOptions): boolean
+save(options?: SaveOptions): true
 ```
 
-Returns `true` if successful. A generic render failure on an in-memory
-(buffer or `File`) handle returns `false`; a file-path handle and a partially
-loaded handle (open with `{ partial: false }` or use `saveToFile()`) throw
-`FileOperationError`. Once rendering starts, any save failure invalidates the
+Returns `true`, or throws: `SAVE_REFUSED` when nothing was written and the file can
+still be used, as for a partially loaded handle (open with `{ partial: false }` or use
+`saveToFile()`), `SAVE_FAILED` when the save stopped partway, and the codes of the
+category `file`. Once rendering starts, any save failure invalidates the
 handle, and every later `save()` or `saveToFile()` rejects until the file is
 reopened. Calling `save()` while any `saveToFile()` is in flight throws.
 
@@ -2444,14 +2446,14 @@ or `mediaChecksum()`.
 
 ###### Throws
 
-- `FileOperationError`: If the file was partially loaded — a `File` larger than
+- `INVALID_ARGUMENT` (`partial`): If the file was partially loaded — a `File` larger than
   the header and footer windows on either backend, a path opened on the
   Emscripten backend, or a WASI path that took the host-buffer fallback, when
   the windows establish its metadata, geometry and trailers. Only those windows
   are in memory, so there is no complete file to return. Use `saveToFile()`, or
   open with `{ partial: false }`. A WASI path open in seek-based path mode is
   never partial and reads the file's bytes from disk.
-- `FileOperationError`: If the file was opened from a path on the WASI backend
+- A code of the category `file`: If the file was opened from a path on the WASI backend
   (path mode) and the data cannot be read back from disk — for example, the
   source file was moved or deleted after opening, changed while being read, or
   its identity cannot be established. The buffer is never silently empty on
@@ -2847,13 +2849,13 @@ error of another browser bundle, an iframe or a Worker.
 `TagLibErrorOf<C>` is a `TagLibError` with the code `C` and that code's `details`, as
 `TagLibErrorDetails` lists them:
 
-| Code                    | `details`                                                                    |
-| ----------------------- | ---------------------------------------------------------------------------- |
-| `INVALID_FORMAT`        | `bufferSize?`                                                                |
-| `PROPERTY_NOT_STORED`   | `keys`, `format`                                                             |
-| `UNSUPPORTED_OPERATION` | `format`, `supportedFormats`                                                 |
-| `SAVE_REFUSED`          | `reason`, a `SaveRefusal`: `"partial-load"`, `"no-path"`, `"unsafe-content"` |
-| `INVALID_ARGUMENT`      | `argument`, `received?`                                                      |
+| Code                    | `details`                                                                                          |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `INVALID_FORMAT`        | `bufferSize?`                                                                                      |
+| `PROPERTY_NOT_STORED`   | `keys`, `format`                                                                                   |
+| `UNSUPPORTED_OPERATION` | `format`, `supportedFormats`                                                                       |
+| `SAVE_REFUSED`          | `reason`, a `SaveRefusal`: `"partial-load"`, `"no-path"`, `"save-in-progress"`, `"unsafe-content"` |
+| `INVALID_ARGUMENT`      | `argument`, `received?`                                                                            |
 
 #### TagLibError
 
@@ -2950,136 +2952,26 @@ Wrangler configuration.
 
 ## Error Handling
 
-### Error Types
-
-TagLib-Wasm provides specific error types for better error handling:
-
-#### TagLibInitializationError
-
-Thrown when the Wasm module fails to initialize.
+Every error is a [`TagLibError`](#tagliberror) with a [`code`](#tagliberrorcode). See
+[Error Handling](/concepts/error-handling) for each code and what to do about it.
 
 ```typescript
-import { TagLibInitializationError } from "taglib-wasm";
+import { isTagLibError } from "taglib-wasm";
 
 try {
-  const taglib = await TagLib.initialize();
+  using file = await taglib.open("song.mp3");
 } catch (error) {
-  if (error instanceof TagLibInitializationError) {
-    console.error("Failed to initialize TagLib:", error.message);
-  }
-}
-```
-
-#### UnsupportedFormatError
-
-Thrown by feature APIs that do not support the current format (for example
-`setBext()` on an MP3). Opening a file that cannot be parsed throws
-`InvalidFormatError` instead.
-
-```typescript
-import { UnsupportedFormatError } from "taglib-wasm";
-
-try {
-  file.setBextData(new Uint8Array());
-} catch (error) {
-  if (error instanceof UnsupportedFormatError) {
-    console.error("Format not supported:", error.format);
-  }
-}
-```
-
-#### InvalidFormatError
-
-Thrown when the file is corrupted or has an invalid format.
-
-```typescript
-import { InvalidFormatError } from "taglib-wasm";
-
-try {
-  using file = await taglib.open(corruptedBuffer);
-} catch (error) {
-  if (error instanceof InvalidFormatError) {
-    console.error("File is corrupted or invalid:", error.message);
-    console.error("Buffer size:", error.bufferSize);
-  }
-}
-```
-
-#### MetadataError
-
-Thrown when metadata operations fail.
-
-```typescript
-import { MetadataError } from "taglib-wasm";
-
-try {
-  const tag = file.tag();
-} catch (error) {
-  if (error instanceof MetadataError) {
-    console.error("Failed to read metadata:", error.message);
-  }
-}
-```
-
-#### FileOperationError
-
-Thrown when file system operations fail.
-
-```typescript
-import { FileOperationError } from "taglib-wasm";
-
-try {
-  await file.saveToFile("/readonly/path.mp3");
-} catch (error) {
-  if (error instanceof FileOperationError) {
-    console.error("File operation failed:", error.message);
-  }
-}
-```
-
-### Error Checking Utilities
-
-```typescript
-import {
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-} from "taglib-wasm";
-
-try {
-  // ... taglib operations
-} catch (error) {
-  if (isTagLibError(error)) {
-    console.error(`TagLib error [${error.code}]: ${error.message}`);
-    console.error("Details:", error.details);
+  if (isTagLibError(error, "INVALID_FORMAT", "FILE_NOT_FOUND")) {
+    console.error(`Skipped ${error.path}: ${error.code}`);
+  } else {
+    throw error;
   }
 }
 ```
 
 ### Best Practices
 
-1. **Always check file validity**:
-
-   ```typescript
-   using file = await taglib.open(buffer);
-   if (!file.isValid()) {
-     throw new Error("Invalid file");
-   }
-   ```
-
-2. **Handle save failures**:
-
-   ```typescript
-   if (!file.save()) {
-     console.error("Failed to save changes");
-   }
-   ```
-
-3. **Use `using` for automatic cleanup**:
+1. **Use `using` for automatic cleanup**:
 
    ```typescript
    using file = await taglib.open("song.mp3");
@@ -3087,7 +2979,7 @@ try {
    // file is automatically disposed when it goes out of scope
    ```
 
-4. **Wrap with try-catch for error reporting**:
+2. **Wrap with try-catch for error reporting**:
    ```typescript
    try {
      using file = await taglib.open("song.mp3");

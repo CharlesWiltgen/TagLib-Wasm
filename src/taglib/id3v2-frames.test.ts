@@ -22,7 +22,7 @@ describe("assertFrameId", () => {
 });
 
 describe("assertMp3", () => {
-  it("passes for MP3 and throws UnsupportedFormatError otherwise", () => {
+  it("passes for MP3 and refuses any other format", () => {
     assertMp3("MP3");
     expectThrows(() => assertMp3("FLAC"), "UNSUPPORTED_OPERATION");
     expectThrows(() => assertMp3("WAV"), "UNSUPPORTED_OPERATION");

@@ -135,7 +135,7 @@ The tags are read as one:
   adjustments, `RVA2`, and the like), are each a field of their own and stay.
 - A frame TagLib can't represent, such as an encrypted one, moves into the one tag
   with its bytes. From a later tag of another version it can't be written there, so
-  `save()` throws a `FileOperationError` that names it, and writes nothing. Remove it
+  `save()` throws a `SAVE_REFUSED` error that names it, and writes nothing. Remove it
   with `removeId3v2Frames()`.
 - Of a damaged later tag, what can be read is used, and the other bytes stay right
   behind the one tag, so no audio is overwritten. TrueAudio needs its audio right

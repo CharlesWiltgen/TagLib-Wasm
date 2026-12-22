@@ -252,7 +252,7 @@ temporary sibling; saving to a **different destination** leaves the source
 untouched. The commit is synchronous (no await between the final identity,
 link-count and mode checks and the rename or verified-descriptor write-through),
 and a permission change made before that final check is carried onto the temp
-sibling. `save()` and `getFileBuffer()` still throw `FileOperationError`
+sibling. `save()` (`SAVE_REFUSED`) and `getFileBuffer()` (`INVALID_ARGUMENT`) still throw
 because the middle of the file is not in memory.
 
 ```typescript
@@ -312,7 +312,7 @@ Files no larger than the windows load in full and never become partial.
 Opening never throws because partial loading is unsupported — a file that does
 not fit the windows, whose format is not recognised, or whose windows do not
 establish the measurements and trailers is read in full. The failures are on
-the handle: `save()` and `getFileBuffer()` throw `FileOperationError` for a
+the handle: `save()` throws `SAVE_REFUSED` and `getFileBuffer()` `INVALID_ARGUMENT` for a
 partially loaded file, and `saveToFile()` throws when the source is no longer
 readable, has changed since it was opened, or the destination changed before
 the write could commit. Once rendering starts, a failed save invalidates the
@@ -320,14 +320,17 @@ handle, every later save rejects until you reopen it, and failures before
 rendering leave the handle unchanged.
 
 ```typescript
-import { FileOperationError } from "taglib-wasm";
+import { isTagLibError } from "taglib-wasm";
 
 try {
   using file = await taglib.open(fileInput);
   file.tag().setTitle("New Title");
   file.save();
 } catch (error) {
-  if (error instanceof FileOperationError) {
+  if (
+    isTagLibError(error, "SAVE_REFUSED") &&
+    error.details.reason === "partial-load"
+  ) {
     // Partial load: reopen in full to edit in memory
     using full = await taglib.open(fileInput, { partial: false });
     full.tag().setTitle("New Title");

@@ -5,6 +5,7 @@
  * WASI and Emscripten test suites.
  */
 
+import { readFile } from "node:fs/promises";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 
@@ -247,4 +248,13 @@ export function fileExists(path: string): boolean {
   } catch {
     return false;
   }
+}
+
+/** An XM module that is a valid S3M module too. */
+export async function twoFormats(): Promise<Uint8Array> {
+  const bytes = new Uint8Array(await readFile("lib/taglib/tests/data/test.xm"));
+  bytes[28] = 0x1a;
+  bytes[29] = 16;
+  bytes.set(new TextEncoder().encode("SCRM"), 44);
+  return bytes;
 }

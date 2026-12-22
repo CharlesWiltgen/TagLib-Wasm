@@ -33,7 +33,7 @@ save does more:
 - An edit updates the ID3v1 tag of a file that has one. Nothing is copied between tags.
 - An upgrade converts the fields that have a new form, such as the dates, and keeps
   the others as they are. An ID3v2.2 field without a newer name, such as `CRM`,
-  cannot be written: the save throws `FileOperationError` and writes nothing.
+  cannot be written: the save throws `SAVE_REFUSED` and writes nothing.
 - `id3v1: "write"` alone leaves the ID3v2 tag as it is. So does `"remove"`, unless
   ID3v1 alone holds a value: that moves to ID3v2, which is then written as 2.4.
 
@@ -281,7 +281,7 @@ that start there agree with it.
 - An edited tag is rewritten item by item, and the items you did not change
   keep their bytes.
 - When an edit changes a tag whose start cannot be determined, `save()` throws
-  a `FileOperationError` and writes nothing.
+  `SAVE_REFUSED` and writes nothing.
 
 **Tests.** `tests/ape-tag-region.test.ts` and `tests/live-round10-fixes.test.ts`
 ("an MPEG save leaves an APEv2 tag the edit did not change byte for byte", "an
@@ -407,7 +407,7 @@ picture description, synchronized lyrics or a rating's email, the NUL shifts
 what is stored behind it: a WMA cover came back with no image data, lyrics with
 wrong timestamps, and a rating with a wrong play counter.
 
-**TagLib-Wasm.** Every method that writes text throws a `MetadataError` for a
+**TagLib-Wasm.** Every method that writes text throws `INVALID_ARGUMENT` for a
 string with an embedded NUL, before anything changes. To write several values,
 pass a list: `setProperties({ genre: ["Pop", "Rock"] })`.
 
@@ -628,7 +628,7 @@ the tag behind it. Such a file usually shows no tags. When a save moves the audi
 of the hidden tracks are not corrected: their audio is lost, and the save reports success.
 The same happens to an old QuickTime file whose `moov` atom is compressed (`cmov`).
 
-**TagLib-Wasm.** A save that would change such a file throws `FileOperationError` and
+**TagLib-Wasm.** A save that would change such a file throws `SAVE_REFUSED` and
 writes nothing. Reading it has to be solved in TagLib. Until then, a tag that is not shown
 cannot be removed either: `clearTags()` finds nothing to clear, and returns the file as it
 is.
@@ -831,8 +831,8 @@ lyrics. A protected comment, lyrics, custom text, identifier, web link or credit
 frame cannot be matched to a field, so it can stay beside the new one. Remove it with
 `removeId3v2Frames()`.
 
-Where the frame itself would have to be written anew, `save()` throws a
-`FileOperationError` before anything is written, and the file stays open, as it
+Where the frame itself would have to be written anew, `save()` throws
+`SAVE_REFUSED` before anything is written, and the file stays open, as it
 was. So it does where `save({ id3v1: "remove" })` would give ID3v2 a value only
 ID3v1 shows, a title say, in place of such a frame of that field. That is so
 when the tag changes version (ID3v2.2 or 2.3 to 2.4, or 2.4 to 2.3), when the tag is

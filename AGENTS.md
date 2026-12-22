@@ -80,7 +80,7 @@ const sum = await readMediaChecksum("song.mp3");
 // cannot be delimited answers the WHOLE FILE with source: "file", where a tag
 // edit does move the hash. basis: "pcm" asks FLAC for its STREAMINFO MD5
 // instead ({ algorithm: "md5", source: "flac-streaminfo-md5" }) and throws
-// UnsupportedFormatError off FLAC. Per-format shape table (which files get
+// UNSUPPORTED_OPERATION off FLAC. Per-format shape table (which files get
 // which source, incl. the MP3 re-mux caveat and the 64 KiB scan bound):
 // docs/api/index.md § "Which container shapes get which `source`".
 const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
@@ -235,7 +235,7 @@ props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains
 // LAME stream ReplayGain is separate from tag-level REPLAYGAIN_* properties.
 
 // Save
-audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile())
+audioFile.save(); // Returns true or throws; SAVE_REFUSED on a partial load (use saveToFile())
 audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only
 // A save writes only what was asked for: without an edit the file keeps its bytes.
 // An MP3 edit writes ID3v2.4 and updates an ID3v1 tag that is there; none is made
@@ -252,14 +252,14 @@ audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only
 // replacement, publication returns the committed identity the handle settles
 // to, and a failure after rendering invalidates the handle so later saves
 // reject until it is reopened.
-const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
+const buffer = audioFile.getFileBuffer(); // Get modified data (throws INVALID_ARGUMENT on a partial load — open with { partial: false } — and a code of the category "file" if WASI path-mode read-back fails; never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
 // an already-open handle. Returns `MediaChecksum` — { algorithm, hex,
 // bytesHashed, source }, where `source` is a `ChecksumSource`. The file's bytes
 // are what get hashed, never the handle's partial window bytes; pass
 // `MediaChecksumOptions` ({ basis: "pcm" }) for FLAC's STREAMINFO MD5, which
-// throws UnsupportedFormatError on anything else. `ChecksumAlgorithm` is the
+// throws UNSUPPORTED_OPERATION on anything else. `ChecksumAlgorithm` is the
 // digest name ("sha256" for the payload, "md5" for STREAMINFO).
 const sum = await audioFile.mediaChecksum(); // { algorithm: "sha256", hex, bytesHashed, source: "audio-payload" | "file" }
 
@@ -340,7 +340,7 @@ audioFile.setEventTimingCodes({
 
 // Opus: audioProperties() also exposes outputGainDb (OpusHead gain, RFC 7845)
 
-// BWF bext + iXML (WAV/FLAC only); the setters throw UnsupportedFormatError on
+// BWF bext + iXML (WAV/FLAC only); the setters throw UNSUPPORTED_OPERATION on
 // other formats, the getters return undefined
 audioFile.getBext(); // BroadcastAudioExtension | undefined (parsed EBU 3285 chunk)
 // setBext takes a complete BroadcastAudioExtension — read-modify-write:
@@ -361,7 +361,7 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 audioFile.setMP4Item("----:com.apple.iTunes:MOOD", "Happy");
 audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
-// covr, stem and chpl are rejected with MetadataError (use getPictures() /
+// covr, stem and chpl are rejected with INVALID_ARGUMENT (use getPictures() /
 // getChapters()); rtng is the advisory byte, an integer 0-255 ("" removes).
 
 // Typed MP4 freeform atoms — the lossless path for binary/typed items
@@ -510,13 +510,8 @@ import { readTags } from "taglib-wasm/simple";
 // Type imports
 import type { AudioProperties, FolderScanResult, Tag } from "taglib-wasm";
 
-// Error utilities
-import {
-  isFileOperationError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  TagLibError,
-} from "taglib-wasm";
+// Errors
+import { isTagLibError, TagLibError } from "taglib-wasm";
 ```
 
 The barrel is tree-shaken to leaf granularity by esbuild, rollup, vite, and
@@ -577,24 +572,39 @@ aliases to the canonical key and replace or remove every spelling of the field.
 
 ## Error Handling
 
+Every error is a `TagLibError`; its `code` says what happened. Use `isTagLibError()`
+(exported by every entry point), not `instanceof`: a second bundle, an iframe or a
+Worker has its own class.
+
 ```typescript
 try {
-  using audioFile = await taglib.open(buffer);
+  using audioFile = await taglib.open("song.mp3");
 } catch (error) {
-  if (isUnsupportedFormatError(error)) {
-    /* error.format */
-  }
-  if (isFileOperationError(error)) {
-    /* error.operation, error.path */
-  }
-  if (isTagLibError(error)) {
-    /* base error type */
+  if (isTagLibError(error, "UNSUPPORTED_OPERATION")) {
+    /* error.details.format, error.details.supportedFormats */
+  } else if (isTagLibError(error)) {
+    /* error.code, error.category, error.path, error.operation, error.cause */
+  } else {
+    throw error; // what your own callback threw, or an AbortError
   }
 }
 ```
 
-Error types: `TagLibInitializationError`, `FileOperationError`, `UnsupportedFormatError`,
-`InvalidFormatError`, `MemoryError`, `MetadataError`, `EnvironmentError`.
+| `category` | Codes                                                                                      | What to do                                                           |
+| ---------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `input`    | `INVALID_FORMAT`, `AMBIGUOUS_FORMAT`, `PROPERTY_NOT_STORED`, `UNSUPPORTED_OPERATION`       | Skip or report the file                                              |
+| `file`     | `FILE_NOT_FOUND`, `PERMISSION_DENIED`, `PATH_OUTSIDE_SANDBOX`, `FILE_CHANGED`, `IO_FAILED` | Check the path or permissions; reopen after another program's change |
+| `save`     | `SAVE_REFUSED` (nothing written, handle usable), `SAVE_FAILED` (check the file, reopen)    | See `details.reason` of `SAVE_REFUSED`                               |
+| `handle`   | `HANDLE_DISPOSED`, `HANDLE_INVALIDATED`                                                    | Reopen the file                                                      |
+| `argument` | `INVALID_ARGUMENT` (`details.argument`)                                                    | Correct the call                                                     |
+| `runtime`  | `INITIALIZATION`, `ENVIRONMENT`, `OUT_OF_MEMORY`                                           | Change the environment                                               |
+| `internal` | `INTERNAL`                                                                                 | Report it                                                            |
+
+A file without cover art is no error: `exportCoverArt()` and `exportPictureByType()`
+resolve `undefined`, `copyCoverArt()` resolves `0`. To post an error to another thread,
+send `error.toJSON()` and use `TagLibError.from()` there. Inside the library, only
+`taglibError()` (`src/errors/base.ts`) makes an error; the catalog
+(`src/errors/catalog.ts`) owns each code's category and words.
 
 ## Common Mistakes
 

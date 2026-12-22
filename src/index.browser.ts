@@ -30,24 +30,7 @@ export type { MutableTag } from "./taglib.ts";
 export { isNamedAudioInput } from "./types/audio-formats.ts";
 
 // Error types
-export {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  MemoryError,
-  MetadataError,
-  SUPPORTED_FORMATS,
-  TagLibError,
-  TagLibInitializationError,
-  UnsupportedFormatError,
-} from "./errors.ts";
+export { isTagLibError, SUPPORTED_FORMATS, TagLibError } from "./errors.ts";
 export type {
   SaveRefusal,
   SerializedTagLibError,
@@ -122,6 +105,7 @@ export type { PropertyMetadata } from "./constants/property-types.ts";
 // Node/Deno-only: every one of them reads or writes a path through the platform
 // filesystem layer. The browser equivalents are the byte-level helpers in
 // `src/web-utils` (exported below) and `applyPictures`.
+export type { ExportedPicture } from "./file-utils/index.ts";
 
 // Folder/batch operations: the browser-safe subset is the pure grammar and the
 // pure grouping core. The scan itself (scanFolder, scanForAlbums,

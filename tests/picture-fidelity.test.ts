@@ -6,7 +6,7 @@
  *   and maps only the exact string, so the alias used to save as
  *   `CoverArt::Unknown` and read back as `"image/"`.
  * - Tracker formats have no picture-capable tag. A non-empty picture write is
- *   rejected with `UnsupportedFormatError` at the call on both backends (the
+ *   rejected with `UNSUPPORTED_OPERATION` at the call on both backends (the
  *   public surface knows the format before any backend staging), instead of
  *   reporting a write that stored nothing. An empty list is never an error —
  *   there is nothing to store.

@@ -349,17 +349,6 @@ export interface DuplicateGroup {
 function encodeBext(b: BroadcastAudioExtension): Uint8Array;
 
 // @public
-export class EnvironmentError extends TagLibError {
-    constructor(environment: string, reason: string, requiredFeature?: string | undefined);
-    // (undocumented)
-    readonly environment: string;
-    // (undocumented)
-    readonly reason: string;
-    // (undocumented)
-    readonly requiredFeature?: string | undefined;
-}
-
-// @public
 export type EtcoEventType = "padding" | "endOfInitialSilence" | "introStart" | "mainPartStart" | "outroStart" | "outroEnd" | "verseStart" | "refrainStart" | "interludeStart" | "themeStart" | "variationStart" | "keyChange" | "timeChange" | "momentaryUnwantedNoise" | "sustainedNoise" | "sustainedNoiseEnd" | "introEnd" | "mainPartEnd" | "verseEnd" | "refrainEnd" | "themeEnd" | "profanity" | "profanityEnd" | "audioEnd" | "audioFileEnds";
 
 // @public
@@ -379,10 +368,18 @@ export function exportAllPictures(audioPath: string, outputDir: string, options?
     nameFormat?: (picture: Picture, index: number) => string;
 }): Promise<string[]>;
 
-// Warning: (ae-forgotten-export) The symbol "ExportedPicture" needs to be exported by the entry point index.d.ts
-//
 // @public
 export function exportCoverArt(audioPath: string, imagePath: string): Promise<ExportedPicture | undefined>;
+
+// @public
+export interface ExportedPicture {
+    // (undocumented)
+    mimeType: string;
+    path: string;
+    size: number;
+    // (undocumented)
+    type: PictureType;
+}
 
 // @public
 export function exportFolderMetadata(folderPath: string, outputPath: string, options?: FolderScanOptions): Promise<void>;
@@ -469,11 +466,6 @@ export interface FileMetadata {
     properties: AudioProperties | undefined;
     // (undocumented)
     tags: ExtendedTag;
-}
-
-// @public
-export class FileOperationError extends TagLibError {
-    constructor(operation: "read" | "write" | "save" | "stat", message: string, path?: string, details?: Record<string, unknown>);
 }
 
 // @public
@@ -636,38 +628,13 @@ export function importPictureWithType(audioPath: string, imagePath: string, type
 export function initializeForDenoCompile(embeddedWasmPath?: string): Promise<TagLib>;
 
 // @public
-export class InvalidFormatError extends TagLibError {
-    constructor(message: string, bufferSize?: number | undefined, details?: Record<string, unknown>);
-    // (undocumented)
-    readonly bufferSize?: number | undefined;
-}
-
-// @public
 export function isDenoCompiled(): boolean;
-
-// @public (undocumented)
-export function isEnvironmentError(error: unknown): error is EnvironmentError;
-
-// @public (undocumented)
-export function isFileOperationError(error: unknown): error is FileOperationError;
-
-// @public (undocumented)
-export function isInvalidFormatError(error: unknown): error is InvalidFormatError;
-
-// @public (undocumented)
-export function isMemoryError(error: unknown): error is MemoryError;
-
-// @public (undocumented)
-export function isMetadataError(error: unknown): error is MetadataError;
 
 // @public (undocumented)
 export function isNamedAudioInput(input: AudioFileInput): input is NamedAudioInput;
 
 // @public
 export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error: unknown, ...codes: C[]): error is TagLibErrorOf<C>;
-
-// @public (undocumented)
-export function isUnsupportedFormatError(error: unknown): error is UnsupportedFormatError;
 
 // @public
 export function isValidAudioFile(file: AudioFileInput): Promise<boolean>;
@@ -738,18 +705,6 @@ export type MediaChecksum = {
 export interface MediaChecksumOptions {
     // (undocumented)
     basis?: "encoded" | "pcm";
-}
-
-// @public
-export class MemoryError extends TagLibError {
-    constructor(message: string, details?: Record<string, unknown>);
-}
-
-// @public
-export class MetadataError extends TagLibError {
-    constructor(operation: "read" | "write", message: string, field?: string | undefined, details?: Record<string, unknown>);
-    // (undocumented)
-    readonly field?: string | undefined;
 }
 
 // @public
@@ -1177,10 +1132,9 @@ export class TagLibError extends Error {
     //
     // @internal
     constructor(
-    code: TagLibErrorCode | LegacyErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
+    code: TagLibErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
     readonly category: TagLibErrorCategory;
-    // Warning: (ae-forgotten-export) The symbol "LegacyErrorCode" needs to be exported by the entry point index.d.ts
-    readonly code: TagLibErrorCode | LegacyErrorCode;
+    readonly code: TagLibErrorCode;
     readonly details: Readonly<Record<string, unknown>>;
     static from(value: unknown): TagLibError;
     readonly operation?: string;
@@ -1253,11 +1207,6 @@ export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown ? TagLi
     readonly details: TagLibErrorDetails[C];
 } : never;
 
-// @public
-export class TagLibInitializationError extends TagLibError {
-    constructor(message: string, details?: Record<string, unknown>);
-}
-
 // Warning: (ae-forgotten-export) The symbol "EmscriptenModule" needs to be exported by the entry point index.d.ts
 // Warning: (ae-internal-missing-underscore) The name "TagLibModule" should be prefixed with an underscore because the declaration is marked as @internal
 //
@@ -1305,15 +1254,6 @@ export type TypedAudioProperties<F extends FileType> = F extends "MP3" | "AAC" ?
 } : F extends "APE" | "WV" | "TTA" | "MPC" | "SHN" ? AudioProperties & {
     readonly formatVersion: number;
 } : AudioProperties;
-
-// @public
-export class UnsupportedFormatError extends TagLibError {
-    constructor(format: string, supportedFormats?: readonly string[], details?: Record<string, unknown>);
-    // (undocumented)
-    readonly format: string;
-    // (undocumented)
-    readonly supportedFormats: readonly string[];
-}
 
 // @public
 export interface UnsyncedLyrics {

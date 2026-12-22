@@ -19,7 +19,7 @@ export interface Chapter {
    * millisecond ticks (max 4,294,967,295; `"both"` uses this intersected
    * bound), while MP4 Nero `chpl` carries signed 64-bit 100-nanosecond units
    * (max 922,337,203,685,477 ms). Non-finite values (`NaN`, `Infinity`) are
-   * rejected with `MetadataError`.
+   * rejected with `INVALID_ARGUMENT`.
    */
   startTimeMs: number;
   /**
@@ -28,7 +28,7 @@ export interface Chapter {
    * last chapter). `undefined` only when the duration cannot be determined.
    * On write it is rounded to the nearest integer millisecond, clamped to 0,
    * and bounded by the same format limits as `startTimeMs`; non-finite values
-   * are rejected with `MetadataError`.
+   * are rejected with `INVALID_ARGUMENT`.
    */
   endTimeMs?: number;
   /** Chapter title. */

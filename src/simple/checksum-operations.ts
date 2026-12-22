@@ -21,11 +21,10 @@ import { withAudioFile } from "./with-audio-file.ts";
  *   the *uncompressed* stream, instead of the encoded payload's SHA-256
  * @returns The hex digest, the algorithm, what it covers (`source`), and how
  *   many bytes were hashed
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {UnsupportedFormatError} If `basis: "pcm"` is asked of a non-FLAC file
- * @throws {MetadataError} If the payload cannot be walked, or the handle holds
- *   no bytes and no readable source
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} `UNSUPPORTED_OPERATION` if `basis: "pcm"` is asked of a file that is no FLAC
+ * @throws {TagLibError} A code of the category `file` if a path cannot be read
  */
 export async function readMediaChecksum(
   file: AudioFileInput,

@@ -42,7 +42,6 @@ involved either way.
 import {
   applyTagsToFile,
   type AudioFileMetadata,
-  FileOperationError,
   type FolderScanOptions,
   // Deno compile support
   initializeForDenoCompile,
@@ -51,8 +50,8 @@ import {
   readTags,
   // Folder API
   scanFolder,
-  // Error types
-  TagLibError,
+  // Errors
+  isTagLibError,
 } from "npm:taglib-wasm";
 
 import { dirname } from "@std/path";
@@ -79,7 +78,7 @@ async function main() {
     // Example 2: Process specific files
     await processSpecificFiles(Deno.args);
   } catch (error) {
-    if (error instanceof TagLibError) {
+    if (isTagLibError(error)) {
       console.error("❌ TagLib Error:", error.message);
       if (isDenoCompiled()) {
         console.error(

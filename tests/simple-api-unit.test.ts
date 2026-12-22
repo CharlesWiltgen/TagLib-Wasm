@@ -345,7 +345,7 @@ describe("readMetadata", () => {
     }
   });
 
-  it("should throw InvalidFormatError for invalid data", async () => {
+  it("should throw INVALID_FORMAT for invalid data", async () => {
     let threw = false;
     try {
       await readMetadata(new Uint8Array([0, 0, 0, 0]));

@@ -179,7 +179,7 @@ export class TagLib {
    * Initialize the TagLib Wasm module and return a ready-to-use instance.
    * @param options - Wasm loading configuration (binary, URL, backend selection).
    * @returns A configured TagLib instance.
-   * @throws {TagLibInitializationError} If the Wasm module fails to load.
+   * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
    */
   static async initialize(options?: LoadTagLibOptions): Promise<TagLib> {
     const { loadTagLibModule } = await import("../runtime/module-loader.ts");
@@ -192,8 +192,8 @@ export class TagLib {
    * @param input - File path, Uint8Array, ArrayBuffer, File object, or NamedAudioInput.
    * @param options - Partial-loading options for large files.
    * @returns An AudioFile instance (use `using` for automatic cleanup).
-   * @throws {TagLibInitializationError} If the module is not properly initialized.
-   * @throws {InvalidFormatError} If the file is corrupted or unsupported.
+   * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+   * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
    */
   async open(input: AudioFileInput, options?: OpenOptions): Promise<AudioFile> {
     return openWithModule(this.module, input, options);
@@ -206,8 +206,8 @@ export class TagLib {
    * @param input - File path for in-place editing, or buffer/File for buffer-based editing.
    * @param fn - Callback receiving the AudioFile. Changes are auto-saved after it returns.
    * @returns Nothing for file paths; modified Uint8Array for buffers.
-   * @throws {InvalidFormatError} If the file is corrupted or unsupported.
-   * @throws {FileOperationError} If saving to disk fails.
+   * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+   * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
    */
   async edit(
     input: string,
@@ -266,8 +266,8 @@ export class TagLib {
    *   cannot be stored.
    * @returns The fields that the file cannot store.
    * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode.
-   * @throws {InvalidFormatError} If the file is corrupted or unsupported.
-   * @throws {FileOperationError} If saving to disk fails.
+   * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+   * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
    */
   async updateFile(
     path: string,
@@ -303,8 +303,8 @@ export class TagLib {
    *   cannot be stored.
    * @returns The fields that the copy cannot store.
    * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode.
-   * @throws {InvalidFormatError} If the source file is corrupted or unsupported.
-   * @throws {FileOperationError} If reading or writing fails.
+   * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+   * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
    */
   async copyWithTags(
     sourcePath: string,

@@ -166,7 +166,7 @@ function extractDynamics(audioFile: AudioFile): AudioDynamics | undefined {
  * @param options - Read options; `includeProperties` (wire keys) surfaces raw
  *   values in `tags.extraProperties` (taglib-3s1f).
  * @returns The file's complete metadata.
- * @throws `InvalidFormatError` if the file is corrupted or in an unsupported format.
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readMetadata(
   file: AudioFileInput,

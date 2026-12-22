@@ -6,20 +6,3 @@ export type {
   TagLibErrorCode,
   TagLibErrorDetails,
 } from "./catalog.ts";
-export {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  MemoryError,
-  MetadataError,
-  TagLibInitializationError,
-  UnsupportedFormatError,
-} from "./classes.ts";
-export {
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isUnsupportedFormatError,
-} from "./guards.ts";

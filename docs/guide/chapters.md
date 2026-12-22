@@ -36,7 +36,7 @@ interface Chapter {
    *  rounded, clamped to 0, and bounded by the target container and requested
    *  MP4 style: ID3v2 CHAP and MP4 QuickTime (also "both") cap at unsigned
    *  32-bit milliseconds (4,294,967,295); MP4 Nero caps at 922,337,203,685,477
-   *  ms (signed 64-bit 100-ns units). Non-finite timestamps throw MetadataError. */
+   *  ms (signed 64-bit 100-ns units). Non-finite timestamps throw INVALID_ARGUMENT. */
   startTimeMs: number;
   /**
    * Chapter end, milliseconds. Explicit for ID3v2 CHAP frames; inferred for
@@ -59,7 +59,7 @@ interface Chapter {
 | -------------------- | ------------------------------------------------------- | ----------------------------------------------- |
 | MP3                  | ID3v2 `CHAP` frames                                     | ID3v2 `CHAP` frames                             |
 | MP4 (.m4a/.m4b/.mp4) | QuickTime chapter track (preferred) or Nero `chpl` atom | QuickTime track, Nero atom, or both — see below |
-| Other                | —                                                       | throws `UnsupportedFormatError`                 |
+| Other                | —                                                       | throws `UNSUPPORTED_OPERATION`                  |
 
 When an MP4 file has both a QuickTime chapter track and a Nero `chpl` atom,
 `getChapters()` returns the QuickTime chapters (they have no length limit and
@@ -93,7 +93,7 @@ ID3v2 `CHAP` frames).
 - **MP4**: chapters are start-time-only on disk, so `endTimeMs` is always
   _inferred_ on read (the next chapter's start, or `audioProperties().durationMs`
   for the last one) and ignored on write.
-- **Bounds**: timestamps must be finite (`NaN`/`Infinity` throw `MetadataError`
+- **Bounds**: timestamps must be finite (`NaN`/`Infinity` throw `INVALID_ARGUMENT`
   before chapters are ordered or end times inferred). Finite values round to the
   nearest millisecond and clamp to 0. The bound is chosen from the requested
   destination before ordering and end-time inference: ID3v2 CHAP (MP3/AAC) and

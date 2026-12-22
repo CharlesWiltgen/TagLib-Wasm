@@ -9,7 +9,7 @@ ID3v2 tags carry two timed frame types that are not text properties:
 
 TagLib-Wasm exposes both as typed frames. Neither is represented in the text
 `PropertyMap`, so they have dedicated accessors on `AudioFile`. They exist only
-on MP3 and ADTS AAC; every other format throws `UnsupportedFormatError`.
+on MP3 and ADTS AAC; every other format throws `UNSUPPORTED_OPERATION`.
 Payloads that TagLib does not model remain reachable through
 `getId3v2Frames("SYLT")` / `getId3v2Frames("ETCO")`.
 

@@ -409,10 +409,9 @@ export class TagLibError extends Error {
     //
     // @internal
     constructor(
-    code: TagLibErrorCode | LegacyErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
+    code: TagLibErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
     readonly category: TagLibErrorCategory;
-    // Warning: (ae-forgotten-export) The symbol "LegacyErrorCode" needs to be exported by the entry point simple.d.ts
-    readonly code: TagLibErrorCode | LegacyErrorCode;
+    readonly code: TagLibErrorCode;
     readonly details: Readonly<Record<string, unknown>>;
     static from(value: unknown): TagLibError;
     readonly operation?: string;

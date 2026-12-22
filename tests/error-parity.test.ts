@@ -9,7 +9,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { isTagLibError, TagLibError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
-import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { FIXTURE_PATH, twoFormats } from "./shared-fixtures.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import {
   type EmbindFileHandle,
@@ -43,15 +43,6 @@ async function told(run: () => unknown) {
     };
   }
   return "no error";
-}
-
-/** An XM module that is a valid S3M module too. */
-async function twoFormats(): Promise<Uint8Array> {
-  const bytes = new Uint8Array(await readFile("lib/taglib/tests/data/test.xm"));
-  bytes[28] = 0x1a;
-  bytes[29] = 16;
-  bytes.set(new TextEncoder().encode("SCRM"), 44);
-  return bytes;
 }
 
 describe("opening a file", () => {

@@ -44,24 +44,7 @@ export type { MutableTag } from "./taglib.ts";
 export { isNamedAudioInput } from "./types/audio-formats.ts";
 
 // Error types
-export {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  MemoryError,
-  MetadataError,
-  SUPPORTED_FORMATS,
-  TagLibError,
-  TagLibInitializationError,
-  UnsupportedFormatError,
-} from "./errors.ts";
+export { isTagLibError, SUPPORTED_FORMATS, TagLibError } from "./errors.ts";
 export type {
   SaveRefusal,
   SerializedTagLibError,
@@ -141,6 +124,7 @@ export {
   loadPictureFromFile,
   savePictureToFile,
 } from "./file-utils/index.ts";
+export type { ExportedPicture } from "./file-utils/index.ts";
 
 // Folder/batch operations
 export {

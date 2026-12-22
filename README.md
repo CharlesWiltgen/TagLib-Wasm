@@ -389,7 +389,7 @@ file.save();
 returns `EventTimingCodes | null`; `setEventTimingCodes(null)` removes the
 frame. Predefined `SyltType` / `EtcoEventType` names are used for known values,
 and custom ETCO event codes read back as numbers. Both APIs are MP3/ADTS AAC
-only and throw `UnsupportedFormatError` elsewhere. See the
+only and throw `UNSUPPORTED_OPERATION` elsewhere. See the
 [Synchronized Lyrics & Timing Guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/synchronized-frames.html)
 for the full type shapes.
 
@@ -647,8 +647,8 @@ complete source, replays the edits the handle accepted onto a fresh full
 handle, and publishes the result the same way.
 A successful save settles the handle to the rendered bytes using the identity
 the publisher committed; a failure after rendering invalidates the handle, and
-later saves reject until it is reopened. `save()` and `getFileBuffer()` throw
-`FileOperationError` on a partial handle because only its windows are in
+later saves reject until it is reopened. `save()` (`SAVE_REFUSED`) and `getFileBuffer()`
+(`INVALID_ARGUMENT`) throw on a partial handle because only its windows are in
 memory. Partial loading applies when the metadata is provably inside the
 windows and their real positions and file length establish every measurement
 and trailer: MP4 (faststart, with the top-level media atom headers observable),
@@ -835,8 +835,8 @@ under every bundler:
   fit. A partially loaded handle saves with `saveToFile()` (in place
   or to a different destination: the complete source is re-read and the
   accepted edits replayed onto a fresh full handle), but cannot hand back its
-  bytes or use `save()`: `getFileBuffer()`
-  and `save()` throw `FileOperationError`, so open with `{ partial: false }`
+  bytes or use `save()`: `getFileBuffer()` (`INVALID_ARGUMENT`)
+  and `save()` (`SAVE_REFUSED`) throw, so open with `{ partial: false }`
   when you need the edited bytes in memory. A save targeting a hard-linked
   file is rewritten in place through its shared inode via a descriptor whose
   identity is verified first (non-atomic by design) so every link sees the

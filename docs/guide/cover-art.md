@@ -29,14 +29,15 @@ Import, export, and copy cover art by file path:
 ```typescript
 import { copyCoverArt, exportCoverArt, importCoverArt } from "taglib-wasm";
 
-// Export cover art to a file
-await exportCoverArt("song.mp3", "cover.jpg");
+// Export cover art to a file; undefined when there is none
+const written = await exportCoverArt("song.mp3", "cover.jpg");
+console.log(written?.mimeType, written?.size);
 
 // Import cover art from file (modifies audio file in place)
 await importCoverArt("song.mp3", "new-cover.jpg");
 
-// Copy cover art between files
-await copyCoverArt("source.mp3", "target.mp3");
+// Copy cover art between files; 0 when the source has none
+const copied = await copyCoverArt("source.mp3", "target.mp3");
 ```
 
 ## Browser/Canvas Integration
@@ -172,7 +173,7 @@ Different audio formats have varying levels of picture support:
   filename and UID
 
 Formats without a picture-capable tag (MOD, S3M, XM, IT and SHN) reject a
-non-empty `setPictures()`/`addPicture()` with `UnsupportedFormatError` at the
+non-empty `setPictures()`/`addPicture()` with `UNSUPPORTED_OPERATION` at the
 call on both backends. `removePictures()` and `setPictures([])` are no-ops that
 are not rejected — a format whose save is unsupported for an unrelated reason
 can still fail at `save()` (SHN).
@@ -324,7 +325,7 @@ function canvasToPicture(
 #### dataURLToPicture()
 
 Parses a `data:<mime>;base64,...` URL into a `Picture`; throws
-`InvalidFormatError` on a malformed URL.
+`INVALID_ARGUMENT` on a malformed URL.
 
 ```typescript
 function dataURLToPicture(
@@ -445,15 +446,23 @@ function exportAllPictures(
 
 #### exportPictureByType()
 
-Extracts a single picture of the given type to an image file; throws if no
-picture of that type exists.
+Extracts a single picture of the given type to an image file, and tells what it wrote.
+When there is no picture of that type, it writes nothing and resolves `undefined`.
+`exportCoverArt()` does the same for the front cover, or the first picture without one.
 
 ```typescript
 function exportPictureByType(
   audioPath: string,
   imagePath: string,
   type: PictureType,
-): Promise<void>;
+): Promise<ExportedPicture | undefined>;
+
+interface ExportedPicture {
+  path: string; // as you wrote it
+  mimeType: string;
+  type: PictureType;
+  size: number; // bytes
+}
 ```
 
 #### importPictureWithType()

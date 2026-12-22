@@ -13,9 +13,6 @@ import {
  * formats.ts), plus the extension aliases files actually carry ("M4A", "MKA")
  * — ASF is the container of the WMA flavour the README names.
  *
- * Public contract: the default `supportedFormats` on `UnsupportedFormatError`
- * (src/errors/classes.ts), and part of that error's message.
- *
  * This is the formats the library can read, not a promise that both backends
  * describe all of them identically. Measured 2026-09-18 (taglib-uat8):
  * `getFormat()` answers every member on both backends, but on Emscripten
@@ -51,14 +48,10 @@ export const SUPPORTED_FORMATS = [
   "MKA",
 ] as const;
 
-/** The codes that the catalog replaces, until their last place is converted. */
-export type LegacyErrorCode =
-  | "UNSUPPORTED_FORMAT"
-  | "FILE_OPERATION"
-  | "METADATA"
-  | "MEMORY"
-  | "MODULE_LOAD"
-  | "WASI_HOST";
+/** The message of whatever was thrown. */
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 /** What an error can carry beside its code. */
 interface ErrorFields {
@@ -107,7 +100,7 @@ export class TagLibError extends Error {
   /** @internal Raise one with taglibError(). */
   constructor(
     /** What happened. */
-    readonly code: TagLibErrorCode | LegacyErrorCode,
+    readonly code: TagLibErrorCode,
     message: string,
     category: TagLibErrorCategory,
     { details = {}, cause, path, operation }: ErrorFields = {},

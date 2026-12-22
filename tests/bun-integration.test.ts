@@ -15,8 +15,6 @@ import {
   addPicture,
   applyTags,
   clearPictures,
-  InvalidFormatError,
-  isInvalidFormatError,
   isTagLibError,
   type Picture,
   readMetadata,
@@ -345,7 +343,7 @@ describe("Picture API", () => {
 // ---------------------------------------------------------------------------
 
 describe("error handling", () => {
-  it("should throw InvalidFormatError for corrupted data", async () => {
+  it("should throw INVALID_FORMAT for corrupted data", async () => {
     const taglib = await TagLib.initialize();
     const garbage = new Uint8Array(50).fill(0x00);
 
@@ -353,9 +351,7 @@ describe("error handling", () => {
       await taglib.open(garbage);
       throw new Error("Expected taglib.open() to throw");
     } catch (error) {
-      expect(error).toBeInstanceOf(InvalidFormatError);
-      expect(isInvalidFormatError(error)).toBe(true);
-      expect(isTagLibError(error)).toBe(true);
+      expect(isTagLibError(error, "INVALID_FORMAT")).toBe(true);
     }
   });
 
@@ -368,7 +364,7 @@ describe("error handling", () => {
     }
   });
 
-  it("should include buffer size in InvalidFormatError", async () => {
+  it("should include buffer size in INVALID_FORMAT", async () => {
     const taglib = await TagLib.initialize();
     const garbage = new Uint8Array(200).fill(0x00);
 
@@ -376,9 +372,9 @@ describe("error handling", () => {
       await taglib.open(garbage);
       throw new Error("Expected taglib.open() to throw");
     } catch (error) {
-      expect(error).toBeInstanceOf(InvalidFormatError);
-      const formatError = error as InstanceType<typeof InvalidFormatError>;
-      expect(formatError.bufferSize).toBe(200);
+      expect(
+        isTagLibError(error, "INVALID_FORMAT") && error.details.bufferSize,
+      ).toBe(200);
     }
   });
 });
@@ -435,7 +431,7 @@ describe("readMetadata", () => {
 
 describe("path-mode partial reads", () => {
   // tags-only.mp3 (148 B) takes the head-probe path: a partial descriptor read
-  // with a zero footer. Bun used to reject it with our own EnvironmentError
+  // with a zero footer. Bun used to reject it with our own ENVIRONMENT error
   // because createBunIO had no readPartial.
   it("reads a tags-only file by path", async () => {
     const path = resolve(TEST_FILES_DIR, "mp3/tags-only.mp3");
