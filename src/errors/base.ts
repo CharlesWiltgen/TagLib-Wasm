@@ -116,17 +116,7 @@ export class TagLibError extends Error {
 
   /** This error as plain data; {@link TagLibError.from} makes it an error again. */
   toJSON(): SerializedTagLibError {
-    return {
-      name: NAME,
-      code: this.code,
-      category: this.category,
-      message: this.message,
-      details: this.details,
-      ...(this.path !== undefined ? { path: this.path } : {}),
-      ...(this.operation !== undefined ? { operation: this.operation } : {}),
-      ...(this.stack !== undefined ? { stack: this.stack } : {}),
-      ...(this.cause !== undefined ? { cause: plainCause(this.cause) } : {}),
-    };
+    return plainError(this, 1);
   }
 
   /**
@@ -160,8 +150,29 @@ export class TagLibError extends Error {
 /** An error can lead back to itself, so only so many causes are told. */
 const MAX_CAUSES = 5;
 
-function plainCause(cause: unknown, depth = 1): unknown {
-  if (isTagLibError(cause)) return cause.toJSON();
+/** `depth` counts the errors told so far, with this one. */
+function plainError(error: TagLibError, depth: number): SerializedTagLibError {
+  const { path, operation, stack, cause } = error;
+  return {
+    name: NAME,
+    code: error.code,
+    category: error.category,
+    message: error.message,
+    details: error.details,
+    ...(path !== undefined ? { path } : {}),
+    ...(operation !== undefined ? { operation } : {}),
+    ...(stack !== undefined ? { stack } : {}),
+    ...toldCause(cause, depth),
+  };
+}
+
+const toldCause = (cause: unknown, depth: number): { cause?: unknown } =>
+  cause !== undefined && depth <= MAX_CAUSES
+    ? { cause: plainCause(cause, depth + 1) }
+    : {};
+
+function plainCause(cause: unknown, depth: number): unknown {
+  if (isTagLibError(cause)) return plainError(cause, depth);
   if (!(cause instanceof Error)) {
     // A Wasm exception is no Error, and its tag says what it is.
     return typeof cause === "object" || typeof cause === "function"
@@ -175,9 +186,7 @@ function plainCause(cause: unknown, depth = 1): unknown {
     message,
     ...(typeof code === "string" ? { code } : {}),
     ...(stack !== undefined ? { stack } : {}),
-    ...(cause.cause !== undefined && depth < MAX_CAUSES
-      ? { cause: plainCause(cause.cause, depth + 1) }
-      : {}),
+    ...toldCause(cause.cause, depth),
   };
 }
 

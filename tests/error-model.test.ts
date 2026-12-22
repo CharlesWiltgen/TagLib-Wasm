@@ -184,6 +184,9 @@ describe("an error that crosses a boundary", () => {
     });
     refused.cause = cause;
     expect(() => JSON.stringify(error)).not.toThrow();
+    // Also where the way back leads over one of its own kind.
+    refused.cause = error;
+    expect(() => JSON.stringify(error)).not.toThrow();
   });
 
   it("refuses a value that is no error of this library", () => {
