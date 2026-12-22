@@ -15,7 +15,7 @@ import {
   loadUnifiedTagLibModule,
 } from "../src/runtime/unified-loader/index.ts";
 import { loadTagLibModule, TagLib } from "../src/index.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { cpuTime, expectRejects } from "./_assert-helpers.ts";
 
 describe("Runtime detection", () => {
   it("detects Node environment correctly", () => {
@@ -78,17 +78,17 @@ describe("Unified loader", () => {
   });
 
   it("compares performance between implementations", async () => {
-    const startWasi = performance.now();
+    const startWasi = cpuTime();
     const wasiModule = await loadUnifiedTagLibModule({
       forceWasmType: "wasi",
     });
-    const wasiTime = performance.now() - startWasi;
+    const wasiTime = cpuTime() - startWasi;
 
-    const startEmscripten = performance.now();
+    const startEmscripten = cpuTime();
     const emscriptenModule = await loadUnifiedTagLibModule({
       forceWasmType: "emscripten",
     });
-    const emscriptenTime = performance.now() - startEmscripten;
+    const emscriptenTime = cpuTime() - startEmscripten;
 
     expect(wasiTime < 1000).toBeTruthy();
     expect(emscriptenTime < 1000).toBeTruthy();

@@ -8,7 +8,7 @@
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { expectDefined } from "./_assert-helpers.ts";
+import { cpuTime, expectDefined } from "./_assert-helpers.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib.ts";
@@ -372,7 +372,7 @@ describe("Performance", () => {
     const results: Record<string, number> = {};
 
     for (const [format, path] of Object.entries(TEST_FILES)) {
-      const start = performance.now();
+      const start = cpuTime();
       const audioData = new Uint8Array(await readFile(path));
       const file = await taglib.open(audioData.buffer);
 
@@ -380,7 +380,7 @@ describe("Performance", () => {
       file.audioProperties();
       file.dispose();
 
-      results[format] = performance.now() - start;
+      results[format] = cpuTime() - start;
     }
 
     console.log("Format processing times:", results);
@@ -395,16 +395,16 @@ describe("Performance", () => {
   it("API Comparison", async () => {
     const audioData = new Uint8Array(await readFile(TEST_FILES.mp3));
 
-    const coreStart = performance.now();
+    const coreStart = cpuTime();
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const file = await taglib.open(audioData.buffer);
     file.tag();
     file.dispose();
-    const coreTime = performance.now() - coreStart;
+    const coreTime = cpuTime() - coreStart;
 
-    const simpleStart = performance.now();
+    const simpleStart = cpuTime();
     await readTags(TEST_FILES.mp3);
-    const simpleTime = performance.now() - simpleStart;
+    const simpleTime = cpuTime() - simpleStart;
 
     console.log(`Full API: ${coreTime.toFixed(2)}ms`);
     console.log(`Simple API: ${simpleTime.toFixed(2)}ms`);

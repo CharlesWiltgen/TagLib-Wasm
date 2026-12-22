@@ -10,6 +10,7 @@ import { join } from "node:path";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { TagLibError } from "../src/errors.ts";
+import { cpuTime } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -288,12 +289,12 @@ describe("a Vorbis comment field that TagLib does not read", () => {
         "TITLE=T",
         cat(utf8("A=x"), new Uint8Array(8_000_000), utf8("y")),
       ]);
-      const start = performance.now();
+      const start = cpuTime();
       using file = await tl.open(source);
       const shown = file.getProperty("A");
       expect(shown).toStrictEqual(["x", "y"]);
       // Some 60 ms; one list entry per NUL took seconds.
-      expect(performance.now() - start).toBeLessThan(1500);
+      expect(cpuTime() - start).toBeLessThan(1500);
     });
 
     it(`[${backend}] refuses to save a comment with more fields or values than it reads`, async () => {
