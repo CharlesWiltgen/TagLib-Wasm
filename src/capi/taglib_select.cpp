@@ -19,6 +19,7 @@
 #include "taglib_later_id3v2.h"
 #include "taglib_mp4_ilst.h"
 #include "taglib_pictures_support.h"
+#include "taglib_riff_sizes.h"
 #include "taglib_shim_common.h"
 #include "taglib_xiph_fields.h"
 
@@ -181,12 +182,22 @@ bool tags_shadow_ogg(TagLib::IOStream* stream) {
            read_at(stream, 0, static_cast<unsigned int>(start)).find("OggS") >= 0;
 }
 
+std::unique_ptr<TagLib::File> parse_as(tl_format format, TagLib::IOStream* stream) {
+    rewind(stream);
+    return std::unique_ptr<TagLib::File>(create_file_for_format(format, stream));
+}
+
 SelectedFile try_format_selected(TagLib::IOStream* stream,
                                  tl_format format) {
     if (format == TL_FORMAT_AUTO) return {};
     if (!ogg_codec_marker(format).isEmpty() && tags_shadow_ogg(stream)) return {};
-    rewind(stream);
-    std::unique_ptr<TagLib::File> file(create_file_for_format(format, stream));
+    std::unique_ptr<TagLib::File> file = parse_as(format, stream);
+    auto* live = dynamic_cast<taglib_wasm::LiveStream*>(stream);
+    if (auto readings = taglib_wasm::read_unstated_audio(file.get());
+        live != nullptr && !readings.empty()) {
+        const taglib_wasm::LiveStream::Rereading rereading(*live, std::move(readings));
+        file = parse_as(format, stream);
+    }
     if (file == nullptr || !file->isValid()) return {};
     taglib_wasm::resolve_mp4_genre_precedence(file.get());
     taglib_wasm::recover_ape_items(file.get());

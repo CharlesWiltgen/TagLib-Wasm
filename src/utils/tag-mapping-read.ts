@@ -116,6 +116,12 @@ function applyBasicProperties(
   }
 }
 
+/** The numbers that a file can store together with a total, as "3/12". */
+export const NUMBERS_WITH_TOTAL = [
+  ["trackNumber", "totalTracks"],
+  ["discNumber", "totalDiscs"],
+] as const;
+
 /**
  * A pair written as "n/total" in ONE field is narrowed into number + total on
  * the typed surface only. The shim no longer splits it on the PropertyMap
@@ -127,10 +133,7 @@ function applyDerivedPairTotals(
   props: PropertyMap,
   tag: Record<string, unknown>,
 ): void {
-  for (const [propKey, totalField] of [
-    ["trackNumber", "totalTracks"],
-    ["discNumber", "totalDiscs"],
-  ] as const) {
+  for (const [propKey, totalField] of NUMBERS_WITH_TOTAL) {
     // A total of 0 is not set, as TagLib reads a track or year of 0
     // (src/capi/taglib_pair_totals.h stated()).
     if (tag[totalField] === 0) delete tag[totalField];

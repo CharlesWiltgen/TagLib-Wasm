@@ -625,13 +625,16 @@ picture for audio.
 ## WAV and AIFF: a tag behind audio of unknown length is lost, and played as noise
 
 **TagLib.** The audio of a WAV or AIFF file states its size. A program that writes to a pipe,
-such as ffmpeg, does not know it and states the largest number there is, and a recording that
-broke off states what was planned. TagLib reads such audio up to the end of the file. A save
-puts the tag behind it and leaves the size as it was, so the tag is now part of the audio. It
-cannot be read, a player plays it as noise, and the save reports success.
+such as ffmpeg, does not know it and states 0 or 0xFFFFFFFF, and a recording that broke off
+states 0 or what was planned. TagLib takes 0 at its word and puts the tag in front of the
+audio. With a size that is too large, it reads the audio up to the end of the file, puts the
+tag behind it and leaves the size as it was. Either way the tag is now part of the audio: a
+player plays it as noise, no other program finds it, and the save reports success.
 
-**TagLib-Wasm.** A save that writes a tag corrects the size first. That includes RF64, the form
-of WAV for more than 4 GB.
+**TagLib-Wasm.** Audio of size 0 or 0xFFFFFFFF goes to the end of the file, unless the size is
+0 and another chunk follows. A save that writes a tag states the right size. That includes
+RF64, the form of WAV for more than 4 GB. Any other WAV or AIFF with more than 4 GB of audio
+of unknown size cannot state it, so a save throws `SAVE_REFUSED` and changes nothing.
 
 **Tests.** `tests/riff-sizes.test.ts`.
 

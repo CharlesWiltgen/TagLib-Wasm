@@ -1,12 +1,15 @@
 /**
- * @fileoverview A WAV or AIFF file whose audio states more bytes than the file has, as
- * ffmpeg writes to a pipe and as a recording leaves that broke off. TagLib reads it by
- * the length of the file, but adds the tag behind the audio without correcting that size.
- * The tag was then part of the audio: no reader found it, and players played it as noise.
+ * @fileoverview A WAV or AIFF file whose audio states another size than it has, as
+ * ffmpeg writes to a pipe and as a recording leaves that broke off. TagLib put the tag
+ * inside the audio (a size of 0, or more than 4 GB of audio), or behind it without
+ * correcting the size. No reader found the tag, and players played it as noise.
  */
-import { readFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { applyTags, readTags } from "../src/simple.ts";
+import { applyTags, applyTagsToFile, readTags } from "../src/simple.ts";
+import { expectRejects } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 
@@ -73,30 +76,34 @@ const rf64 = (size: number, audio: number) =>
     u32(size),
     AUDIO,
   ]);
-const aiff = Buffer.concat([
-  text("FORM"),
-  u32(90_000, true),
-  text("AIFF"),
-  COMM,
-  text("SSND"),
-  u32(80_000, true),
-  AUDIO,
-]);
+const aiff = (size: number) =>
+  Buffer.concat([
+    text("FORM"),
+    u32(90_000, true),
+    text("AIFF"),
+    COMM,
+    text("SSND"),
+    u32(size, true),
+    AUDIO,
+  ]);
 
 const FILES: [string, Buffer][] = [
   ["a WAV from a pipe", wav(0xffffffff)],
   ["a WAV that broke off", wav(9000)],
-  ["an AIFF that broke off", aiff],
+  ["a WAV that never got its size", wav(0)],
+  ["an AIFF that broke off", aiff(80_000)],
+  ["an AIFF from a pipe", aiff(0)],
   ["an RF64 from a pipe", rf64(0xffffffff, 0)],
   ["an RF64 that broke off", rf64(0xffffffff, 90_000)],
   ["an RF64 with a small size of its own", rf64(9000, 0)],
+  ["an RF64 that never got its size", rf64(0, 0)],
 ];
 
 for (const backend of ["wasi", "emscripten"] as const) {
-  describe(`[${backend}] audio that states more bytes than the file has`, () => {
+  describe(`[${backend}] audio that states another size than it has`, () => {
     it.each(FILES)("%s keeps its audio and shows the tag", async (_, file) => {
       await useSimpleBackend(backend === "emscripten");
-      const isBig = file === aiff;
+      const isBig = file.toString("latin1", 0, 4) === "FORM";
       let bytes: Uint8Array = new Uint8Array(file);
       for (const title of ["First", "A longer title ".repeat(100), "Last"]) {
         ({ bytes } = await applyTags(bytes, { title }));
@@ -106,6 +113,25 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect(audio.map(({ body }) => body)).toStrictEqual([AUDIO]);
         expect((await readTags(bytes)).title).toStrictEqual([title]);
       }
+    });
+
+    it("takes no tag for the audio of a WAV without any", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const list = Buffer.concat([
+        text("LIST"),
+        u32(16),
+        text("INFOINAM"),
+        u32(4),
+        text("Old\0"),
+      ]);
+      const empty = Buffer.concat([wav(0).subarray(0, -AUDIO.length), list]);
+      expect((await readTags(empty)).title).toStrictEqual(["Old"]);
+      const { bytes } = await applyTags(empty, { title: "New" });
+      expect((await readTags(bytes)).title).toStrictEqual(["New"]);
+      const audio = chunksOf(bytes, false).filter(
+        ({ name }) => name === "data",
+      );
+      expect(audio.map(({ body }) => body.length)).toStrictEqual([0]);
     });
 
     it("leaves the bytes of a whole file up to the tag as they are", async () => {
@@ -118,3 +144,70 @@ for (const backend of ["wasi", "emscripten"] as const) {
     });
   });
 }
+
+// A file system without sparse files would have to write all of it. Emscripten has the
+// whole file in memory, which cannot hold this much.
+describe.skipIf(process.platform === "win32")(
+  "[wasi] more than 4 GB of audio",
+  () => {
+    const FULL = 0xffffffff;
+    const AUDIO_SIZE = 2 ** 32 + 300_000;
+
+    async function inLargeFile(
+      start: Buffer,
+      run: (path: string, size: number) => Promise<void>,
+    ): Promise<void> {
+      await useSimpleBackend(false);
+      const dir = await mkdtemp(join(tmpdir(), "taglib-riff-"));
+      try {
+        const path = join(dir, "large.wav");
+        const head = start.subarray(0, -AUDIO.length);
+        const file = await open(path, "w");
+        await file.write(head, 0, head.length, 0);
+        await file.truncate(head.length + AUDIO_SIZE);
+        await file.close();
+        await run(path, head.length + AUDIO_SIZE);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    }
+
+    it.each([
+      ["from a pipe", rf64(FULL, 0)],
+      ["that never got its size", rf64(0, 0)],
+    ])("of an RF64 %s stays whole, with the tag behind it", (_, start) =>
+      inLargeFile(start, async (path, size) => {
+        for (const title of ["First", "Second"]) {
+          await applyTagsToFile(path, { title });
+          expect((await readTags(path)).title).toStrictEqual([title]);
+        }
+        const file = await open(path);
+        const { buffer: head } = await file.read(Buffer.alloc(80), 0, 80, 0);
+        const { buffer: next } = await file.read(Buffer.alloc(4), 0, 4, size);
+        await file.close();
+        expect([
+          head.readBigUInt64LE(28),
+          head.readUInt32LE(76),
+          next.toString("latin1").toLowerCase(),
+        ]).toStrictEqual([BigInt(AUDIO_SIZE), FULL, "id3 "]);
+      }),
+    );
+
+    it.each([
+      ["from a pipe", wav(FULL)],
+      ["that never got its size", wav(0)],
+    ])(
+      "of a WAV %s can be read, but not saved: it cannot state the size",
+      (_, start) =>
+        inLargeFile(start, async (path, size) => {
+          expect((await readTags(path)).title).toBeUndefined();
+          await expectRejects(
+            () => applyTagsToFile(path, { title: "T" }),
+            "SAVE_REFUSED",
+            "4 GB",
+          );
+          expect((await stat(path)).size).toBe(size);
+        }),
+    );
+  },
+);

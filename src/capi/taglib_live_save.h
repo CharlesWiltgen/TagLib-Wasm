@@ -18,8 +18,8 @@
  *   - the APEv2 tag is written over whatever size its footer claims
  *     (taglib_ape_tag.h);
  *   - the values of a WMA attribute keep their order (taglib_asf_value_order.h);
- *   - the audio of a WAV or AIFF that states more bytes than there are does not take in
- *     the tag behind it (taglib_riff_sizes.h);
+ *   - the audio of a WAV or AIFF that states another size than it has does not take in
+ *     the tag (taglib_riff_sizes.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags
  *     (taglib_flac_save.h).
  *
@@ -28,7 +28,8 @@
  * (taglib_flac_save.h) or an ID3v2 tag (oversized_id3v2_tag in taglib_id3v2_tags.h),
  * when a Vorbis comment has more fields than are read (taglib_xiph_fields.h), when
  * TagLib does not find all parts of an
- * MP4 file (taglib_mp4_fragments.h), or when an ID3v2 frame would have
+ * MP4 file (taglib_mp4_fragments.h), when a WAV or AIFF has more audio than it can state
+ * (taglib_riff_sizes.h), or when an ID3v2 frame would have
  * to be written anew that carries a header flag TagLib's renderer cannot
  * reproduce (opaque_id3v2_frame in taglib_id3v2_frames.h): the tag changes
  * version, or cannot be divided into frames. A compressed frame is inflated then,
@@ -214,6 +215,13 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             "The MP4 file has tracks or tags that cannot be read, as "
             "in a compressed moov or behind user data that ends in zeros, which "
             "QuickTime writes. A save could damage the audio";
+        return outcome;
+    }
+    if (taglib_wasm::has_unstatable_audio(established)) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "The file does not state the size of its audio, which is more than the 4 GB "
+            "that its format can state. A save would put the tag inside the audio";
         return outcome;
     }
     if (const std::string over = taglib_wasm::oversized_flac_block(established);

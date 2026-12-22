@@ -95,21 +95,24 @@ describe("COMPILATION boolean contract (taglib-c9b)", () => {
         expect(file.getProperty("COMPILATION")).toStrictEqual(["1"]);
       });
 
-      it(`${backend}: literal 'true' COMPILATION reads as compilation=true (flac)`, async () => {
-        const taglib = await TagLib.initialize({ forceWasmType: backend });
-        const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      it.each(["true", " 1 "])(
+        `${backend}: COMPILATION '%s' reads as compilation=true (flac)`,
+        async (text) => {
+          const taglib = await TagLib.initialize({ forceWasmType: backend });
+          const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
 
-        // Non-canonical disk value: a tool wrote the literal string "true".
-        // Raw property transport is verbatim on both backends; the typed
-        // mapper accepts both spellings (taglib-c9b).
-        using written = await taglib.open(new Uint8Array(src));
-        written.setProperty("COMPILATION", "true");
-        written.save();
-        const buf = written.getFileBuffer();
+          // Non-canonical disk values, as other tools write them.
+          // Raw property transport is verbatim on both backends; the typed
+          // mapper accepts both spellings (taglib-c9b).
+          using written = await taglib.open(new Uint8Array(src));
+          written.setProperty("COMPILATION", text);
+          written.save();
+          const buf = written.getFileBuffer();
 
-        using file = await taglib.open(buf);
-        expect(readExtendedTag(file).compilation).toStrictEqual(true);
-      });
+          using file = await taglib.open(buf);
+          expect(readExtendedTag(file).compilation).toStrictEqual(true);
+        },
+      );
     }
   }
 });

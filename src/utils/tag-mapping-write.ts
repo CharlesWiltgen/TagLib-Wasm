@@ -15,7 +15,10 @@ import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, PropertyWriteOptions, TagInput } from "../types.ts";
 import { legacyKeyRemoval } from "./basic-tag.ts";
 import { sameValue } from "./same-value.ts";
-import { mapPropertiesToExtendedTag } from "./tag-mapping-read.ts";
+import {
+  mapPropertiesToExtendedTag,
+  NUMBERS_WITH_TOTAL,
+} from "./tag-mapping-read.ts";
 import {
   fieldMeantBy,
   type ResolvedField,
@@ -53,10 +56,12 @@ export function writeTagUpdate(
   const fields = givenFields(tags, file.properties()).filter(
     ({ property }) => !rawProperties.has(property),
   );
-  const changed = Object.fromEntries(
-    fields.filter((f) => !f.isAsRead).map((f) => [f.field, f.value]),
-  );
-  const typed = normalizeTagInput(changed);
+  const edited = fields.filter((f) => !f.isAsRead);
+  const changed = normalizeTagInput(inputOf(edited));
+  const typed = {
+    ...normalizeTagInput(inputOf(totalsToKeep(changed, fields))),
+    ...changed,
+  };
   const refused = new Set(
     file.setProperties({ ...typed, ...Object.fromEntries(raw) }),
   );
@@ -69,7 +74,7 @@ export function writeTagUpdate(
       (isOtherForm(field) && stated(value) !== stated(written[field]))
     );
   };
-  const lost = fields.filter((f) => !f.isAsRead && isLost(f));
+  const lost = edited.filter(isLost);
   const notStored = [
     ...lost.map(({ field }) => field),
     ...raw.map(([key]) => key).filter((key) => refused.has(key)),
@@ -81,6 +86,23 @@ export function writeTagUpdate(
     throw propertyNotStored(notStored, file.getFormat(), reasons);
   }
   return notStored;
+}
+
+const inputOf = (fields: readonly GivenField[]): Partial<TagInput> =>
+  Object.fromEntries(fields.map(({ field, value }) => [field, value]));
+
+/**
+ * The totals given beside a number that `changed` removes. A file can store both as one,
+ * so the total would go with the number, though the caller says that there is one.
+ */
+function totalsToKeep(
+  changed: PropertyMap,
+  fields: readonly GivenField[],
+): GivenField[] {
+  const totals: string[] = NUMBERS_WITH_TOTAL.filter(([number]) =>
+    changed[number]?.every((text) => text === ""),
+  ).map(([, total]) => total);
+  return fields.filter((f) => f.isAsRead && totals.includes(f.field));
 }
 
 function givenFields(

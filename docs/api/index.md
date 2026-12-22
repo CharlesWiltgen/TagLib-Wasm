@@ -2636,7 +2636,8 @@ in `TRCK`/`TPOS` or `trkn`/`disk`, and on Vorbis and APEv2 a slash-form number
 is updated to match. When one update gives `trackNumber: "3/12"` and a
 different `totalTracks`, the one that differs from the file wins (the total if
 both do, and `trackNumber` is then in `notStored`), so a `readTags()` result with one field
-changed writes back as intended. See
+changed writes back as intended. Removing the number, as with `track: 0`, also removes a
+total that the file stores with it (MP3, MP4), unless the same update gives `totalTracks`. See
 [TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
 
 #### PictureType

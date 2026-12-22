@@ -107,6 +107,25 @@ inline TotalNumber total_number(const TagLib::String& text) {
     return TotalNumber::Zero;
 }
 
+/** The digits of \a text's leading whole number without zeros in front, or "". */
+inline TagLib::String total_digits(const TagLib::String& text) {
+    TagLib::String digits;
+    for (const auto c : text.stripWhiteSpace()) {
+        if (c == L'+' && digits.isEmpty()) continue;
+        if (c == L'-' && digits.isEmpty()) return text;
+        if (c < L'0' || c > L'9') break;
+        if (c != L'0' || !digits.isEmpty()) digits += c;
+    }
+    return digits;
+}
+
+/** Whether two totals are the same to a reader, which is given numbers: "09" and "9" are. */
+inline bool same_total(const TagLib::String& a, const TagLib::String& b) {
+    return a == b || (total_number(a) == TotalNumber::NonZero &&
+                      total_number(b) == TotalNumber::NonZero &&
+                      total_digits(a) == total_digits(b));
+}
+
 /**
  * A stated total. A total of 0 is not set, as TagLib's own track() and year()
  * read 0 (tag.h), so another tag's total can show (TagUnion's numberUnion), and
@@ -251,7 +270,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         const TagLib::String carried = stated(stated_total(numbers));
         // With the total a tag has on its own, a pair is a new number to that tag.
         const bool sameTotal = !combined && numbers.size() == 1 && !carried.isEmpty() &&
-                               carried == first_non_empty(held.value(totalKey));
+                               same_total(carried, first_non_empty(held.value(totalKey)));
         if (statesPair && !sameTotal) {
             // resolve_pair_conflicts made any total in the edit agree with
             // the pair, which now carries it. A holder that keeps a separate
@@ -311,7 +330,7 @@ inline bool file_states(const TagLib::PropertyMap& projected, const PairKeys& pa
         return pairStatesNone || separateStatesNone ||
                (inPair.isEmpty() && separate.isEmpty());
     }
-    return total == inPair || total == separate;
+    return same_total(total, inPair) || same_total(total, separate);
 }
 
 /**
@@ -336,7 +355,7 @@ inline bool resolve_pair_conflict(const TagLib::PropertyMap& projected,
     if (!statesPair) return false;
     const TagLib::String total = stated(first_non_empty(delta[totalKey]));
     const TagLib::String pairTotal = stated(stated_total(numbers));
-    if (total == pairTotal) return false;
+    if (same_total(total, pairTotal)) return false;
     const bool pairChanged = numbers != projected.value(numberKey) ||
                              !file_states(projected, pair, spellings, pairTotal);
     if (!file_states(projected, pair, spellings, total)) {

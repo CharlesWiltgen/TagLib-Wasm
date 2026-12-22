@@ -15,7 +15,7 @@ import {
   writeTagsBatch,
 } from "../src/simple.ts";
 import { TagLib } from "../src/taglib.ts";
-import type { PropertyMap } from "../src/types.ts";
+import type { PropertyMap, TagInput } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 
@@ -420,6 +420,51 @@ for (const backend of ["wasi", "emscripten"] as const) {
         await rm(dir, { recursive: true, force: true });
       }
     };
+
+    it("has no total that differs only by zeros in front of it", () =>
+      useSimpleBackend(backend === "emscripten").then(async () => {
+        const { bytes: source } = await applyTags(FIXTURE_PATH.mp3, {
+          trackNumber: "05/09",
+          discNumber: 1,
+          totalDiscs: 12,
+        });
+        const tags = await readTags(source);
+        for (const path of [mp3, flac, m4a, wma, wav]) {
+          const { bytes, notStored } = await applyTags(path, tags, {
+            strict: true,
+          });
+          const { track, totalTracks, discNumber, totalDiscs } =
+            await readTags(bytes);
+          expect([
+            notStored,
+            [track, totalTracks, discNumber, totalDiscs],
+          ]).toStrictEqual([[], [5, 9, 1, 12]]);
+        }
+      }));
+
+    it("keeps the total that is given beside a number that is removed", () =>
+      useSimpleBackend(backend === "emscripten").then(async () => {
+        for (const path of [mp3, flac, m4a, wma, wav]) {
+          const { bytes: source } = await applyTags(path, {
+            trackNumber: "3/12",
+          });
+          const tags = await readTags(source);
+          const after = async (input: TagInput) => {
+            const { bytes } = await applyTags(source, input);
+            const { track = 0, totalTracks } = await readTags(bytes);
+            return [track, totalTracks];
+          };
+          expect([
+            await after({ ...tags, track: 0 }),
+            await after({ ...tags, trackNumber: "" }),
+            await after({ track: 0 }),
+          ]).toStrictEqual([
+            [0, 12],
+            [0, 12],
+            [0, undefined],
+          ]);
+        }
+      }));
 
     it("comes with the bytes from applyTags()", () =>
       withFiles([mod, flac], async ([modPath, flacPath]) => {
