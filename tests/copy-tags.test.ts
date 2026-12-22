@@ -138,9 +138,15 @@ for (const backend of ["wasi", "emscripten"] as const) {
           ),
         ]);
       }
-      const { ratings: _, ...unrated } = tags;
-      const { notStored } = await applyTags(ogg, unrated);
-      expect(notStored).toContain("RATING");
+      const reported = [];
+      for (const ratings of [undefined, []]) {
+        const { notStored } = await applyTags(ogg, {
+          ...tags,
+          ratings,
+        } as object);
+        reported.push(notStored.includes("RATING"));
+      }
+      expect(reported).toStrictEqual([true, true]);
     });
 
     it("name a field that Matroska reads as another", async () => {
@@ -188,6 +194,29 @@ for (const backend of ["wasi", "emscripten"] as const) {
       );
     });
 
+    it("does not report what the raw properties beside them write", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const dir = await mkdtemp(join(tmpdir(), "copy-tags-"));
+      try {
+        const path = join(dir, "a.flac");
+        await writeFile(path, await readFile(flac));
+        const text = { CHAPTER001NAME: ["Intro"], RATING: ["80"] };
+        const { items } = await writeTagsBatch(
+          [{ path, tags: { title: "New", ...text }, properties: text }],
+          { strict: true },
+        );
+        const { title, ...rest } = await readTags(path);
+        const { CHAPTER001NAME, RATING } = rest as Record<string, unknown>;
+        expect([items, title, { CHAPTER001NAME, RATING }]).toStrictEqual([
+          [{ status: "ok", path, data: { notStored: [] } }],
+          ["New"],
+          text,
+        ]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
     it("take a number as text, and an empty text as a removal", async () => {
       await useSimpleBackend(backend === "emscripten");
       const numbers = { discNumber: "2", totalTracks: "09", bpm: "120" };
@@ -197,7 +226,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
         using file = await tl.open(from);
         return Object.keys(numbers).map((key) => file.getProperty(key));
       };
-      const none = { discNumber: "", totalTracks: "", bpm: "" };
+      const none = { discNumber: "", totalTracks: "", bpm: " " };
       const removed = await applyTags(bytes, none as object);
       expect([await read(bytes), await read(removed.bytes)]).toStrictEqual([
         [["2"], ["09"], ["120"]],

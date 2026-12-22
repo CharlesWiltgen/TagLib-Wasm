@@ -402,8 +402,9 @@ export interface PropertyWriteOptions {
 /** What a write of tags to a file reports. */
 export interface TagWriteResult {
   /**
-   * The fields that no tag of the file can hold in full, named and ordered as in
-   * the call. Empty when everything is stored; a removal is never listed.
+   * The fields that were not stored in full, named and ordered as in the call: no tag
+   * of the file can hold them, or they are no name of a field, or they state a rating or
+   * chapters as text. Empty when everything is stored; a removal is never listed.
    */
   notStored: string[];
 }

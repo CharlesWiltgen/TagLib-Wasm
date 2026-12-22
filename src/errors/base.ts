@@ -296,7 +296,7 @@ export function propertyNotStored(
 ): TagLibError {
   return taglibError(
     "PROPERTY_NOT_STORED",
-    `No tag of this ${format} file holds ${keys.join(", ")}`,
+    `This ${format} file did not take ${keys.join(", ")}`,
     { keys, format },
   );
 }

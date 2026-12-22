@@ -65,7 +65,7 @@ export interface TagLibErrorDetails {
   SAVE_FAILED: NoDetails;
   /** The caller disposed of the file. */
   HANDLE_DISPOSED: NoDetails;
-  /** An earlier save failed, or this one wrote the file but could not keep it open. */
+  /** An earlier edit or save broke off, or this one wrote the file but could not keep it open. */
   HANDLE_INVALIDATED: NoDetails;
   INVALID_ARGUMENT: {
     /** The name of the argument, option or field. */
@@ -117,7 +117,7 @@ export const ERROR_CATALOG: Readonly<Record<TagLibErrorCode, CatalogEntry>> = {
     category: "input",
     summary: "The file cannot store every property",
     remedy:
-      "Leave the listed keys out, or store their values under other names",
+      "Leave the listed keys out, or store their values under other names. Ratings and chapters have methods of their own",
   },
   UNSUPPORTED_OPERATION: {
     category: "input",

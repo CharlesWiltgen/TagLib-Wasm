@@ -18,8 +18,7 @@ import { sameValue } from "./same-value.ts";
 import { mapPropertiesToExtendedTag } from "./tag-mapping-read.ts";
 import {
   BASIC_FIELDS,
-  isTagField,
-  isTextField,
+  fieldKind,
   NUMERIC_FIELDS,
 } from "./tag-mapping-shared.ts";
 
@@ -53,8 +52,8 @@ export function writeTagUpdate(
       .map(([field]) => field)
       .filter((field) => {
         const key = storedKey(field);
-        if (!isTagField(field, tags)) return !asRead.has(field);
-        return refused.has(key) && !rawKeys.has(key);
+        if (rawKeys.has(key)) return false;
+        return isLeftOut(field, tags) ? !asRead.has(field) : refused.has(key);
       });
     return [...fields, ...[...rawKeys].filter((key) => refused.has(key))];
   };
@@ -71,6 +70,18 @@ export function writeTagUpdate(
     const { keys, format } = error.details;
     throw propertyNotStored(asWritten(keys), format);
   }
+}
+
+/**
+ * Whether `field` of `tags` is not written and nothing else tells the caller so. The text
+ * of a rating or of chapters needs no telling beside `ratings` or `chapters`, which have
+ * methods of their own.
+ */
+function isLeftOut(field: string, tags: Record<string, unknown>): boolean {
+  const kind = fieldKind(field);
+  if (kind !== "ratings" && kind !== "chapters") return kind === "unknown";
+  const given = tags[kind];
+  return !Array.isArray(given) || given.length === 0;
 }
 
 export function mergeTagUpdates(
@@ -127,7 +138,7 @@ function tagInputEdit(
     }
     const key = storedKey(field);
     const stored = current[key];
-    if (isTextField(field) && stored !== undefined) {
+    if (fieldKind(field) === "text" && stored !== undefined) {
       props[key] = stored;
     }
   }
@@ -155,8 +166,9 @@ function r128Text(field: string, value: unknown): string {
 }
 
 function bpmText(value: unknown): string {
-  if (value === "") return "";
-  const bpm = Math.trunc(Number(numberText("bpm", value)));
+  const text = numberText("bpm", value).trim();
+  if (text === "") return "";
+  const bpm = Math.trunc(Number(text));
   if (!Number.isFinite(bpm)) throw wrongType("bpm", "a number");
   return String(bpm);
 }
@@ -258,7 +270,7 @@ function applyExtendedInput(
 ): void {
   for (const [field, val] of Object.entries(input)) {
     if (Object.hasOwn(BASIC_FIELDS, field) || val === undefined) continue;
-    if (!isTextField(field)) continue;
+    if (fieldKind(field) !== "text") continue;
     applyExtendedField(field, val, props);
   }
 }
