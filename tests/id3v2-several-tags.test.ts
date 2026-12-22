@@ -16,6 +16,7 @@ import type { Chapter } from "../src/index.ts";
 import { clearTags } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
+import { id3v2End } from "../src/taglib/metadata-extent.ts";
 import { replaceAudioFilePictureByType } from "../src/taglib/audio-file-surface.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -2509,6 +2510,120 @@ describe("stacked ID3v2 tags fold into the first", () => {
         }
       });
     }
+
+    // What stands where the header flags a footer decides whether it is one. A save
+    // that took a damaged one for audio left it between the tag and a TrueAudio
+    // file's audio, and no program could play the file.
+    for (const format of FORMATS) {
+      it(`[${backend}] ${format}: a save leaves the audio playable, whatever stands for the flagged footer`, async () => {
+        const tl = await init();
+        const audio = await audioOf(format);
+        const about = async (bytes: Uint8Array) => {
+          const file = await tl.open(bytes.slice());
+          const { duration, sampleRate, bitrate } =
+            file.audioProperties() ?? {};
+          const seen = {
+            format: file.getFormat(),
+            duration,
+            sampleRate,
+            bitrate,
+            title: file.getProperty("title"),
+          };
+          file.dispose();
+          return seen;
+        };
+        const tag = footless(id3v2([text("TPE1", "Artist")], 40));
+        const later = id3v2([text("TCOM", "Composer")], 30);
+        const plain = await about(
+          cat(id3v2([text("TPE1", "Artist")], 40), audio),
+        );
+        const empty = footless(id3v2([]));
+        const passedOver = footless(
+          id3v2([["TCO", enc.encode("\0Jazz")]], 0, 2),
+        );
+        passedOver[5] |= 0x40;
+        const fronts: Record<string, Uint8Array[]> = {
+          missing: [tag],
+          whole: [tag, enc.encode("3DI"), tag.subarray(3, 10)],
+          zeros: [tag, new Uint8Array(10)],
+          lowercase: [tag, enc.encode("3di"), tag.subarray(3, 10)],
+          "a copy of the header": [tag, tag.subarray(0, 10)],
+          other: [tag, enc.encode("BADFOOTER!")],
+          "missing before a tag": [tag, later],
+          "missing in an empty tag": [empty],
+          "missing in an empty tag before a tag": [empty, later],
+          "missing in a later tag": [id3v2(FIRST), footless(later)],
+          "missing in a later tag that is passed over": [
+            id3v2([text("TPE1", "Artist")]),
+            passedOver,
+            later,
+          ],
+        };
+        for (const [name, parts] of Object.entries(fronts)) {
+          const front = cat(...parts);
+          const source = cat(front, audio);
+          const results = [];
+          for (const edit of [
+            (f: AudioFile) =>
+              f.setId3v2Frames("TENC", [enc.encode("\u0003New")]),
+            (f: AudioFile) => {
+              for (const { id } of f.getId3v2Frames()) f.removeId3v2Frames(id);
+            },
+          ]) {
+            const bytes = await edited(tl, source, edit);
+            results.push({
+              ...(await about(bytes)),
+              title: undefined,
+              audio: follows(audio, bytes, id3v2End(bytes) ?? 0),
+            });
+          }
+          const { title: _, ...opened } = await about(source);
+          expect(
+            {
+              // What decides how much of a file is loaded, and what its audio is.
+              end: id3v2End(source),
+              opened,
+              results,
+              untouched: Buffer.compare(await edited(tl, source), source),
+            },
+            name,
+          ).toStrictEqual({
+            end: front.length,
+            opened: (({ title: _title, ...rest }) => rest)(plain),
+            results: [1, 2].map(() => ({
+              ...plain,
+              title: undefined,
+              audio: true,
+            })),
+            untouched: 0,
+          });
+        }
+      });
+    }
+
+    it(`[${backend}] a FLAC file shows its own title behind a tag that lacks its footer`, async () => {
+      const tl = await init();
+      const source = cat(footless(id3v2(FIRST)), await audioOf("flac"));
+      const file = await tl.open(source);
+      expect([file.getFormat(), file.getProperty("title")]).toStrictEqual([
+        "FLAC",
+        ["Kiss"],
+      ]);
+      file.dispose();
+    });
+
+    it(`[${backend}] an ID3v1 tag right behind one that lacks its footer is replaced whole`, async () => {
+      const tl = await init();
+      const v1 = new Uint8Array(128);
+      v1.set(enc.encode("TAGOldTitle"));
+      const source = cat(footless(id3v2(FIRST, 40)), v1);
+      const bytes = await edited(tl, source, (f) =>
+        f.setProperty("title", "NewTitle"),
+      );
+      expect(Buffer.from(bytes.subarray(-128, -114)).toString("latin1")).toBe(
+        "TAGNewTitle\0\0\0",
+      );
+    });
 
     it(`[${backend}] a FLAC file loses no byte when tags that lack a flagged footer go`, async () => {
       const tl = await init();

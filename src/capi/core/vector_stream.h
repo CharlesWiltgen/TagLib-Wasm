@@ -6,7 +6,7 @@
  * shared references, so when save() calls insert() -> truncate() -> resize() ->
  * detach(), the stream must deep-copy the entire file buffer.
  *
- * VectorStream::readBlock() constructs ByteVectors from raw pointers instead,
+ * VectorStream::read() constructs ByteVectors from raw pointers instead,
  * producing independent copies of only the small metadata blocks. Extracted
  * from build/taglib_embind.cpp so both backends use the same stream
  * (taglib-d3c).
@@ -25,9 +25,11 @@
 #include <tfile.h>
 #include <tiostream.h>
 
+#include "live_stream.h"
+
 namespace taglib_wasm {
 
-class VectorStream : public TagLib::IOStream {
+class VectorStream : public LiveStream {
 public:
     explicit VectorStream(std::span<const char> data)
         : buf_(data.begin(), data.end()) {}
@@ -37,7 +39,7 @@ public:
 
     TagLib::FileName name() const override { return ""; }
 
-    TagLib::ByteVector readBlock(size_t length) override {
+    TagLib::ByteVector read(size_t length) override {
         if (length == 0 || position_ < 0 ||
             position_ >= static_cast<TagLib::offset_t>(buf_.size()))
             return TagLib::ByteVector();
@@ -147,7 +149,7 @@ private:
  * Read-only: a partial handle is never saved natively (its edits are replayed
  * on a fresh full handle).
  */
-class WindowStream : public TagLib::IOStream {
+class WindowStream : public LiveStream {
 public:
     WindowStream(std::span<const char> head, std::span<const char> tail,
                  TagLib::offset_t totalSize)
@@ -163,7 +165,7 @@ public:
 
     TagLib::FileName name() const override { return ""; }
 
-    TagLib::ByteVector readBlock(size_t length) override {
+    TagLib::ByteVector read(size_t length) override {
         if (length == 0 || position_ < 0) return {};
         const uint64_t total = static_cast<uint64_t>(totalSize_);
         const uint64_t pos = static_cast<uint64_t>(position_);

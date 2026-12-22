@@ -29,14 +29,14 @@
 
 namespace taglib_wasm {
 
-class SwitchableStream : public TagLib::IOStream {
+class SwitchableStream : public LiveStream {
 public:
     explicit SwitchableStream(std::unique_ptr<TagLib::IOStream> delegate)
         : delegate_(std::move(delegate)) {}
 
     TagLib::FileName name() const override { return ""; }
 
-    TagLib::ByteVector readBlock(size_t length) override {
+    TagLib::ByteVector read(size_t length) override {
         return delegate_->readBlock(length);
     }
 

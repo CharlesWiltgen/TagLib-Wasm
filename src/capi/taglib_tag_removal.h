@@ -113,7 +113,7 @@ inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
                 (v2 ? TagLib::FLAC::File::ID3v2 : 0));
     // The tags go whole, those the fold did not read as well.
     if (auto* stack = dynamic_cast<StackedId3v2Tags*>(file); v2 && stack != nullptr) {
-        stack->remove();
+        *stack = StackedId3v2Tags();
     }
     const auto lost = lost_fields(before, read_properties(file));
     if (!lost.isEmpty()) give_fields(flac->xiphComment(true), lost, before);

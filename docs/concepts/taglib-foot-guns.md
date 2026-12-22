@@ -205,19 +205,28 @@ encrypted one, [below](#id3v2-a-save-turns-encrypted-or-grouped-frames-into-ordi
 
 ## ID3v2: a tag that flags a footer it lacks takes audio along
 
-This applies to MP3, FLAC and TrueAudio files.
+This applies to every file that starts with an ID3v2 tag.
 
 **TagLib.** A flag in the header of an ID3v2.4 tag says that a 10-byte footer
 follows. TagLib counts those bytes wherever the flag is set, also in ID3v2.2 and
 2.3 tags, which have no footer, and does not look whether one is there. Where it is
-not, every save replaced the first 10 bytes behind the tag: audio, or the header of
-the next tag, whose frames then stood without one in front of the audio.
+not:
 
-**TagLib-Wasm.** A footer counts where it is there. A tag right behind one without
-its footer is read and folded like [any other](#id3v2-a-second-tag-at-the-start-of-the-file-is-deleted), and
-the audio keeps every byte.
+- a save replaced the first 10 bytes behind the tag: audio, or the header of the
+  next tag, whose frames then stood without one in front of the audio;
+- a FLAC, TrueAudio, APE or Musepack file opened as an MP3, without its own tags;
+- the length and sample rate were read from the wrong place.
 
-**Tests.** `tests/id3v2-several-tags.test.ts`.
+**TagLib-Wasm.** TagLib is given the header without the flag when a tag, audio or
+another known start stands where the footer should be
+(`src/capi/core/live_stream.h`). Such a file opens as what it is, a tag behind such
+a one is read and folded like
+[any other](#id3v2-a-second-tag-at-the-start-of-the-file-is-deleted), and the audio
+keeps every byte. A footer that is there but damaged is still a footer, and goes
+with the tag. So do 10 bytes that nothing can be told from.
+
+**Tests.** `tests/id3v2-several-tags.test.ts` ("whatever stands for the flagged
+footer").
 
 ## ID3v2: a genre in parentheses is deleted
 

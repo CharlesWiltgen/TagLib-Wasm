@@ -111,7 +111,7 @@ describe("metadataFitsInHeader", () => {
     // Some tags flag a footer they lack: the audio, or the next tag, starts right
     // behind the frames (taglib-mfmy.90).
     const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
-    const audio = Uint8Array.from({ length: 40 }, () => 0xff);
+    const audio = Uint8Array.of(0xff, 0xfb, ...new Uint8Array(38));
     const footer = new Uint8Array(10);
     footer.set(new TextEncoder().encode("3DI"));
     const damaged = new Uint8Array(10);
@@ -122,8 +122,23 @@ describe("metadataFitsInHeader", () => {
         [flagged, footer, audio],
         [flagged, next, audio],
         [flagged, damaged, next, audio],
+        [flagged, damaged, audio],
+        [flagged, flagged.subarray(0, 10), audio],
       ].map((parts) => id3v2End(concat(...parts))),
-    ).toStrictEqual([30, 40, 60, 70]);
+    ).toStrictEqual([30, 40, 60, 70, 40, 40]);
+  });
+
+  it("knows a missing footer by whatever audio stands in its place", () => {
+    const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
+    const audio = ["fLaC", "TTA1", "OggS", "MAC ", "MPCK", "MP+", "wvpk"];
+    const marks = audio.concat("RIFF", "FORM", "\u00FF\u00FB", "\u00FF\u00F1");
+    marks.push("TAG", "APETAGEX");
+    const ends = marks.map((mark) =>
+      id3v2End(
+        concat(flagged, Buffer.from(mark, "latin1"), new Uint8Array(30)),
+      ),
+    );
+    expect(ends).toStrictEqual(marks.map(() => 30));
   });
 
   it("walks FLAC metadata blocks to the last one", () => {

@@ -72,18 +72,13 @@ public:
 
     /** The later tags, only while they are folded into the first. */
     std::vector<TagLib::ID3v2::Tag*> folding;
-    /**
-     * Whether a save has to put right what TagLib does behind the first tag: the file
-     * starts with several, or the tag lacks a footer it flags and TagLib counts.
-     */
+    /** Whether the file starts with more than one tag. */
     bool stacked = false;
     /** Where the first tag starts, and its version. */
     TagLib::offset_t location = 0;
     unsigned int version = 0;
-    /** How many bytes of the tags the fold read. */
+    /** How many bytes of the tags the fold read, and where TagLib counts them to end. */
     TagLib::offset_t readSize = 0;
-    /** Where the tags end, and where TagLib counts them to: what a save replaces. */
-    TagLib::offset_t tagsEnd = 0;
     TagLib::offset_t end = 0;
     /** The parts of the tags the fold did not read, from and to, in the file's order. */
     std::vector<std::pair<TagLib::offset_t, TagLib::offset_t>> unread;
@@ -91,13 +86,6 @@ public:
     TagLib::ByteVector stored;
     /** What the folded tag held right after the fold. */
     TagLib::ByteVector content;
-
-    /** The next save removes the tags whole, what the fold did not read as well. */
-    void remove() {
-        unread.clear();
-        stored.clear();
-        version = 0;
-    }
 };
 
 /**

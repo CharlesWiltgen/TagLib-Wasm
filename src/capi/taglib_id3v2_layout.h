@@ -194,7 +194,7 @@ inline std::optional<unsigned int> frames_start(const ByteVector& data,
 /**
  * The header flags of \a raw, a whole tag, that its version defines and that say
  * how to read its body. The others state nothing. TagLib passes over them, but for
- * the footer's, which it counts in every version (footer_size).
+ * the footer's, which it counts in every version (core/live_stream.h).
  */
 inline char defined_flags(const ByteVector& raw) {
     constexpr char kAllVersions = kUnsynchronised;
@@ -242,31 +242,41 @@ inline std::optional<TagBody> tag_body(const ByteVector& raw) {
     return body;
 }
 
-/** How many bytes behind a tag's frames footer_size() asks for. */
-inline constexpr unsigned int kBehindFrames = 20;
-
-/**
- * The size of the footer of the tag whose header is \a head, and whose frames
- * \a behind follows: 10, or 0. TagLib counts 10 wherever the header flags one, in
- * any version (id3v2header.cpp); where there is none, those bytes are audio, or
- * the next tag. A damaged one is told by the tag behind it.
- */
-inline unsigned int footer_size(const ByteVector& head, const ByteVector& behind) {
-    using TagLib::ID3v2::Header;
-    if (!Header(head).footerPresent() || is_tag_header(behind)) return 0;
-    const bool there = behind.startsWith("3DI") || is_tag_header(behind.mid(Header::size()));
-    return there ? Header::size() : 0;
+inline bool flags_footer(const ByteVector& head) {
+    return is_tag_header(head) && TagLib::ID3v2::Header(head).footerPresent();
 }
 
 /**
- * The size of the whole tag whose header is \a head, its footer included. \a read
- * gives bytes of the file, by where they start behind the start of the tag.
+ * Whether what stands behind a tag starts with \a bytes: another tag, or the audio
+ * of a file that can start with one.
  */
-template <typename Read>
-inline unsigned int whole_size(const ByteVector& head, Read&& read) {
-    using TagLib::ID3v2::Header;
-    const unsigned int size = Header::size() + Header(head).tagSize();
-    return size + footer_size(head, read(size, kBehindFrames));
+inline bool content_starts(const ByteVector& bytes) {
+    if (is_tag_header(bytes)) return true;
+    for (const char* mark : {"fLaC", "TTA1", "OggS", "MAC ", "MPCK", "MP+", "wvpk", "RIFF",
+                             "FORM", "TAG", "APETAGEX"}) {
+        if (bytes.startsWith(mark)) return true;
+    }
+    // An MPEG or AAC frame, as TagLib tells one (mpegutils.h, isFrameSync).
+    if (bytes.size() < 2) return false;
+    const auto second = static_cast<unsigned char>(bytes[1]);
+    return bytes[0] == '\xFF' && second != 0xFF && (second & 0xE0) == 0xE0;
+}
+
+/** How many bytes behind a tag's frames footer_follows() asks for. */
+inline constexpr unsigned int kBehindFrames = 20;
+
+/**
+ * Whether the footer that the header \a head flags is there, where \a behind follows
+ * the tag's frames. Bytes that are neither a footer nor the start of anything else are
+ * a damaged one; so is a copy of the header, where the next thing starts behind it.
+ * The same rule is in src/taglib/metadata-extent-id3.ts (footerAt), which has the
+ * bytes before any C++ code; the test named in core/live_stream.h holds the two
+ * together.
+ */
+inline bool footer_follows(const ByteVector& head, const ByteVector& behind) {
+    if (!content_starts(behind)) return true;
+    const unsigned int size = TagLib::ID3v2::Header::size();
+    return behind.mid(0, size) == head && content_starts(behind.mid(size));
 }
 
 /** A tag whose every byte is accounted for: header, frames, zero padding. */
@@ -313,7 +323,7 @@ inline std::optional<PlainTag> plain_form(const ByteVector& raw) {
 }
 
 /**
- * How many bytes of \a raw, a whole tag (whole_size), a reading of it covers: all
+ * How many bytes of \a raw, a whole tag, a reading of it covers: all
  * of one that divides into frames and padding, and its footer; of a
  * damaged one, the frames up to the damage, as TagLib reads them, which takes the
  * frame in front of the damage where it fits. Nothing when that cannot be told

@@ -182,12 +182,12 @@ bool LiveFile::detachBacking() {
     std::vector<char> bytes(static_cast<size_t>(length));
     pathStream_->seek(0, TagLib::IOStream::Beginning);
     size_t got = 0;
-    // Bounded chunks: File::readBlock allocates a temporary ByteVector of the
+    // Bounded chunks: a read allocates a temporary ByteVector of the
     // requested size, so asking for the whole recording doubles peak memory.
     constexpr size_t kDetachChunk = 64 * 1024;
     while (got < bytes.size()) {
         const size_t want = std::min(bytes.size() - got, kDetachChunk);
-        const TagLib::ByteVector chunk = pathStream_->readBlock(want);
+        const TagLib::ByteVector chunk = pathStream_->read(want);
         if (chunk.isEmpty()) break;
         std::memcpy(bytes.data() + got, chunk.data(), chunk.size());
         got += chunk.size();

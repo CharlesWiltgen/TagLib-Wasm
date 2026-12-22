@@ -4,18 +4,41 @@
 
 import { startsWith } from "./metadata-extent-util.ts";
 
+const CONTENT_MARKS = [
+  "ID3",
+  "fLaC",
+  "TTA1",
+  "OggS",
+  "MAC ",
+  "MPCK",
+  "MP+",
+  "wvpk",
+  "RIFF",
+  "FORM",
+  "TAG",
+  "APETAGEX",
+] as const;
+
+/** Whether another tag, or the audio of a file that can start with one, is at `at`. */
+function contentStarts(bytes: Uint8Array, at: number): boolean {
+  if (CONTENT_MARKS.some((mark) => startsWith(bytes, mark, at))) return true;
+  const second = bytes[at + 1];
+  return bytes[at] === 0xff && second !== 0xff && (second & 0xe0) === 0xe0;
+}
+
 /**
- * Whether the footer a tag flags is at `at`: some tags lack it (footer_size in
- * src/capi/taglib_id3v2_layout.h). Past the end of `bytes` the flag is believed,
- * which can only cost a full read.
+ * Whether the footer that the header at `head` flags is at `at`. The rule, and why
+ * it is needed, is footer_follows in src/capi/taglib_id3v2_layout.h: this decides
+ * how much of a file is loaded, before any C++ code has it. The test "whatever
+ * stands for the flagged footer" (tests/id3v2-several-tags.test.ts) holds the two
+ * together.
  */
-function footerAt(bytes: Uint8Array, at: number): boolean {
-  if (startsWith(bytes, "ID3", at)) return false;
-  return (
-    startsWith(bytes, "3DI", at) ||
-    startsWith(bytes, "ID3", at + 10) ||
-    at + 13 > bytes.length
-  );
+function footerAt(bytes: Uint8Array, head: number, at: number): boolean {
+  if (!contentStarts(bytes, at)) return true;
+  const isCopy = bytes
+    .subarray(head, head + 10)
+    .every((byte, i) => byte === bytes[at + i]);
+  return isCopy && contentStarts(bytes, at + 10);
 }
 
 /**
@@ -43,8 +66,9 @@ export function id3v2End(bytes: Uint8Array): number | undefined {
       (bytes[at + 8] << 7) |
       bytes[at + 9];
     const flagsFooter = (bytes[at + 5] & 0x10) !== 0;
+    const head = at;
     at += 10 + size;
-    if (flagsFooter && footerAt(bytes, at)) at += 10;
+    if (flagsFooter && footerAt(bytes, head, at)) at += 10;
     end = at;
   }
   return end;
