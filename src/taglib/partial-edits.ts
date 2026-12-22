@@ -11,6 +11,7 @@
  * snapshot) — not a metadata snapshot and not derived from a read.
  */
 
+import { taglibError } from "../errors/base.ts";
 import type { FileHandle, WasmFileHandle } from "../wasm.ts";
 
 /**
@@ -221,7 +222,12 @@ export function replayEdits(
   for (const [method, args] of edits) {
     const fn = (handle as unknown as Record<string, unknown>)[method];
     if (typeof fn !== "function") {
-      throw new Error(`this build cannot replay ${method}`);
+      throw taglibError(
+        "INTERNAL",
+        `The edit ${method} cannot be made again on the whole file`,
+        {},
+        { operation: "save" },
+      );
     }
     const replayArgs = [...args] as unknown[];
     const result = (fn as (...a: unknown[]) => unknown).apply(
@@ -229,7 +235,12 @@ export function replayEdits(
       replayArgs,
     );
     if (result === false) {
-      throw new Error(`the recorded ${method} edit was rejected`);
+      throw taglibError(
+        "INTERNAL",
+        `The whole file did not take the edit ${method}`,
+        {},
+        { operation: "save" },
+      );
     }
   }
 }

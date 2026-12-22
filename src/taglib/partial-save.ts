@@ -14,12 +14,14 @@
  */
 import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
-import { errorMessage, FileOperationError } from "../errors.ts";
-import { readFileData, resolveTargetRelation } from "../utils/file.ts";
 import {
-  FileIdentityChangedError,
-  type FileIdentity,
-} from "../utils/file-identity.ts";
+  fileChanged,
+  fileError,
+  identityUnavailable,
+} from "../errors/file-error.ts";
+import { savedButUnusable, saveRefused } from "../errors/save-error.ts";
+import { readFileData, resolveTargetRelation } from "../utils/file.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import { commitBytesSync, publicationExpectation } from "../utils/publish.ts";
 import type { SaveDestination } from "../utils/save-destinations.ts";
 import {
@@ -28,8 +30,7 @@ import {
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
 import type { Backing, SaveOutcome, WindowLayout } from "./persistence.ts";
-import { sourceReadError } from "./open-handle.ts";
-import { renderFailure, runRender } from "./persistence.ts";
+import { renderSave } from "./persistence.ts";
 import {
   type RecordedEdit,
   replayEdits,
@@ -71,56 +72,34 @@ function windowsOf(
   return { head, tail, layout: { totalSize: bytes.length } };
 }
 
-function identityChangedError(origin: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `Cannot save a partially loaded file: ${origin} changed since it was opened, and replaying edits recorded against the old bytes would change this different file. Reopen it with { partial: false } and save again`,
-    origin,
-  );
-}
+/** The recorded edits belong to the bytes that were opened, not to other ones. */
+const changedSinceOpened = (path: string) =>
+  fileChanged(path, "It changed since it was opened", "save");
 
 async function readSource(
   backing: PartialBacking,
   target: string,
 ): Promise<Uint8Array> {
-  if (backing.source === undefined) {
-    throw new FileOperationError(
-      "save",
-      "Cannot save a partially loaded file: it has no re-readable source. Reopen it with { partial: false }",
+  const { source, identity } = backing;
+  if (source === undefined) {
+    throw saveRefused(
+      "partial-load",
+      "The file was opened in part, and the rest cannot be read. Open it with { partial: false }",
       target,
     );
   }
-  if (typeof backing.source === "string") {
-    const origin = backing.originPath ?? backing.source;
-    if (backing.identity === undefined) {
-      throw new FileOperationError(
-        "save",
-        `Cannot save a partially loaded file: cannot establish the file identity for ${origin}. Nothing was written`,
-        target,
-      );
-    }
-    try {
-      return await readFileData(backing.source, backing.identity);
-    } catch (error) {
-      if (error instanceof FileIdentityChangedError) {
-        throw identityChangedError(origin);
-      }
-      throw sourceReadError(target, error);
-    }
+  // A File owns its bytes: there is no path that another program could change.
+  if (typeof source === "string" && identity === undefined) {
+    throw identityUnavailable(backing.originPath ?? source, "save");
   }
-  // A File source owns its bytes: there is no pathname to race.
-  try {
-    return await readFileData(backing.source);
-  } catch (error) {
-    throw sourceReadError(target, error);
-  }
+  return readFileData(source, identity);
 }
 
 /** Refuse a source whose length changed, before any replay is applied. */
 function verifySize(backing: PartialBacking, bytes: Uint8Array): void {
   const origin = backing.originPath;
   if (origin === undefined || bytes.length === backing.layout.totalSize) return;
-  throw identityChangedError(origin);
+  throw changedSinceOpened(origin);
 }
 
 /**
@@ -138,43 +117,17 @@ function renderReplay(
 ): Uint8Array {
   const fresh = createHandle(fullBytes);
   try {
+    replayEdits(fresh, edits);
     try {
-      replayEdits(fresh, edits);
+      return renderSave(fresh, options, target);
     } catch (error) {
-      throw new FileOperationError(
-        "save",
-        `Cannot apply the recorded edits: ${errorMessage(error)}`,
-        target,
-        { cause: error },
-      );
-    }
-    const outcome = runRender(fresh, options);
-    if (outcome.status === "refused") {
-      // A refusal wrote nothing: the live handle stays valid and unchanged.
-      throw renderFailure(outcome, target);
-    }
-    if (outcome.status === "failed") {
-      // Rendering started and failed: the live handle may be out of sync with
-      // the source, so it settles invalid like any failed render.
-      liveHandle.invalidate?.();
-      throw renderFailure(outcome, target);
-    }
-    let rendered: Uint8Array;
-    try {
-      rendered = fresh.getBuffer();
-    } catch (error) {
-      liveHandle.invalidate?.();
+      // The save of the copy may have written part of it, and the live handle
+      // settles like that of a full save. A refusal leaves both as they were.
+      if (!fresh.isValid()) liveHandle.invalidate?.();
       throw error;
     }
-    if (rendered.length === 0) {
-      liveHandle.invalidate?.();
-      throw new FileOperationError(
-        "save",
-        "Save produced no file bytes",
-        target,
-      );
-    }
-    return rendered;
+  } catch (error) {
+    throw fileError(error, { operation: "save", path: target });
   } finally {
     fresh.destroy();
   }
@@ -229,11 +182,7 @@ function settleAfterPublish(
   } = settlement;
   const raw = unwrapRecordedHandle(handle());
   if (!raw.isValid()) {
-    throw new FileOperationError(
-      "save",
-      "The file was saved, but the live handle is invalid and cannot be reloaded",
-      target,
-    );
+    throw savedButUnusable("an earlier save had failed", target);
   }
   // The settled handle keeps the class it was opened with (slice 1b):
   // reselecting over the rendered bytes could pick another writer.
@@ -248,20 +197,18 @@ function settleAfterPublish(
         )
       : raw.loadFromBufferLike?.(rendered, nativeClass);
   if (loaded !== true) {
-    throw new FileOperationError(
-      "save",
-      "The file was saved, but the live handle could not be reloaded from the rendered bytes",
+    throw savedButUnusable(
+      "the open file could not go on from what was saved",
       target,
     );
   }
   try {
     replayEdits(raw, remaining);
   } catch (error) {
-    throw new FileOperationError(
-      "save",
-      `The file was saved, but the edits recorded during the save could not be re-applied: ${errorMessage(error)}`,
+    throw savedButUnusable(
+      "the edits made during the save could not be made again",
       target,
-      { cause: error },
+      error,
     );
   }
   // Retire only the captured batch prefix: edits recorded during publication
@@ -291,14 +238,10 @@ export async function savePartial(
   const origin = backing.originPath;
   const relation = resolveTargetRelation(origin, backing.identity, target);
   if (relation.relation === "indeterminate") {
-    throw new FileOperationError(
-      "write",
-      `Cannot determine whether the save destination is the source file: ${relation.reason}. Refusing to guess, because writing the wrong one can leave the live handle describing a replaced file`,
-      target,
-    );
+    throw relation.error;
   }
   if (relation.relation === "changed") {
-    throw identityChangedError(origin ?? target);
+    throw changedSinceOpened(origin ?? target);
   }
   const same = relation.relation === "same";
   const expectation =

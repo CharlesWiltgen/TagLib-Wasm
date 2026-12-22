@@ -13,11 +13,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import { getPreopens } from "../src/runtime/unified-loader/module-loading.ts";
 import { readFileIdentitySync } from "../src/utils/file.ts";
-import {
-  FileIdentityChangedError,
-  type FileIdentity,
-} from "../src/utils/file-identity.ts";
-import { FileOperationError } from "../src/errors.ts";
+import type { FileIdentity } from "../src/utils/file-identity.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 
 const g = globalThis as Record<string, unknown>;
@@ -245,7 +241,7 @@ describe("descriptor-based identity read", () => {
     withFakeNodeRuntime(fakeWindowsProcess(fakeFs), () => {
       expectThrows(
         () => readFileIdentitySync("/music/song.mp3", expectedIdentity),
-        FileIdentityChangedError,
+        "FILE_CHANGED",
       );
     });
   });
@@ -253,11 +249,11 @@ describe("descriptor-based identity read", () => {
   // Regression: taglib-0sv — an unavailable node:fs silently produced an
   // empty buffer instead of an error, feeding the getFileBuffer() data-loss
   // vector. It must throw with the path in the message.
-  it("throws FileOperationError with the path when node:fs is unavailable (taglib-0sv)", () => {
+  it("throws a coded error with the path when node:fs is unavailable (taglib-0sv)", () => {
     withFakeNodeRuntime({ platform: "win32" }, () => {
       expectThrows(
         () => readFileIdentitySync("/music/song.mp3", expectedIdentity),
-        FileOperationError,
+        "ENVIRONMENT",
         "/music/song.mp3",
       );
     });

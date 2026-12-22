@@ -12,7 +12,6 @@ import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { applyTagsToFile, writeTagsBatch } from "../src/simple.ts";
@@ -94,7 +93,7 @@ describe("public in-place writers bind the destination before their first await"
               unlinkSync(target);
               writeFileSync(target, replacement);
             }),
-          FileOperationError,
+          "FILE_CHANGED",
         );
         expect(new Uint8Array(await readFile(target))).toStrictEqual(
           replacement,
@@ -219,7 +218,7 @@ describe("queued saves adopt their predecessor's commit", () => {
           const two = file.saveToFile(target);
           writeFileSync(target, intruder);
           await one;
-          await expectRejects(() => two, FileOperationError);
+          await expectRejects(() => two, "FILE_CHANGED");
           expect(new Uint8Array(await readFile(target))).toStrictEqual(
             intruder,
           );
@@ -248,8 +247,8 @@ describe("queued saves adopt their predecessor's commit", () => {
           release();
           await expectRejects(
             () => save,
-            FileOperationError,
-            "more hard links",
+            "FILE_CHANGED",
+            "got another hard link",
           );
         } finally {
           file.dispose();

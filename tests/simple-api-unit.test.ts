@@ -712,7 +712,7 @@ describe("readPropertiesBatch error handling", () => {
 });
 
 describe("applyTagsToFile error handling", () => {
-  it("should throw FileOperationError for non-string input", async () => {
+  it("should throw a coded error for non-string input", async () => {
     await expectRejects(
       () =>
         applyTagsToFile(new Uint8Array([1]) as unknown as string, {

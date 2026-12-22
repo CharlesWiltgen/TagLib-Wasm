@@ -29,7 +29,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import type { WasmFileHandle } from "../src/wasm.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { resolveFileIdentity, resolveRealPath } from "../src/utils/file.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import { commitBytesSync } from "../src/utils/publish.ts";
@@ -127,7 +126,7 @@ describe("full handle source identity", () => {
         await writeFile(path, replacement);
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed since it was opened",
         );
         expect(await bytesAt(path)).toStrictEqual(replacement);
@@ -135,7 +134,7 @@ describe("full handle source identity", () => {
         file.tag().setTitle("Stale Sync");
         expectThrows(
           () => file.save(),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed since it was opened",
         );
         expect(await bytesAt(path)).toStrictEqual(replacement);
@@ -165,12 +164,12 @@ describe("full handle source identity", () => {
       expect(await titleAt("emscripten", dst)).toStrictEqual("Saved As");
       expectThrows(
         () => file.save(),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed since it was opened",
       );
       await expectRejects(
         () => file.saveToFile(),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed since it was opened",
       );
       expect(await bytesAt(src)).toStrictEqual(replacement);
@@ -198,7 +197,7 @@ describe("full handle source identity", () => {
       ).toStrictEqual(beforeIno);
       await expectRejects(
         () => file.saveToFile(dst),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed since it was opened",
       );
       expect(await bytesAt(src)).toStrictEqual(replacement);
@@ -243,7 +242,7 @@ describe("full handle source identity", () => {
         await rm(src);
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed since it was opened",
         );
         await expectRejects(() => stat(src), Error);
@@ -269,7 +268,7 @@ describe("full handle source identity", () => {
       expect(after.ino).toStrictEqual(before.ino);
       await expectRejects(
         () => file.saveToFile(),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed since it was opened",
       );
       expect(await bytesAt(path)).toStrictEqual(withId3v1(original));
@@ -290,7 +289,7 @@ describe("publication failure and retry", () => {
       const file = await tl.open(await bytesAt(MP3), { partial: false });
       try {
         file.addPicture(TEST_PICTURES.frontCover);
-        await expectRejects(() => file.saveToFile(bad), FileOperationError);
+        await expectRejects(() => file.saveToFile(bad), "FILE_NOT_FOUND");
         expect(
           file.isValid(),
           "the live object was rendered before publication failed",
@@ -329,11 +328,11 @@ describe("publication failure and retry", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("Lost On Failure");
-        await expectRejects(() => file.saveToFile(bad), FileOperationError);
+        await expectRejects(() => file.saveToFile(bad), "FILE_NOT_FOUND");
         expect(file.isValid()).toStrictEqual(false);
         await expectRejects(
           () => file.saveToFile(good),
@@ -361,7 +360,7 @@ describe("publication failure and retry", () => {
         file.tag().setTitle("Queued After Failure");
         const first = expectRejects(
           () => file.saveToFile(bad),
-          FileOperationError,
+          "FILE_NOT_FOUND",
         );
         const second = expectRejects(
           () => file.saveToFile(good),
@@ -390,7 +389,7 @@ describe("publication failure and retry", () => {
         // publication fails; the handle must settle to an invalid state.
         await expectRejects(
           () => file.saveToFile(bad, { id3v1: "remove" }),
-          FileOperationError,
+          "FILE_NOT_FOUND",
         );
         expect(file.isValid()).toStrictEqual(false);
         await expectRejects(() => file.saveToFile(good), "HANDLE_INVALIDATED");
@@ -446,8 +445,8 @@ describe.skipIf(process.platform === "win32")(
           file.tag().setTitle("Dangling");
           await expectRejects(
             () => file.saveToFile(alias),
-            FileOperationError,
-            "symlink",
+            "FILE_NOT_FOUND",
+            "symbolic link",
           );
         } finally {
           file.dispose();
@@ -497,7 +496,7 @@ describe.skipIf(process.platform === "win32")(
               kind: "existing",
               identity: expected!,
             }),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed",
         );
       } finally {
@@ -550,12 +549,12 @@ describe.skipIf(process.platform === "win32")(
           expect(await bytesAt(targetB)).toStrictEqual(replacementB);
           expectThrows(
             () => file.save(),
-            FileOperationError,
+            "FILE_CHANGED",
             "changed since it was opened",
           );
           await expectRejects(
             () => file.saveToFile(),
-            FileOperationError,
+            "FILE_CHANGED",
             "changed since it was opened",
           );
           expect(await bytesAt(targetB)).toStrictEqual(replacementB);
@@ -608,7 +607,7 @@ describe.skipIf(process.platform === "win32")(
           try {
             await expectRejects(
               () => file.saveToFile(),
-              FileOperationError,
+              "ENVIRONMENT",
               "identity",
             );
           } finally {
@@ -660,7 +659,7 @@ describe("publication temp cleanup", () => {
             kind: "existing",
             identity: resolveFileIdentity(target)!,
           }),
-        FileOperationError,
+        "IO_FAILED",
       );
       expect(
         await bytesAt(temp),
@@ -694,7 +693,7 @@ describe("publication expected identity", () => {
       };
       expectThrows(
         () => commitBytesSync(target, bytes, expectation),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed",
       );
       expect(await bytesAt(target)).toStrictEqual(replacement);
@@ -714,8 +713,8 @@ describe("publication expected identity", () => {
         const bytes = await bytesAt(MP3);
         expectThrows(
           () => commitBytesSync(alias, bytes, { kind: "absent" }),
-          FileOperationError,
-          "symlink",
+          "FILE_NOT_FOUND",
+          "symbolic link",
         );
         expect((await lstat(alias)).isSymbolicLink()).toStrictEqual(true);
         expect(await readlink(alias)).toStrictEqual(missing);
@@ -735,7 +734,7 @@ describe("publication expected identity", () => {
       const bytes = await bytesAt(FLAC);
       expectThrows(
         () => commitBytesSync(target, bytes, { kind: "absent" }),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed",
       );
       expect(await bytesAt(target)).toStrictEqual(original);
@@ -751,8 +750,8 @@ describe("publication expected identity", () => {
       const bytes = await bytesAt(MP3);
       expectThrows(
         () => commitBytesSync(target, bytes, { kind: "absent" }),
-        FileOperationError,
-        "parent directory cannot be resolved",
+        "FILE_NOT_FOUND",
+        "ENOENT",
       );
       await expectRejects(() => stat(join(dir, "missing")), Error);
     } finally {
@@ -797,14 +796,14 @@ describe("publication expected identity", () => {
         try {
           expectThrows(
             () => file.getFileBuffer(),
-            FileOperationError,
-            "partially loaded",
+            "INVALID_ARGUMENT",
+            "the start and the end",
           );
           file.tag().setTitle("Parent Retargeted");
           await expectRejects(
             () => file.saveToFile(target),
-            FileOperationError,
-            "changed before the save could be committed",
+            "FILE_CHANGED",
+            "changed before the save was finished",
           );
         } finally {
           file.dispose();
@@ -920,8 +919,8 @@ describe("WASI path save in-flight state", () => {
     try {
       expectThrows(
         () => file.getFileBuffer(),
-        FileOperationError,
-        "partially loaded",
+        "INVALID_ARGUMENT",
+        "the start and the end",
       );
       file.tag().setTitle("First");
       const first = file.saveToFile(dst1);
@@ -966,7 +965,7 @@ describe("WASI path save in-flight state", () => {
       try {
         file.tag().setTitle("Async");
         const pending = file.saveToFile(dst);
-        expectThrows(() => file.save(), FileOperationError, "saveToFile");
+        expectThrows(() => file.save(), "SAVE_REFUSED", "saveToFile");
         await pending;
         expect(await titleAt(backend, dst)).toStrictEqual("Async");
         file.tag().setTitle("Sync");
@@ -996,8 +995,8 @@ describe("partial promotion retires the edit journal", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         const internal = file as unknown as {
           backing: { edits: unknown[] };
@@ -1050,8 +1049,8 @@ describe("cached audio properties after promotion", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         expect(file.audioProperties()?.durationMs).toStrictEqual(fullDuration);
         file.tag().setTitle("Promoted");
@@ -1143,8 +1142,8 @@ describe("partial save-as baseline", () => {
     try {
       expectThrows(
         () => file.getFileBuffer(),
-        FileOperationError,
-        "partially loaded",
+        "INVALID_ARGUMENT",
+        "the start and the end",
       );
       file.tag().setTitle("Removed V1");
       await file.saveToFile(a, { id3v1: "remove" });
@@ -1186,8 +1185,8 @@ describe("partial edits during an async save", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("Batch Title");
         const pending = file.saveToFile(dst);
@@ -1228,8 +1227,8 @@ describe("partial edits during an async save", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("First");
         const pending = file.saveToFile(dst);
@@ -1285,7 +1284,7 @@ describe.skipIf(process.platform === "win32")("hard link publication", () => {
       try {
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
+          "FILE_CHANGED",
           "hard link",
         );
       } finally {
@@ -1382,7 +1381,7 @@ describe.skipIf(process.platform === "win32")("hard link publication", () => {
               kind: "existing",
               identity: expected!,
             }),
-          FileOperationError,
+          "FILE_CHANGED",
           "hard link",
         );
         expect(await bytesAt(src)).toStrictEqual(original);
@@ -1468,8 +1467,8 @@ describe("synchronous publication commit", () => {
         file.tag().setTitle("Must Not Commit");
         expectThrows(
           () => file.save(),
-          FileOperationError,
-          "changed before the save could be committed",
+          "FILE_CHANGED",
+          "changed before the save was finished",
         );
         expect(calls).toStrictEqual(2);
       } finally {
@@ -1573,8 +1572,8 @@ describe("synchronous publication commit", () => {
           file.tag().setTitle("Must Not Overwrite");
           await expectRejects(
             () => file.saveToFile(target),
-            FileOperationError,
-            "changed before the save could be committed",
+            "FILE_CHANGED",
+            "changed before the save was finished",
           );
           expect(injected).toStrictEqual(true);
         } finally {
@@ -1609,8 +1608,8 @@ describe("synchronous publication commit", () => {
         file.tag().setTitle("Must Not Overwrite");
         await expectRejects(
           () => file.saveToFile(target),
-          FileOperationError,
-          "changed before the save could be committed",
+          "FILE_CHANGED",
+          "changed before the save was finished",
         );
         expect(changed).toStrictEqual(true);
       } finally {
@@ -1657,11 +1656,7 @@ describe("synchronous publication commit", () => {
         };
         try {
           file.tag().setTitle("Replaced Link Target");
-          expectThrows(
-            () => file.save(),
-            FileOperationError,
-            "changed before the save could be committed",
-          );
+          expectThrows(() => file.save(), "FILE_CHANGED", "lost a hard link");
           expect(replaced).toStrictEqual(true);
           expect(file.isValid()).toStrictEqual(false);
         } finally {
@@ -1672,6 +1667,41 @@ describe("synchronous publication commit", () => {
           expect(await bytesAt(alias)).toStrictEqual(original);
           expect(await bytesAt(src)).toStrictEqual(replacement);
         } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      }
+    },
+  );
+
+  it.skipIf(process.platform === "win32")(
+    "says that a hard-linked file may be half written when the write stops",
+    async () => {
+      for (const backend of BACKENDS) {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-link-stopped-"));
+        const src = join(dir, "src.mp3");
+        await writeFile(src, await bytesAt(MP3));
+        await link(src, join(dir, "alias.mp3"));
+        const file = await tl.open(src, { partial: false });
+        const fs = getNodeFsSync() as unknown as {
+          writeSync: (...args: unknown[]) => number;
+        };
+        const originalWrite = fs.writeSync;
+        const full = Object.assign(new Error("ENOSPC: no space left"), {
+          code: "ENOSPC",
+        });
+        fs.writeSync = () => {
+          throw full;
+        };
+        try {
+          file.tag().setTitle("Stopped");
+          const error = expectThrows(() => file.save(), "SAVE_FAILED");
+          expect(error.cause).toBe(full);
+          expect(error.message).not.toContain("Nothing was written");
+          expect(file.isValid()).toStrictEqual(false);
+        } finally {
+          fs.writeSync = originalWrite;
+          file.dispose();
           await rm(dir, { recursive: true, force: true });
         }
       }

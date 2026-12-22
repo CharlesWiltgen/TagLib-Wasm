@@ -7,7 +7,6 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { link, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -149,8 +148,8 @@ describe("partial handles", () => {
         // Partial engaged: the spliced image must never escape as the file.
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("save as allowed");
         await file.saveToFile(dst);
@@ -251,8 +250,8 @@ describe("partial handles", () => {
       const file = await emsc.open(path, SMALL_WINDOWS);
       expectThrows(
         () => file.getFileBuffer(),
-        FileOperationError,
-        "partially loaded",
+        "INVALID_ARGUMENT",
+        "the start and the end",
       );
       file.tag().setTitle("hard link write");
       await file.saveToFile();
@@ -296,13 +295,13 @@ describe("partial handles", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("Third Link Mid Save");
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
+          "FILE_CHANGED",
           "hard link",
         );
       } finally {
@@ -344,13 +343,13 @@ describe("partial handles", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("Hard Link Mid Save");
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
+          "FILE_CHANGED",
           "hard link",
         );
       } finally {
@@ -376,7 +375,7 @@ describe("partial handles", () => {
       await writeFile(path, replacement);
       await expectRejects(
         () => file.saveToFile(),
-        FileOperationError,
+        "FILE_CHANGED",
         "changed since it was opened",
       );
       file.dispose();

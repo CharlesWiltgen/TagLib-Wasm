@@ -24,7 +24,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { applyTags, readTags, writeTagsBatch } from "../src/simple/index.ts";
 import {
@@ -369,8 +368,8 @@ describe("untouched alias spellings survive a merge", () => {
         );
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.setProperties({ albumArtist: [] });
         await file.saveToFile(work);

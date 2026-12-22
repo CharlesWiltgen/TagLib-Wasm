@@ -9,7 +9,6 @@ import type {
   RawLyrics,
   RawPicture,
   RawSynchronizedLyrics,
-  RenderOutcome,
 } from "../../wasm.ts";
 import type {
   PropertyInput,
@@ -143,9 +142,9 @@ export class WasiFileHandle implements FileHandle {
     return isValid(this.state);
   }
 
-  save(options?: SaveOptions): RenderOutcome {
+  save(options?: SaveOptions): void {
     this.checkNotDestroyed();
-    return save(this.state, options);
+    save(this.state, options);
   }
 
   isEdited(): boolean {

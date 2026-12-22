@@ -12,7 +12,6 @@ import type {
   RawChapter,
   RawLyrics,
   RawPicture,
-  RenderOutcome,
   WasmFileHandle,
 } from "../wasm.ts";
 import type {
@@ -55,6 +54,7 @@ function nativeCall(method: string, args: readonly unknown[]): NativeCall {
   if (isMutationMethod(method)) {
     return { operation: "write", argument: refusableArgument(method) };
   }
+  if (method === "save") return { operation: "save" };
   if (!method.startsWith("load")) return { operation: "read" };
   const [head, , totalSize] = args;
   return {
@@ -65,9 +65,6 @@ function nativeCall(method: string, args: readonly unknown[]): NativeCall {
         : (head as Uint8Array).byteLength,
   };
 }
-
-// TL_ERROR_SAVE_FAILED of src/capi/core/taglib_core.h.
-const SAVE_FAILED = -5;
 
 /** @internal Embind-generated AudioPropertiesWrapper — methods on C++ prototype. */
 interface EmbindAudioPropertiesWrapper {
@@ -115,9 +112,8 @@ export interface EmbindFileHandle {
     totalSize: number,
     filenameHint: string,
   ): boolean;
-  save(): boolean;
-  saveWithId3Options?(version: number, mode: number): boolean;
-  lastSaveError?(): string;
+  /** Throws when nothing was saved, as every call of the C++ code does. */
+  saveWithId3Options(version: number, mode: number): void;
   getBufferSize(): number;
   getAudioProperties(): EmbindAudioPropertiesWrapper | null;
   getMP4Item(key: string): string;
@@ -254,35 +250,15 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         edits.map((edit) => [edit.atom, edit.type, edit.values]),
       );
     },
-    save(options?: SaveOptions): RenderOutcome {
-      // No options (or an empty object) keeps the historical save path.
-      let ok: boolean;
-      try {
-        if (
-          options === undefined ||
-          (options.id3v2Version === undefined && options.id3v1 === undefined)
-        ) {
-          ok = raw.save();
-        } else if (raw.saveWithId3Options === undefined) {
-          ok = raw.save();
-        } else {
-          ok = raw.saveWithId3Options(
-            options.id3v2Version ?? (edited ? 4 : 0),
-            options.id3v1 === undefined
-              ? ID3V1_UPDATE
-              : ID3V1_SAVE_MODES[options.id3v1],
-          );
-        }
-      } catch (error) {
-        return { status: "failed", error };
-      }
-      if (ok) {
-        edited = false;
-        return { status: "saved" };
-      }
-      const message = raw.lastSaveError?.() ?? "";
-      if (message !== "") return { status: "refused", message };
-      return { status: "failed", error: nativeError(SAVE_FAILED, "") };
+    save(options?: SaveOptions): void {
+      raw.saveWithId3Options(
+        // 0 leaves the ID3v2 tag as it is.
+        options?.id3v2Version ?? (edited ? 4 : 0),
+        options?.id3v1 === undefined
+          ? ID3V1_UPDATE
+          : ID3V1_SAVE_MODES[options.id3v1],
+      );
+      edited = false;
     },
     isEdited(): boolean {
       return edited;

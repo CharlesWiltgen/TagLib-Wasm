@@ -26,7 +26,6 @@
 import { withCode } from "./_assert-helpers.ts";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vite-plus/test";
-import { UnsupportedFormatError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import { replaceAudioFilePictureByType } from "../src/taglib/audio-file-surface.ts";
 import type { Picture } from "../src/types.ts";

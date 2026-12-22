@@ -180,7 +180,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         !over.empty()) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
-            "Cannot save: Removing the ID3v1 tag gives ID3v2 a value it shows, "
+            "Removing the ID3v1 tag gives ID3v2 a value it shows, "
             "which would replace ID3v2 frame " + over +
             " that cannot be preserved. Remove it with removeId3v2Frames() or "
             "replace it before saving";
@@ -195,7 +195,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         !taglib_wasm::first_id3v2_frames(established, version)) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
-            "Cannot save: ID3v2 frame " + opaque +
+            "ID3v2 frame " + opaque +
             " cannot be preserved (encrypted, grouped, damaged and "
             "compressed, or from ID3v2.2 without a newer name). "
             "Remove it with removeId3v2Frames() or replace it before saving";
@@ -204,18 +204,18 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     if (taglib_wasm::hides_mp4_parts(established)) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
-            "Cannot save: The MP4 file has tracks or tags that cannot be read, as "
+            "The MP4 file has tracks or tags that cannot be read, as "
             "in a compressed moov or behind user data that ends in zeros, which "
-            "QuickTime writes. A save could damage the audio. Nothing was written";
+            "QuickTime writes. A save could damage the audio";
         return outcome;
     }
     if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(established)) {
         const std::string over = taglib_wasm::oversized_flac_block(*flac);
         if (!over.empty()) {
             outcome.status = LiveSaveStatus::Refused;
-            outcome.message = "Cannot save: The " + over +
+            outcome.message = "The " + over +
                               " of this FLAC file would take more than the 16 MB "
-                              "that the format allows. Nothing was written";
+                              "that the format allows";
             return outcome;
         }
     }
@@ -223,9 +223,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     if (ape.refused) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
-            "Cannot save: The APEv2 tag's start cannot be determined from its "
-            "footer or its items, so rewriting the tag could delete audio. "
-            "Nothing was written";
+            "The APEv2 tag's start cannot be determined from its "
+            "footer or its items, so rewriting the tag could delete audio";
         return outcome;
     }
     const taglib_wasm::Id3v1Capture id3v1 =

@@ -17,11 +17,10 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
-import { InvalidFormatError } from "../src/errors.ts";
 import { supportsExnref } from "../src/runtime/detector.ts";
 import { recordEdits, type RecordedEdit } from "../src/taglib/partial-edits.ts";
 import type { TagLibModule, WasmFileHandle } from "../src/wasm.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const enc = new TextEncoder();
@@ -500,10 +499,8 @@ for (const backend of BACKENDS) {
       try {
         file.tag().setTitle("Edited");
         file.setChapters([{ startTimeMs: 0, title: "Chapter" }]);
-        expect(
-          file.save(),
-          "the QuickTime chapter write fails on a zero-duration movie",
-        ).toStrictEqual(false);
+        // The QuickTime chapter write fails on a zero-duration movie.
+        expectThrows(() => file.save(), "SAVE_FAILED");
         // The failed save already wrote tag data into the stream. That
         // half-written, stale-ilst state must never be served or reused.
         expect(
@@ -716,10 +713,8 @@ for (const backend of BACKENDS) {
             file.properties().title,
             "the cache is current before the save",
           ).toStrictEqual(["Edited"]);
-          expect(
-            file.save(),
-            "the QuickTime chapter write fails on a zero-duration movie",
-          ).toStrictEqual(false);
+          // The QuickTime chapter write fails on a zero-duration movie.
+          expectThrows(() => file.save(), "SAVE_FAILED");
           expect(file.isValid()).toStrictEqual(false);
           expect(
             () => file.properties(),

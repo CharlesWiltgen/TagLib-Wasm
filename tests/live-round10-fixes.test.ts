@@ -19,7 +19,6 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import type { SaveOptions } from "../src/types/save-options.ts";

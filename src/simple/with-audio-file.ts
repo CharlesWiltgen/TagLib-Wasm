@@ -1,17 +1,12 @@
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
-import { FileOperationError, InvalidFormatError } from "../errors.ts";
+import { taglibError } from "../errors/base.ts";
 import {
-  changedWhileRead,
   bindPath,
   readFileAcquisition,
   resolveAbsolutePath,
-  type FileDataAcquisition,
 } from "../utils/file.ts";
-import {
-  FileIdentityChangedError,
-  type FileIdentity,
-} from "../utils/file-identity.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import {
   openPrivateBufferWithHint,
   openWithDestinationExpectation,
@@ -24,16 +19,23 @@ import {
 } from "../utils/publish.ts";
 import { getTagLib } from "./config.ts";
 
+/** Refuse a file that open() took, but whose content cannot be used. */
+export function assertReadable(audioFile: AudioFile, path?: string): void {
+  if (audioFile.isValid()) return;
+  throw taglibError(
+    "INVALID_FORMAT",
+    "Its content cannot be read as audio",
+    {},
+    { operation: "open", path },
+  );
+}
+
 async function usingAudioFile<T>(
   audioFile: AudioFile,
   fn: (audioFile: AudioFile) => T | Promise<T>,
 ): Promise<T> {
   try {
-    if (!audioFile.isValid()) {
-      throw new InvalidFormatError(
-        "File may be corrupted or in an unsupported format",
-      );
-    }
+    assertReadable(audioFile);
     return await fn(audioFile);
   } finally {
     audioFile.dispose();
@@ -83,15 +85,7 @@ export async function withAudioFileSave(
   // applyTagsToFile and the batch writers.
   const bound = bindPath(file);
   if (typeof bound === "string") {
-    let acquired: FileDataAcquisition;
-    try {
-      acquired = await readFileAcquisition(bound, expectedIdentity);
-    } catch (error) {
-      if (error instanceof FileIdentityChangedError) {
-        throw changedWhileRead(bound, error);
-      }
-      throw error;
-    }
+    const acquired = await readFileAcquisition(bound, expectedIdentity);
     const taglib = await getTagLib();
     // Private bytes with the original path hint: extension-assisted parsing
     // works, the acquisition generation is carried, and no in-place save
@@ -104,12 +98,7 @@ export async function withAudioFileSave(
     );
     return usingAudioFile(audioFile, (audioFile) => {
       fn(audioFile);
-      if (!audioFile.save()) {
-        throw new FileOperationError(
-          "save",
-          "Failed to save metadata changes. The file may be read-only or corrupted.",
-        );
-      }
+      audioFile.save();
       return audioFile.getFileBuffer();
     });
   }
@@ -117,12 +106,7 @@ export async function withAudioFileSave(
     bound,
     (audioFile) => {
       fn(audioFile);
-      if (!audioFile.save()) {
-        throw new FileOperationError(
-          "save",
-          "Failed to save metadata changes. The file may be read-only or corrupted.",
-        );
-      }
+      audioFile.save();
       return audioFile.getFileBuffer();
     },
     { partial: false },

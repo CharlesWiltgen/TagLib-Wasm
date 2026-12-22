@@ -20,7 +20,7 @@ import {
   setBufferMode,
 } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError, type TagLibError } from "../src/errors.ts";
+import { type TagLibError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
@@ -229,8 +229,8 @@ async function openVia(
   });
   expectThrows(
     () => file.getFileBuffer(),
-    FileOperationError,
-    "partially loaded",
+    "INVALID_ARGUMENT",
+    "the start and the end",
   );
   return file;
 }
@@ -1947,7 +1947,7 @@ describe("a save writes only what was asked for", () => {
         const file = await tl.open(source.slice());
         try {
           edit(file);
-          expectThrows(() => file.save(), FileOperationError, id);
+          expectThrows(() => file.save(), "SAVE_REFUSED", id);
           expect(file.getId3v2Frames(id)).toHaveLength(1);
           file.removeId3v2Frames(id);
           expect(file.save()).toStrictEqual(true);

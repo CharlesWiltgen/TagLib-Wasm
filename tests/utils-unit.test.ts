@@ -38,7 +38,7 @@ describe("readFileData", () => {
     expect(result).toStrictEqual(new Uint8Array([10, 20, 30, 40]));
   });
 
-  it("should throw FileOperationError for non-existent path", async () => {
+  it("should throw a coded error for non-existent path", async () => {
     await expectRejects(
       () => readFileData("/nonexistent/path/file.mp3"),
       Error,

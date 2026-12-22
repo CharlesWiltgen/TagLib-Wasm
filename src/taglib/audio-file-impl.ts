@@ -4,7 +4,10 @@
  */
 
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
-import { errorMessage, FileOperationError } from "../errors.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import { taglibError } from "../errors/base.ts";
+import { identityUnavailable } from "../errors/file-error.ts";
+import { saveRefused } from "../errors/save-error.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import type { SaveOptions } from "../types/save-options.ts";
 import { AudioFileSurface } from "./audio-file-surface.ts";
@@ -22,8 +25,7 @@ import {
   createFullBacking,
   createPersistence,
   type Persistence,
-  renderFailure,
-  runRender,
+  saveInMemory,
 } from "./persistence.ts";
 import {
   captureDestinationExpectation,
@@ -64,10 +66,14 @@ export function saveToFileWithTargetExpectation(
   const saver = expectationSavers.get(file);
   if (saver === undefined) {
     return Promise.reject(
-      new FileOperationError(
-        "save",
-        "Cannot bind the destination expectation to this audio file",
-        targetPath,
+      taglibError(
+        "INTERNAL",
+        "This is not a file that open() gave",
+        {},
+        {
+          operation: "save",
+          path: targetPath,
+        },
       ),
     );
   }
@@ -109,12 +115,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
 
   /** A fresh library-owned handle over bytes — the partial replay's object. */
   private replayHandle(bytes: Uint8Array): WasmFileHandle {
-    if (this.module.createFileHandle === undefined) {
-      throw new FileOperationError(
-        "read",
-        "TagLib module not properly initialized: createFileHandle not found",
-      );
-    }
     // The WASI adapter's factory reads its module off `this`, so call it
     // through the member expression rather than a detached reference. The
     // replay keeps the class the live handle was opened with (slice 1b).
@@ -127,48 +127,22 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  /** In-memory full save (no path destination): false on failure. */
-  private saveBufferInMemory(
-    handle: WasmFileHandle,
-    options: SaveOptions | undefined,
-  ): boolean {
-    const outcome = runRender(handle, options);
-    if (outcome.status === "refused") {
-      throw renderFailure(outcome, this.sourcePath);
-    }
-    if (outcome.status === "failed") {
-      // A path-mode native error arrives as a FileOperationError cause; keep
-      // that contract. Every other generic render failure returns false.
-      if (outcome.error instanceof FileOperationError) throw outcome.error;
-      return false;
-    }
-    try {
-      if (handle.getBufferSize() === 0) {
-        handle.invalidate?.();
-        return false;
-      }
-    } catch {
-      handle.invalidate?.();
-      return false;
-    }
-    return true;
-  }
-
-  save(options?: SaveOptions): boolean {
+  save(options?: SaveOptions): true {
     if (this.fileHandle !== null) {
       assertSavableHandle(this.fileHandle, this.sourcePath);
     }
     if (this.pendingSaves > 0) {
-      throw new FileOperationError(
-        "save",
-        "Cannot call save() while saveToFile() is in progress",
+      throw saveRefused(
+        "save-in-progress",
+        "A saveToFile() of this file is not finished. Wait for it first",
         this.sourcePath,
       );
     }
     if (this.backing.kind === "partial") {
-      throw new FileOperationError(
-        "save",
-        "Cannot save partially loaded file directly. Use saveToFile() instead",
+      throw saveRefused(
+        "partial-load",
+        "The file was opened in part. Use saveToFile(), or open it with { partial: false }",
+        this.sourcePath,
       );
     }
 
@@ -178,16 +152,9 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     const handle = this.handle;
 
     if (origin === undefined) {
-      if (backing.pathBacked) {
-        throw new FileOperationError(
-          "save",
-          "The path-backed handle has no source path",
-        );
-      }
       // An in-memory save has no filesystem destination: never stat or
       // validate a bogus "(in-memory buffer)" path.
-      if (!this.saveBufferInMemory(handle, options)) return false;
-      this.pathModeBuffer = null;
+      saveInMemory(handle, options);
       return true;
     }
 
@@ -200,10 +167,10 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // The handle holds only the header and footer windows: returning that
     // image as the file would drop every byte of audio in between.
     if (this.backing.kind === "partial") {
-      throw new FileOperationError(
-        "read",
-        "Cannot return the file buffer of a partially loaded file: only its header and footer are in memory. Use saveToFile(), or open it with { partial: false }",
-        this.sourcePath,
+      throw invalidArgument(
+        "partial",
+        "Only the start and the end of this file are in memory. Use saveToFile(), or open it with { partial: false }",
+        { operation: "getFileBuffer", path: this.sourcePath },
       );
     }
     const buffer = this.handle.getBuffer();
@@ -216,31 +183,19 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       const origin = this.backing.originPath ?? this.sourcePath;
       const identity = this.backing.identity;
       if (identity === undefined) {
-        throw new FileOperationError(
-          "read",
-          `Cannot read back the source: cannot establish the file identity for ${origin}`,
-          this.sourcePath,
-        );
+        throw identityUnavailable(origin, "read");
       }
       // taglib-0sv: never swallow read failures into an empty buffer —
       // consumers write the result back to disk, truncating their file.
-      try {
-        const bytes = readFileIdentitySync(this.sourcePath, identity);
-        this.pathModeBuffer = bytes;
-        return bytes.slice();
-      } catch (error) {
-        if (error instanceof FileOperationError) throw error;
-        throw new FileOperationError(
-          "read",
-          `Cannot return file data: ${errorMessage(error)}`,
-          this.sourcePath,
-          { cause: error },
-        );
-      }
+      const bytes = readFileIdentitySync(this.sourcePath, identity);
+      this.pathModeBuffer = bytes;
+      return bytes.slice();
     }
-    throw new FileOperationError(
-      "read",
-      "No file data available: in-memory buffer is empty and no source path is set",
+    throw taglibError(
+      "INTERNAL",
+      "The open file has neither data in memory nor a path",
+      {},
+      { operation: "getFileBuffer" },
     );
   }
 
@@ -323,9 +278,9 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   async saveToFile(path?: string, options?: SaveOptions): Promise<void> {
     const source = path ?? this.sourcePath;
     if (!source) {
-      throw new FileOperationError(
-        "save",
-        "No file path available. Provide a path or open the file from a path",
+      throw saveRefused(
+        "no-path",
+        "The file was opened from data, so saveToFile() needs a path",
       );
     }
     const targetPath = resolveAbsolutePath(source);

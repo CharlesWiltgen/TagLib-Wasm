@@ -14,7 +14,6 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -138,8 +137,8 @@ describe("descriptor-bound source reads", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("Edited A");
         let retargeted = false;
@@ -150,8 +149,8 @@ describe("descriptor-bound source reads", () => {
         );
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
-          "changed since it was opened",
+          "FILE_CHANGED",
+          "changed before it was read",
         );
         expect(retargeted).toStrictEqual(true);
       } finally {
@@ -196,16 +195,16 @@ describe("descriptor-bound source reads", () => {
           );
           await expectRejects(
             () => file.mediaChecksum(),
-            FileOperationError,
-            "changed since it was opened",
+            "FILE_CHANGED",
+            "changed before it was read",
           );
           expect(retargeted).toStrictEqual(true);
 
           retargeted = false;
           await expectRejects(
             () => file.mediaChecksum({ basis: "pcm" }),
-            FileOperationError,
-            "changed since it was opened",
+            "FILE_CHANGED",
+            "changed before it was read",
           );
           expect(retargeted).toStrictEqual(true);
         } finally {
@@ -256,14 +255,10 @@ describe("descriptor-bound source reads", () => {
       if (file === undefined)
         throw new Error("openWasiPath returned undefined");
       try {
-        expectThrows(
-          () => file.getFileBuffer(),
-          FileOperationError,
-          "identity",
-        );
+        expectThrows(() => file.getFileBuffer(), "ENVIRONMENT", "identity");
         await expectRejects(
           () => file.mediaChecksum(),
-          FileOperationError,
+          "ENVIRONMENT",
           "identity",
         );
       } finally {
@@ -377,15 +372,11 @@ describe("descriptor-bound source reads", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("No Identity");
-        await expectRejects(
-          () => file.saveToFile(),
-          FileOperationError,
-          "identity",
-        );
+        await expectRejects(() => file.saveToFile(), "ENVIRONMENT", "identity");
       } finally {
         file.dispose();
       }

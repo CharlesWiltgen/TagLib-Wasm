@@ -18,7 +18,6 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -174,7 +173,7 @@ describe.skipIf(process.platform === "win32")("POSIX path resolution", () => {
           await rename(`${fixture.archiveSong}.new`, fixture.archiveSong);
           await expectRejects(
             () => file.saveToFile(fixture.logical),
-            FileOperationError,
+            "FILE_CHANGED",
             "changed since it was opened",
           );
         } finally {
@@ -238,12 +237,12 @@ describe("Windows path resolution", () => {
     const otherDrive = { windows: true, cwd: "D:\\work" };
     expectThrows(
       () => resolveAbsolutePath("C:foo.mp3", otherDrive),
-      FileOperationError,
+      "INVALID_ARGUMENT",
       "drive",
     );
     expectThrows(
       () => toWasiPath("C:foo.mp3", otherDrive),
-      FileOperationError,
+      "INVALID_ARGUMENT",
       "drive",
     );
   });

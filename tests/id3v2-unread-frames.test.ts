@@ -6,6 +6,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
+import { expectThrows } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
 import fc from "fast-check";
@@ -942,7 +943,7 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(source);
       file.setProperty("title", "New");
-      expect(file.save()).toStrictEqual(false);
+      expectThrows(() => file.save(), "SAVE_FAILED");
       file.dispose();
     });
 

@@ -17,7 +17,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { mergeTagUpdates } from "../src/utils/tag-mapping.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -282,8 +281,8 @@ describe("partial-save settlement resets per-generation mutation state", () => {
         try {
           expectThrows(
             () => file.getFileBuffer(),
-            FileOperationError,
-            "partially loaded",
+            "INVALID_ARGUMENT",
+            "the start and the end",
           );
           file.tag().setComment("New v2 comment");
           // Save-as to a different destination settles the handle onto the

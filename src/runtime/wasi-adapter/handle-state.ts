@@ -8,9 +8,9 @@
  * the live state again.
  */
 
+import { taglibError } from "../../errors/base.ts";
 import type { WasiModule } from "./types.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
-import type { RenderOutcome } from "../../wasm.ts";
 import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import {
   remapKeysFromTagLib,
@@ -265,7 +265,7 @@ export function invalidateHandle(state: HandleState): void {
   settleFailedSave(state);
 }
 
-export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
+export function save(state: HandleState, options?: SaveOptions): void {
   // A partial handle holds only its windows, not the file. A path-backed
   // handle must detach into private resident bytes first; the publisher is the
   // sole filesystem write authority, so a direct native save refuses here.
@@ -274,24 +274,23 @@ export function save(state: HandleState, options?: SaveOptions): RenderOutcome {
     state.partial ||
     (state.filePath !== null && !state.detached)
   ) {
-    return { status: "failed", error: undefined };
+    throw taglibError(
+      "INTERNAL",
+      "The open file has no whole copy in memory to save",
+      {},
+      { operation: "save" },
+    );
   }
-  let result: RenderOutcome;
   try {
-    result = saveLiveFile(state.wasi, state.live, options, state.edited);
+    saveLiveFile(state.wasi, state.live, options, state.edited);
   } catch (error) {
     settleFailedSave(state);
-    return { status: "failed", error };
+    throw error;
   }
-  if (result.status === "saved") {
-    // Native settlement is complete; decode the projection lazily on the next
-    // read so a presentation-only decode cannot fail a successful save.
-    invalidate(state);
-    state.edited = false;
-    return result;
-  }
-  settleFailedSave(state);
-  return result;
+  // Native settlement is complete; decode the projection lazily on the next
+  // read so a presentation-only decode cannot fail a successful save.
+  invalidate(state);
+  state.edited = false;
 }
 
 export function getBuffer(state: HandleState): Uint8Array {

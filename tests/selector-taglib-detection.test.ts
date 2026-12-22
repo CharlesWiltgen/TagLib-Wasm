@@ -14,7 +14,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
-import { InvalidFormatError } from "../src/errors.ts";
 import { expectRejects } from "./_assert-helpers.ts";
 
 const MOD_FIXTURE = "tests/test-files/mod/mod-id3-title.mod";

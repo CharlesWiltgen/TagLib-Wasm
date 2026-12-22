@@ -6,16 +6,9 @@
 import type { TagLibModule } from "../wasm.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
 import type { NamedAudioInput } from "../types/audio-formats.ts";
-import { FileOperationError } from "../errors.ts";
-import {
-  changedWhileRead,
-  resolveAbsolutePath,
-  resolveFileIdentity,
-} from "../utils/file.ts";
-import {
-  FileIdentityChangedError,
-  type FileIdentity,
-} from "../utils/file-identity.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import { resolveAbsolutePath, resolveFileIdentity } from "../utils/file.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import { isWindowsPlatform, type PathPlatform } from "../utils/path.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import { AudioFileImpl } from "./audio-file-impl.ts";
@@ -56,9 +49,10 @@ export function toWasiPath(osPath: string, platform?: PathPlatform): string {
 
   // Reject UNC paths (\\server\share\...) — not supported in WASI
   if (bound.startsWith("\\\\") || bound.startsWith("//")) {
-    throw new FileOperationError(
-      "read",
-      `UNC paths are not supported. Path: ${osPath}`,
+    throw invalidArgument(
+      "path",
+      "The WASI backend cannot open a path to a network share (\\\\server\\share). Map it to a drive letter, or open the file as data",
+      { operation: "open", path: osPath },
     );
   }
 
@@ -154,18 +148,7 @@ export async function openFromBuffer(
       : boundSource !== undefined
         ? resolveFileIdentity(boundSource)
         : undefined;
-  let loaded;
-  try {
-    loaded = await loadAudioData(readInput, opts, identity);
-  } catch (error) {
-    if (
-      error instanceof FileIdentityChangedError &&
-      boundSource !== undefined
-    ) {
-      throw changedWhileRead(boundSource, error);
-    }
-    throw error;
-  }
+  const loaded = await loadAudioData(readInput, opts, identity);
   // The backing carries the descriptor acquisition's identity, never a later
   // pathname lookup: an unavailable identity stays unavailable and operations
   // that depend on it refuse.

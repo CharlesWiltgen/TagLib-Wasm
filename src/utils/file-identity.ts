@@ -7,6 +7,8 @@
  * in flight cannot swap the recording.
  */
 
+import { fileChanged, identityUnavailable } from "../errors/file-error.ts";
+
 export type FileIdentity = {
   readonly dev: number | bigint;
   readonly ino: number | bigint;
@@ -26,17 +28,6 @@ export type FileStatSnapshot = {
   mtimeNs?: number | bigint | null;
   mtime?: Date | number | null;
 };
-
-/** A descriptor read that could not establish or preserve its identity. */
-export class FileIdentityChangedError extends Error {
-  constructor(
-    readonly path: string,
-    message: string,
-  ) {
-    super(message);
-    this.name = "FileIdentityChangedError";
-  }
-}
 
 /** Normalize a platform stat snapshot into a comparable file identity. */
 function identityNumber(value: number | bigint): number | bigint | undefined {
@@ -153,18 +144,17 @@ export function verifyDescriptorBefore(
   expected: FileIdentity | undefined,
   before: FileIdentity | undefined,
 ): void {
-  if (expected === undefined) return;
-  if (before === undefined) {
-    throw new FileIdentityChangedError(
-      path,
-      `cannot establish the opened descriptor's identity for ${path}`,
-    );
-  }
-  if (!sameFileVersion(expected, before)) {
-    throw new FileIdentityChangedError(
-      path,
-      `${path} changed since it was opened`,
-    );
+  if (expected !== undefined) requireVersion(path, expected, before);
+}
+
+function requireVersion(
+  path: string,
+  expected: FileIdentity,
+  found: FileIdentity | undefined,
+): void {
+  if (found === undefined) throw identityUnavailable(path, "read");
+  if (!sameFileVersion(expected, found)) {
+    throw fileChanged(path, "It changed before it was read", "read");
   }
 }
 
@@ -180,18 +170,7 @@ export function verifyDescriptorAfter(
   after: FileIdentity | undefined,
 ): void {
   if (expected !== undefined) {
-    if (after === undefined) {
-      throw new FileIdentityChangedError(
-        path,
-        `cannot establish the opened descriptor's identity for ${path}`,
-      );
-    }
-    if (!sameFileVersion(expected, after)) {
-      throw new FileIdentityChangedError(
-        path,
-        `${path} changed since it was opened`,
-      );
-    }
+    requireVersion(path, expected, after);
     return;
   }
   if (
@@ -199,6 +178,6 @@ export function verifyDescriptorAfter(
     after !== undefined &&
     !sameFileVersion(before, after)
   ) {
-    throw new FileIdentityChangedError(path, `${path} changed while reading`);
+    throw fileChanged(path, "It changed while it was being read", "read");
   }
 }

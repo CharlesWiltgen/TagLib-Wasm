@@ -11,15 +11,11 @@ import { decodeMessagePack } from "../../msgpack/decoder.ts";
 import type { RawId3v2Frame } from "../../wasm.ts";
 import type { SaveOptions } from "../../types/save-options.ts";
 import { ID3V1_SAVE_MODES, ID3V1_UPDATE } from "../../types/save-options.ts";
-import type { RenderOutcome } from "../../wasm.ts";
 import type { TagLibError } from "../../errors/base.ts";
 import { fileError } from "../../errors/file-error.ts";
 import { type NativeCall, nativeError } from "../native-error.ts";
 import { WasmArena } from "../wasi-memory.ts";
 import type { WasiModule } from "./types.ts";
-
-// TL_ERROR_SAVE_REFUSED of src/capi/core/taglib_core.h.
-const SAVE_REFUSED = -9;
 
 /** The native last-error message (a NUL-terminated string in Wasm memory). */
 function lastErrorMessage(wasi: WasiModule): string {
@@ -310,20 +306,16 @@ function saveArgs(
   ];
 }
 
-/** Save the live file into its bytes in memory. */
+/** Save the live file into its bytes in memory. A SAVE_REFUSED wrote nothing. */
 export function saveLiveFile(
   wasi: WasiModule,
   handle: number,
   options: SaveOptions | undefined,
   edited: boolean,
-): RenderOutcome {
-  const result = wasi.tl_live_save(handle, ...saveArgs(options, edited));
-  if (result === 0) return { status: "saved" };
-  // A refusal leaves the native handle valid and carries its reason.
-  if (result === SAVE_REFUSED) {
-    return { status: "refused", message: lastErrorMessage(wasi) };
+): void {
+  if (wasi.tl_live_save(handle, ...saveArgs(options, edited)) !== 0) {
+    throw lastError(wasi, { operation: "save" });
   }
-  return { status: "failed", error: lastError(wasi, { operation: "save" }) };
 }
 
 /** Native buffer size query: no extraction to inspect the rendered bytes. */

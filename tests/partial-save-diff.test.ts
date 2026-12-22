@@ -7,7 +7,6 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import {
   cleanupTempFiles,
@@ -115,8 +114,8 @@ describe("partial save replays recorded edits", () => {
           try {
             expectThrows(
               () => file.getFileBuffer(),
-              FileOperationError,
-              "partially loaded",
+              "INVALID_ARGUMENT",
+              "the start and the end",
             );
             file.addPicture(TEST_PICTURES.frontCover);
             await file.saveToFile(dst);
@@ -159,8 +158,8 @@ describe("partial save-as to a different destination", () => {
             if (backend === "emscripten") {
               expectThrows(
                 () => file.getFileBuffer(),
-                FileOperationError,
-                "partially loaded",
+                "INVALID_ARGUMENT",
+                "the start and the end",
               );
             }
             file.tag().setTitle("Save As Title");
@@ -285,7 +284,7 @@ describe("partial save in place", () => {
         await rename(path, moved);
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
+          "FILE_CHANGED",
           "changed since it was opened",
         );
         expect(
@@ -316,8 +315,8 @@ describe("partial journal snapshots arbitrary own keys", () => {
         try {
           expectThrows(
             () => partial.getFileBuffer(),
-            FileOperationError,
-            "partially loaded",
+            "INVALID_ARGUMENT",
+            "the start and the end",
           );
           partial.setProperties({ ["__proto__"]: ["first"] });
           await partial.saveToFile(work);

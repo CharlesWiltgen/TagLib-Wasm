@@ -7,7 +7,6 @@
  * that brands them (taglib-0te).
  */
 import type { TagLibModule, WasmFileHandle } from "../wasm.ts";
-import { FileOperationError } from "../errors.ts";
 import { type EmbindFileHandle, wrapEmbindHandle } from "./embind-adapter.ts";
 
 type CreateFileHandle = NonNullable<TagLibModule["createFileHandle"]>;
@@ -48,18 +47,4 @@ export function createFullBufferHandle(
     if (typeof fileHandle.destroy === "function") fileHandle.destroy();
     throw error;
   }
-}
-
-/** Read a complete source again for a partial save; loud on any failure. */
-export function sourceReadError(
-  target: string,
-  cause: unknown,
-): FileOperationError {
-  const detail = cause instanceof Error ? cause.message : String(cause);
-  return new FileOperationError(
-    "save",
-    `Cannot save a partially loaded file: its source could not be re-read (${detail}). Nothing was written`,
-    target,
-    { cause },
-  );
 }

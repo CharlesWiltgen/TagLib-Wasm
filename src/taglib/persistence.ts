@@ -7,12 +7,12 @@
  * buffer backing. A partial handle holds only its windows, so its recorded
  * edits are replayed onto a fresh full handle instead. See partial-save.ts.
  */
-import type { RenderOutcome, WasmFileHandle } from "../wasm.ts";
+import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
-import { errorMessage, FileOperationError } from "../errors.ts";
-import { taglibError } from "../errors/base.ts";
+import { isTagLibError, taglibError } from "../errors/base.ts";
+import { fileChanged, fileError } from "../errors/file-error.ts";
+import { savedButUnusable } from "../errors/save-error.ts";
 import {
-  changedSinceOpenedError,
   resolveFileIdentity,
   resolveTargetRelation,
   type TargetRelation,
@@ -137,16 +137,8 @@ export function createPartialBacking(
   };
 }
 
-function indeterminateError(
-  reason: string,
-  target: string,
-): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `Cannot determine whether the save destination is the source file: ${reason}. Refusing to guess, because writing the wrong one can leave the live handle describing a replaced file`,
-    target,
-  );
-}
+const changedSinceOpened = (path: string) =>
+  fileChanged(path, "It changed since it was opened", "save");
 
 /**
  * Refuse a save when a path-backed source changed since it was opened: the
@@ -161,7 +153,7 @@ function assertSourceUnchanged(
   if (origin === undefined || backing.identity === undefined) return;
   const now = resolveFileIdentity(origin);
   if (now === undefined || !sameFileVersion(backing.identity, now)) {
-    throw changedSinceOpenedError(origin);
+    throw changedSinceOpened(origin);
   }
 }
 
@@ -176,10 +168,10 @@ export function validateFullSaveTarget(
   const origin = backing.originPath;
   const relation = resolveTargetRelation(origin, backing.identity, target);
   if (relation.relation === "indeterminate") {
-    throw indeterminateError(relation.reason, target);
+    throw relation.error;
   }
   if (relation.relation === "changed") {
-    throw changedSinceOpenedError(origin ?? target);
+    throw changedSinceOpened(origin ?? target);
   }
   // A same-file save must see the exact file version captured at open, not
   // just the same inode. A path-backed save-as reads the source stream during
@@ -205,19 +197,13 @@ export function detachPathBackedSource(
   handle: WasmFileHandle,
   target: string,
 ): void {
-  if (backing.originPath === undefined) {
-    throw new FileOperationError(
-      "save",
-      "The path-backed handle has no source path",
-      target,
+  if (handle.detachBacking?.() !== true) {
+    throw taglibError(
+      "INTERNAL",
+      "The open file could not be copied into memory",
+      {},
+      { operation: "save", path: target },
     );
-  }
-  try {
-    if (handle.detachBacking?.() !== true) {
-      throw new Error("The path-backed handle could not be detached");
-    }
-  } catch (error) {
-    throw asSaveError(error, target);
   }
   try {
     assertSourceUnchanged(backing);
@@ -225,16 +211,6 @@ export function detachPathBackedSource(
     handle.invalidate?.();
     throw error;
   }
-}
-
-/** Wrap a native detach/save failure as a save-operation file error. */
-export function asSaveError(
-  error: unknown,
-  target: string | undefined,
-): FileOperationError {
-  return new FileOperationError("save", errorMessage(error), target, {
-    cause: error,
-  });
 }
 
 /** Whether `options` ask for a change of their own. Only MPEG files have them. */
@@ -251,66 +227,39 @@ function asksForChange(
 }
 
 /**
- * Save an edited handle. One without an edit keeps its bytes: a save writes only
- * what was asked for (owner decision, 2026-12-19).
- *
- * Call the handle's native save and normalize its discriminated outcome: a
- * thrown native error is a failed render; a failed render invalidates the
- * handle (it may have written part of the file). A refusal wrote nothing and
- * leaves the handle valid.
+ * Save into the bytes in memory. A handle without an edit keeps its bytes: a save writes
+ * only what was asked for (owner decision, 2026-12-19). A refused save leaves the handle
+ * valid. After any other failure part of the file may be written, so the handle is not.
  */
-export function runRender(
+export function saveInMemory(
   handle: WasmFileHandle,
   options: SaveOptions | undefined,
-): RenderOutcome {
-  if (!handle.isEdited() && !asksForChange(handle, options)) {
-    return { status: "saved" };
-  }
-  let outcome: RenderOutcome;
+  target?: string,
+): void {
   try {
-    outcome = handle.save(options);
-  } catch (error) {
-    handle.invalidate?.();
-    return { status: "failed", error };
+    if (!handle.isEdited() && !asksForChange(handle, options)) return;
+    handle.save(options);
+    if (handle.getBufferSize() > 0) return;
+    throw taglibError("SAVE_FAILED", "It left an empty file", {});
+  } catch (cause) {
+    if (!isTagLibError(cause, "SAVE_REFUSED")) handle.invalidate?.();
+    throw fileError(cause, { operation: "save", path: target });
   }
-  if (outcome.status === "failed") {
-    handle.invalidate?.();
-  }
-  return outcome;
 }
 
-/** Turn a failed render outcome into the save error callers report. */
-export function renderFailure(
-  outcome: Exclude<RenderOutcome, { status: "saved" }>,
-  target: string | undefined,
-): FileOperationError {
-  if (outcome.status === "refused") {
-    return new FileOperationError("save", outcome.message, target);
-  }
-  if (outcome.error !== undefined) return asSaveError(outcome.error, target);
-  return new FileOperationError("save", "Failed to save changes", target);
-}
-
-/** Render the live handle's saved bytes, throwing on any failure. */
-export function renderLiveSave(
+/** Save into the bytes in memory, and return them. */
+export function renderSave(
   handle: WasmFileHandle,
   options: SaveOptions | undefined,
   target: string,
 ): Uint8Array {
-  const outcome = runRender(handle, options);
-  if (outcome.status !== "saved") throw renderFailure(outcome, target);
-  let rendered: Uint8Array;
+  saveInMemory(handle, options, target);
   try {
-    rendered = handle.getBuffer();
-  } catch (error) {
+    return handle.getBuffer();
+  } catch (cause) {
     handle.invalidate?.();
-    throw asSaveError(error, target);
+    throw fileError(cause, { operation: "save", path: target });
   }
-  if (rendered.length === 0) {
-    handle.invalidate?.();
-    throw new FileOperationError("save", "Save produced no file bytes", target);
-  }
-  return rendered;
 }
 
 /**
@@ -331,15 +280,14 @@ export function commitFullSave(
     destination?.expectation() ??
     publicationExpectation(relation, backing.identity, target);
   if (backing.pathBacked) detachPathBackedSource(backing, h, target);
-  const rendered = renderLiveSave(h, options, target);
+  const rendered = renderSave(h, options, target);
   let committed: FileIdentity;
   try {
     committed = commitBytesSync(target, rendered, expectation);
     destination?.committed(committed);
     if (backing.pathBacked && h.adoptDetachedBacking?.() !== true) {
-      throw new FileOperationError(
-        "save",
-        "The file was saved, but the live handle could not be adopted as a buffer-backed handle",
+      throw savedButUnusable(
+        "the open file could not go on from what was saved",
         target,
       );
     }

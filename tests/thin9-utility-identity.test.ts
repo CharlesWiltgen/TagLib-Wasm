@@ -7,7 +7,6 @@ import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -114,7 +113,7 @@ for (const backend of [
         await expectRejects(
           () => importCoverArt(alias, imagePath),
           "FILE_CHANGED",
-          "changed while it was being read",
+          "changed before it was read",
         );
         expect(retargeted).toStrictEqual(true);
         expect(new Uint8Array(await readFile(targetA))).toStrictEqual(
@@ -144,7 +143,7 @@ for (const backend of [
         await expectRejects(
           () => importPictureWithType(alias, imagePath, "BackCover"),
           "FILE_CHANGED",
-          "changed while it was being read",
+          "changed before it was read",
         );
         expect(retargeted).toStrictEqual(true);
         expect(new Uint8Array(await readFile(targetA))).toStrictEqual(
@@ -180,7 +179,7 @@ for (const backend of [
           await expectRejects(
             () => copyCoverArt(sourcePath, alias, options),
             "FILE_CHANGED",
-            "changed while it was being read",
+            "changed before it was read",
           );
           expect(retargeted).toStrictEqual(true);
           _resetPlatformIO();
@@ -212,8 +211,8 @@ for (const backend of [
       try {
         await expectRejects(
           () => importCoverArt(alias, imagePath),
-          FileOperationError,
-          "identity",
+          "ENVIRONMENT",
+          "which file this is",
         );
       } finally {
         fs.statSync = originalStat;

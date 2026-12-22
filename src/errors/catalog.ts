@@ -85,6 +85,8 @@ export type SaveRefusal =
   | "partial-load"
   /** The file was opened from data or a name, so there is no path to save to. */
   | "no-path"
+  /** A `saveToFile()` of this file is not finished. */
+  | "save-in-progress"
   /** The file holds something that would be lost or damaged by a save. */
   | "unsafe-content";
 

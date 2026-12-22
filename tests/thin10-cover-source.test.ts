@@ -8,7 +8,6 @@ import { mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -90,7 +89,7 @@ for (const backend of [
         await expectRejects(
           () => importCoverArt(audioPath, imagePath, { mimeType: "image/png" }),
           "FILE_CHANGED",
-          "changed while it was being read",
+          "changed before it was read",
         );
         expect(retargeted).toStrictEqual(true);
         expect(new Uint8Array(await readFile(audioPath))).toStrictEqual(
@@ -122,7 +121,7 @@ for (const backend of [
               mimeType: "image/png",
             }),
           "FILE_CHANGED",
-          "changed while it was being read",
+          "changed before it was read",
         );
         expect(retargeted).toStrictEqual(true);
         expect(new Uint8Array(await readFile(audioPath))).toStrictEqual(
@@ -153,11 +152,7 @@ for (const backend of [
           const pending = copyCoverArt(sourcePath, targetPath, options);
           unlinkSync(sourcePath);
           renameSync(sourceBPath, sourcePath);
-          await expectRejects(
-            () => pending,
-            "FILE_CHANGED",
-            "changed while it was being read",
-          );
+          await expectRejects(() => pending, "FILE_CHANGED", "It changed");
           expect(
             new Uint8Array(await readFile(targetPath)),
             "target must not receive artwork from the replacement source",

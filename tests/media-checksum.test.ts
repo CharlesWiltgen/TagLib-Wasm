@@ -30,7 +30,6 @@ import type { ByteRange } from "../src/taglib/media-ranges.ts";
 import { mediaChecksum } from "../src/taglib/audio-file-checksum.ts";
 import { getPlatformIO } from "../src/runtime/platform-io.ts";
 import { resolveFileIdentity } from "../src/utils/file.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import { readMediaChecksum } from "../src/simple/index.ts";
 
@@ -606,8 +605,8 @@ it("a partial handle hashes the file, not its window image", async () => {
     // this fails, fix the fixture size or format, not the source rule.
     expectThrows(
       () => handle.getFileBuffer(),
-      FileOperationError,
-      "partially loaded",
+      "INVALID_ARGUMENT",
+      "the start and the end",
     );
     // The image the handle holds: the default header and footer windows, cut
     // exactly as loadAudioData cuts a File.

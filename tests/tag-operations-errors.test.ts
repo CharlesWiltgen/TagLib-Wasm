@@ -10,7 +10,7 @@ import {
   setBufferMode,
 } from "../src/simple/index.ts";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError, InvalidFormatError } from "../src/errors.ts";
+import { FileOperationError } from "../src/errors.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 setBufferMode(true);
@@ -57,7 +57,7 @@ describe("applyTags", () => {
 });
 
 describe("applyTagsToFile error paths", () => {
-  it("should throw FileOperationError when given a buffer instead of path", async () => {
+  it("should throw a coded error when given a buffer instead of path", async () => {
     const buffer = new Uint8Array(100);
     await expectRejects(
       () => applyTagsToFile(buffer as unknown as string, { title: "Test" }),
@@ -66,7 +66,7 @@ describe("applyTagsToFile error paths", () => {
     );
   });
 
-  it("should throw FileOperationError when given an ArrayBuffer instead of path", async () => {
+  it("should throw a coded error when given an ArrayBuffer instead of path", async () => {
     const buffer = new ArrayBuffer(100);
     await expectRejects(
       () => applyTagsToFile(buffer as unknown as string, { title: "Test" }),

@@ -120,15 +120,6 @@ export type HeldMetadata =
   | "ixml"
   | `mp4:${string}`;
 
-/**
- * Native save result: a completed render, a refusal that wrote nothing (the
- * handle stays valid), or a failed render.
- */
-export type RenderOutcome =
-  | { readonly status: "saved" }
-  | { readonly status: "refused"; readonly message: string }
-  | { readonly status: "failed"; readonly error: unknown };
-
 // Embind class interfaces
 export interface FileHandle {
   loadFromBuffer(data: Uint8Array, filenameHint?: string): boolean;
@@ -175,7 +166,11 @@ export interface FileHandle {
     filenameHint?: string,
   ): boolean;
   isValid(): boolean;
-  save(options?: SaveOptions): RenderOutcome;
+  /**
+   * Save into the bytes in memory. A failure throws: SAVE_REFUSED left the handle as
+   * it was, and after any other it is to be invalidated.
+   */
+  save(options?: SaveOptions): void;
   /** Whether an edit since the last save changed anything. */
   isEdited(): boolean;
   getFormat(): string;

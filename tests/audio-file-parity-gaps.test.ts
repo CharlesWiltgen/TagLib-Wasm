@@ -9,7 +9,6 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import type { PropertyMap } from "../src/types.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
@@ -78,7 +77,7 @@ describe("AudioFile parity: saveToFile", () => {
     }
   });
 
-  it("throws FileOperationError when no path is available on both backends", async () => {
+  it("throws a coded error when no path is available on both backends", async () => {
     const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
 
     for (const backend of BACKENDS) {
@@ -87,8 +86,8 @@ describe("AudioFile parity: saveToFile", () => {
       try {
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
-          "No file path available",
+          "SAVE_REFUSED",
+          "needs a path",
         );
       } finally {
         file.dispose();

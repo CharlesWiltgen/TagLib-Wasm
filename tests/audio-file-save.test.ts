@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import type { FileHandle, RawLyrics } from "../src/wasm.ts";
 import type { UnsyncedLyrics } from "../src/constants/complex-properties.ts";
 import { mergeTagUpdates } from "../src/utils/tag-mapping.ts";
@@ -23,7 +22,7 @@ beforeAll(async () => {
 afterAll(cleanupTempFiles);
 
 describe("AudioFileImpl.save()", () => {
-  it("should throw FileOperationError on partially-loaded file", async () => {
+  it("should refuse a partially loaded file", async () => {
     const file = await taglib.open(FIXTURE_PATH.mp3, {
       partial: true,
       maxHeaderSize: 4096,
@@ -32,8 +31,8 @@ describe("AudioFileImpl.save()", () => {
     try {
       expectThrows(
         () => file.save(),
-        FileOperationError,
-        "Cannot save partially loaded file",
+        "SAVE_REFUSED",
+        "The file was opened in part",
       );
     } finally {
       file.dispose();
@@ -208,11 +207,7 @@ describe("AudioFileImpl.getFileBuffer()", () => {
         try {
           await rm(srcPath); // source vanishes after open
           if (backend === "wasi") {
-            expectThrows(
-              () => file.getFileBuffer(),
-              FileOperationError,
-              srcPath,
-            );
+            expectThrows(() => file.getFileBuffer(), "FILE_NOT_FOUND", srcPath);
           } else {
             const buf = file.getFileBuffer();
             expect(
@@ -267,14 +262,14 @@ describe("AudioFileImpl.getFileBuffer()", () => {
 });
 
 describe("AudioFileImpl.saveToFile()", () => {
-  it("should throw FileOperationError when no path is available", async () => {
+  it("should throw a coded error when no path is available", async () => {
     const buffer = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     const file = await taglib.open(new Uint8Array(buffer));
     try {
       await expectRejects(
         () => file.saveToFile(),
-        FileOperationError,
-        "No file path available",
+        "SAVE_REFUSED",
+        "needs a path",
       );
     } finally {
       file.dispose();
@@ -1056,8 +1051,8 @@ describe("save() leaves untouched structured channels intact", () => {
           if (via === "partial-load save") {
             expectThrows(
               () => file.getFileBuffer(),
-              FileOperationError,
-              "partially loaded",
+              "INVALID_ARGUMENT",
+              "the start and the end",
             );
           }
           file.tag().setTitle("title only");
@@ -1089,8 +1084,8 @@ describe("save() leaves untouched structured channels intact", () => {
           if (via === "partial-load save") {
             expectThrows(
               () => file.getFileBuffer(),
-              FileOperationError,
-              "partially loaded",
+              "INVALID_ARGUMENT",
+              "the start and the end",
             );
           }
           file.addPicture(TEST_PICTURES.frontCover);
@@ -1175,8 +1170,8 @@ describe("save() leaves untouched structured channels intact", () => {
           if (via === "partial-load save") {
             expectThrows(
               () => file.getFileBuffer(),
-              FileOperationError,
-              "partially loaded",
+              "INVALID_ARGUMENT",
+              "the start and the end",
             );
           }
           file.removePictures();

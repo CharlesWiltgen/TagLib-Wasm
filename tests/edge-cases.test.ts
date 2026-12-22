@@ -16,7 +16,6 @@ import {
   setBufferMode,
 } from "../src/simple/index.ts";
 import {
-  FileOperationError,
   InvalidFormatError,
   type TagLibInitializationError,
 } from "../src/errors.ts";
@@ -66,14 +65,14 @@ describe("EdgeCases", () => {
     // Test Simple API
     await expectRejects(
       async () => await readTags(null as unknown as AudioFileInput),
-      FileOperationError,
-      "Invalid file input",
+      "INVALID_ARGUMENT",
+      "The file is a path",
     );
 
     await expectRejects(
       async () => await readTags(undefined as unknown as AudioFileInput),
-      FileOperationError,
-      "Invalid file input",
+      "INVALID_ARGUMENT",
+      "The file is a path",
     );
   });
 
@@ -97,8 +96,8 @@ describe("EdgeCases", () => {
       } else {
         await expectRejects(
           async () => await readTags(value as unknown as AudioFileInput),
-          FileOperationError,
-          "Invalid file input",
+          "INVALID_ARGUMENT",
+          "The file is a path",
         );
       }
     }

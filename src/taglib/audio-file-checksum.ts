@@ -10,11 +10,8 @@ import { unsupportedOperation } from "../errors/argument-error.ts";
 import { flacStreamInfoMd5, mediaRanges } from "./media-ranges.ts";
 import type { ByteRange } from "./media-ranges.ts";
 import type { PlatformIO } from "../runtime/platform-io.ts";
-import { FileOperationError } from "../errors.ts";
-import {
-  FileIdentityChangedError,
-  type FileIdentity,
-} from "../utils/file-identity.ts";
+import { fileError, identityUnavailable } from "../errors/file-error.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 
 export type MediaChecksum =
   | {
@@ -87,26 +84,6 @@ const STREAMINFO_WINDOW = 65536;
  * the payload anyway — so the only extra bytes are the container's tag regions.
  */
 
-function identityUnavailableError(path: string): FileOperationError {
-  return new FileOperationError(
-    "read",
-    `Cannot checksum the source: cannot establish the file identity for ${path}`,
-    path,
-  );
-}
-
-function sourceChangedError(
-  path: string,
-  cause: FileIdentityChangedError,
-): FileOperationError {
-  return new FileOperationError(
-    "read",
-    `${path} changed since it was opened`,
-    path,
-    { cause },
-  );
-}
-
 async function fileBytes(
   source: ChecksumHandleSource,
   getIO: () => PlatformIO,
@@ -118,15 +95,12 @@ async function fileBytes(
   // every checksum.
   if (source.path) {
     if (source.identity === undefined) {
-      throw identityUnavailableError(source.path);
+      throw identityUnavailable(source.path, "mediaChecksum");
     }
     try {
       return (await getIO().readFile(source.path, source.identity)).data;
     } catch (error) {
-      if (error instanceof FileIdentityChangedError) {
-        throw sourceChangedError(source.path, error);
-      }
-      throw error;
+      throw fileError(error, { operation: "mediaChecksum", path: source.path });
     }
   }
   if (source.blob) return new Uint8Array(await source.blob.arrayBuffer());
@@ -205,7 +179,7 @@ async function streamInfoWindow(
     const io = getIO();
     if (io.readPartial) {
       if (source.identity === undefined) {
-        throw identityUnavailableError(source.path);
+        throw identityUnavailable(source.path, "mediaChecksum");
       }
       try {
         return (
@@ -217,10 +191,10 @@ async function streamInfoWindow(
           )
         ).data;
       } catch (error) {
-        if (error instanceof FileIdentityChangedError) {
-          throw sourceChangedError(source.path, error);
-        }
-        throw error;
+        throw fileError(error, {
+          operation: "mediaChecksum",
+          path: source.path,
+        });
       }
     }
   }

@@ -25,7 +25,6 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expectRejects } from "./_assert-helpers.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import {
   editTagsBatch,

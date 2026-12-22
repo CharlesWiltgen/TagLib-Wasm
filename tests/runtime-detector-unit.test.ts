@@ -1,5 +1,4 @@
 import { describe, expect, it } from "vite-plus/test";
-import { EnvironmentError } from "../src/errors/classes.ts";
 import {
   canLoadWasmType,
   detectRuntime,
@@ -251,8 +250,8 @@ describe("createPlatformIOFor routing (taglib-2b4)", () => {
     for (const env of ["browser", "worker", "cloudflare"] as const) {
       expectThrows(
         () => createPlatformIOFor(env),
-        EnvironmentError,
-        "does not support filesystem operations",
+        "ENVIRONMENT",
+        "has no access to files",
       );
     }
   });

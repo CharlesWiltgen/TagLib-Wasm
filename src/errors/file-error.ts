@@ -41,3 +41,41 @@ export function fileError(
   const reason = error instanceof Error ? error.message : String(error);
   return taglibError(codeOf(error), reason, {}, { ...context, cause: error });
 }
+
+/** The error of a file that another program changed, or put another in the place of. */
+export function fileChanged(
+  path: string,
+  reason: string,
+  operation: string,
+): TagLibError {
+  return taglibError("FILE_CHANGED", reason, {}, { path, operation });
+}
+
+/** The error of a file that another program changed while it was opened. */
+export const changedWhileRead = (path: string): TagLibError =>
+  fileChanged(path, "It changed while it was being read", "open");
+
+/**
+ * The error of a file whose identity the file system does not give. Without it, a
+ * change by another program would go unnoticed and a save could overwrite it.
+ */
+export function identityUnavailable(
+  path: string,
+  operation: string,
+): TagLibError {
+  return taglibError(
+    "ENVIRONMENT",
+    "The file system does not say which file this is, so a change by another program could go unnoticed",
+    {},
+    { path, operation },
+  );
+}
+
+/** The error of an `operation` on files in an environment that has no files. */
+export function noFileSystem(
+  operation: string,
+  reason = "It has no access to files",
+  path?: string,
+): TagLibError {
+  return taglibError("ENVIRONMENT", reason, {}, { operation, path });
+}

@@ -137,7 +137,7 @@ describe("Error Classes", () => {
     ]);
   });
 
-  it("FileOperationError - file operation errors", () => {
+  it("a coded error - file operation errors", () => {
     const error1 = new FileOperationError(
       "read",
       "Permission denied",
@@ -300,7 +300,7 @@ describe("Type Guards", () => {
     expect(isUnsupportedFormatError(null)).toStrictEqual(false);
   });
 
-  it("isFileOperationError - type guard", () => {
+  it("isa coded error - type guard", () => {
     expect(
       isFileOperationError(new FileOperationError("read", "failed")),
     ).toStrictEqual(true);

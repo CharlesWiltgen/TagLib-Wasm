@@ -1,4 +1,4 @@
-import { EnvironmentError } from "../errors/classes.ts";
+import { noFileSystem } from "../errors/file-error.ts";
 import { detectRuntime, type RuntimeEnvironment } from "./detector.ts";
 import { createBunIO } from "./platform-io-bun.ts";
 import { createDenoIO } from "./platform-io-deno.ts";
@@ -54,7 +54,7 @@ export type PlatformIO = {
   /**
    * Read a file through an opened descriptor. When `expectedIdentity` is
    * provided, the descriptor's fstat before and after the read must match it
-   * (a mismatch throws FileIdentityChangedError). Without one, the read is
+   * (a mismatch throws FILE_CHANGED). Without one, the read is
    * still descriptor-bound and refuses a mutation observed across the read.
    * The returned identity is the descriptor's generation.
    */
@@ -97,11 +97,7 @@ export function createPlatformIOFor(env: RuntimeEnvironment): PlatformIO {
     case "node-emscripten":
       return createNodeIO();
     default:
-      throw new EnvironmentError(
-        env,
-        "does not support filesystem operations",
-        "filesystem access",
-      );
+      throw noFileSystem("open");
   }
 }
 

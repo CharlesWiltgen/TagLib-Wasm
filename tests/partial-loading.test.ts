@@ -7,7 +7,6 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
-import { FileOperationError } from "../src/errors.ts";
 import {
   cleanupTempFiles,
   createTempFile,
@@ -192,15 +191,8 @@ describe("Partial Loading", () => {
       maxFooterSize: 5 * 1024,
     });
 
-    try {
-      file.save();
-      expect(false, "Should have thrown error").toBeTruthy();
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      expect(
-        error.message.includes("Cannot save partially loaded file directly"),
-      ).toBeTruthy();
-    }
+    const error = expectThrows(() => file.save(), "SAVE_REFUSED");
+    expect(error.details).toStrictEqual({ reason: "partial-load" });
 
     file.dispose();
   });
@@ -511,7 +503,7 @@ describe("a spliced partial image never escapes as the file", () => {
       const file = await tl.open(new File([big.slice()], "big.mp3"));
       try {
         file.tag().setTitle("edited");
-        expectThrows(() => file.getFileBuffer(), FileOperationError, "partial");
+        expectThrows(() => file.getFileBuffer(), "INVALID_ARGUMENT", "partial");
       } finally {
         file.dispose();
       }
@@ -573,8 +565,8 @@ describe("a spliced partial image never escapes as the file", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.tag().setTitle("first");
         await file.saveToFile(first);
@@ -595,8 +587,8 @@ describe("a spliced partial image never escapes as the file", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.setProperties({ mood: ["Transient"] });
         file.addPicture(TEST_PICTURES.frontCover);
@@ -753,8 +745,8 @@ describe("partial handles end the last chapter where the whole file does", () =>
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.setChapters([{ startTimeMs: 0, title: "Intro" }]);
         expect(file.getChapters().map((c) => c.endTimeMs)).toStrictEqual([
@@ -789,8 +781,8 @@ describe("partial handles end the last chapter where the whole file does", () =>
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         const full = await tl.open(MP3, { partial: false });
         const durationMs = full.audioProperties()?.durationMs;
@@ -828,8 +820,8 @@ describe("partial handles end the last chapter where the whole file does", () =>
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         file.setChapters([
           { startTimeMs: 0, title: "Intro" },
@@ -901,8 +893,8 @@ describe("partial geometry matches a full load or falls back", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         expect(file.audioProperties()).toStrictEqual(expected);
       } finally {
@@ -924,8 +916,8 @@ describe("partial geometry matches a full load or falls back", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         expect(file.audioProperties()).toStrictEqual(expected);
       } finally {
@@ -945,8 +937,8 @@ describe("partial geometry matches a full load or falls back", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         expect(file.audioProperties()).toStrictEqual(expected);
       } finally {
@@ -1015,8 +1007,8 @@ describe("partial geometry matches a full load or falls back", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         expect(file.audioProperties()).toStrictEqual(expected);
       } finally {
@@ -1073,8 +1065,8 @@ describe("a partial save keeps the class chosen at open", () => {
         try {
           expectThrows(
             () => file.getFileBuffer(),
-            FileOperationError,
-            "partially loaded",
+            "INVALID_ARGUMENT",
+            "the start and the end",
           );
           expect(file.getFormat()).toStrictEqual("MP3");
           file.tag().setTitle("First");

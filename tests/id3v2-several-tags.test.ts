@@ -15,7 +15,6 @@ import { deflateSync } from "node:zlib";
 import type { Chapter } from "../src/index.ts";
 import { clearTags } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { id3v2End } from "../src/taglib/metadata-extent.ts";
 import { replaceAudioFilePictureByType } from "../src/taglib/audio-file-surface.ts";
 import { expectThrows } from "./_assert-helpers.ts";
@@ -460,7 +459,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       // version: the save is refused, naming it (taglib-mfmy.85, ruling 3).
       const refused = await tl.open(cat(id3v2(FIRST), second, audio));
       setAlbum(refused);
-      expectThrows(() => refused.save(), FileOperationError, "frame XYZ");
+      expectThrows(() => refused.save(), "SAVE_REFUSED", "frame XYZ");
       refused.dispose();
     });
 

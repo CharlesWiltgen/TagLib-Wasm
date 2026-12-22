@@ -654,11 +654,11 @@ describe("WasiFileHandle.getFormat() extended", () => {
 });
 
 describe("WasiFileHandle.save()", () => {
-  it("should return false before loadFromBuffer()", () => {
+  it("fails before loadFromBuffer()", () => {
     const mock = createMockWasiModule();
     const adapter = new WasiToTagLibAdapter(mock);
     const fh = adapter.createFileHandle();
-    expect(fh.save().status).toStrictEqual("failed");
+    expectThrows(() => fh.save(), "INTERNAL");
   });
 });
 

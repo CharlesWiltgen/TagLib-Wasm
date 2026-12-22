@@ -28,7 +28,6 @@ import {
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import { applyCoverArt, setBufferMode } from "../src/simple/index.ts";
 import { copyCoverArt } from "../src/file-utils/index.ts";
 import {
@@ -205,8 +204,8 @@ describe("thin11 copyWithTags destination expectation", () => {
           try {
             await expectRejects(
               () => tl.copyWithTags(sourceInput, dest, { title: "Copied" }),
-              FileOperationError,
-              "changed before the save could be committed",
+              "FILE_CHANGED",
+              "changed before the save was finished",
             );
           } finally {
             _resetPlatformIO();
@@ -256,8 +255,8 @@ describe("thin11 copyWithTags destination expectation", () => {
           try {
             await expectRejects(
               () => tl.copyWithTags(sourceInput, alias, { title: "Copied" }),
-              FileOperationError,
-              "changed before the save could be committed",
+              "FILE_CHANGED",
+              "changed before the save was finished",
             );
           } finally {
             _resetPlatformIO();
@@ -324,8 +323,8 @@ describe("thin11 temp verification and cleanup", () => {
     try {
       expectThrows(
         () => commitBytesSync(target, replacement, expectation),
-        FileOperationError,
-        "changed before the save could be committed",
+        "FILE_CHANGED",
+        "changed before the save was finished",
       );
       expect(replaced).toStrictEqual(true);
       expect(
@@ -381,8 +380,8 @@ describe("thin11 temp verification and cleanup", () => {
     try {
       expectThrows(
         () => commitBytesSync(target, replacement, expectation),
-        FileOperationError,
-        "changed before the save could be committed",
+        "FILE_CHANGED",
+        "changed before the save was finished",
       );
       expect(replaced).toStrictEqual(true);
       expect(new Uint8Array(readFileSync(target))).toStrictEqual(original);
@@ -443,8 +442,8 @@ describe("thin11 temp verification and cleanup", () => {
     try {
       expectThrows(
         () => commitBytesSync(target, bytes, { kind: "absent" }),
-        FileOperationError,
-        "identity",
+        "ENVIRONMENT",
+        "which file this is",
       );
       expect(tempPath).toBeDefined();
       expect(
@@ -494,8 +493,8 @@ describe("thin11 existing destination identity requirement", () => {
               file.tag().setTitle("Overwrite?");
               await expectRejects(
                 () => file.saveToFile(dest),
-                FileOperationError,
-                "identity",
+                "ENVIRONMENT",
+                "which file this is",
               );
             } finally {
               file.dispose();
@@ -532,8 +531,8 @@ describe("thin11 existing destination identity requirement", () => {
       try {
         await expectRejects(
           () => tl.copyWithTags(source, dest, { title: "Copied" }),
-          FileOperationError,
-          "identity",
+          "ENVIRONMENT",
+          "which file this is",
         );
       } finally {
         fs.statSync = originalStat;
@@ -566,8 +565,8 @@ describe("thin11 existing destination identity requirement", () => {
             commitBytesSync(target, replacement, {
               kind: "existing",
             } as never),
-          FileOperationError,
-          "identity",
+          "ENVIRONMENT",
+          "which file this is",
         );
       } finally {
         fs.statSync = originalStat;

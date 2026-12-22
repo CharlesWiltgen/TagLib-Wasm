@@ -15,7 +15,6 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 
@@ -156,8 +155,8 @@ describe("partial edit journal records accepted edits only", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         const popm = cat(
           enc.encode("a@b.c"),
@@ -243,8 +242,8 @@ describe("small footer with ID3v1 and APEv2", () => {
     try {
       expectThrows(
         () => file.getFileBuffer(),
-        FileOperationError,
-        "partially loaded",
+        "INVALID_ARGUMENT",
+        "the start and the end",
       );
       file.tag().setTitle("Settled Title");
       await file.saveToFile(undefined, { id3v1: "write" });
@@ -275,8 +274,8 @@ describe("WindowStream logical range reads", () => {
       try {
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "partially loaded",
+          "INVALID_ARGUMENT",
+          "the start and the end",
         );
         expect(
           file.audioProperties(),

@@ -391,11 +391,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setProperties({ TITLE: ["Buffer Write Test"] });
-    const saved = handle.save();
-    expect(
-      saved.status,
-      "save() should return saved for buffer write",
-    ).toStrictEqual("saved");
+    handle.save();
 
     // Re-read the modified buffer
     const handle2 = new WasiFileHandle(wasi);
@@ -423,8 +419,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setProperty("albumArtist", "Test Album Artist");
-    const saved = handle.save();
-    expect(saved.status, "save() should succeed").toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -451,8 +446,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setProperty("acoustidFingerprint", "AQADtNQYhYkYRcg");
-    const saved = handle.save();
-    expect(saved.status, "save() should succeed").toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -554,8 +548,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setProperties({ TITLE: ["Completely New Title For Byte Diff"] });
-    const saved = handle.save();
-    expect(saved.status, "save() should succeed").toStrictEqual("saved");
+    handle.save();
 
     const outputBuffer = handle.getBuffer();
     const inputAndOutputDiffer =
@@ -588,8 +581,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       ARTIST: ["Properties Artist"],
       ALBUMARTIST: ["VA"],
     });
-    const saved = handle.save();
-    expect(saved.status, "save() should succeed").toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -808,8 +800,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         description: "Front Cover",
       },
     ]);
-    const saved = handle.save();
-    expect(saved.status, "save() should succeed").toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -907,8 +898,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.8, email: "", counter: 0 }]);
-    const saved = handle.save();
-    expect(saved.status, "save() should succeed").toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -946,8 +936,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         counter: 42,
       },
     ]);
-    const saved = handle.save();
-    expect(saved.status, "save() should succeed").toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -981,7 +970,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.6 }]);
-    expect(handle.save().status).toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -1011,7 +1000,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.9 }]);
-    expect(handle.save().status).toStrictEqual("saved");
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());

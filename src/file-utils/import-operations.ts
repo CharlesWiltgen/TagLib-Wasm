@@ -1,17 +1,11 @@
 import type { Picture, PictureType } from "../types.ts";
-import { FileOperationError } from "../errors.ts";
 import { withAudioFileSave } from "../simple/with-audio-file.ts";
 import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import {
-  changedWhileRead,
   readFileData,
   requireFileIdentity,
   resolveAbsolutePath,
 } from "../utils/file.ts";
-import {
-  FileIdentityChangedError,
-  type FileIdentity,
-} from "../utils/file-identity.ts";
 import {
   captureExistingDestinationExpectation,
   publishExistingFile,
@@ -19,21 +13,6 @@ import {
 import { writeFileData } from "../utils/write.ts";
 import { detectMimeType } from "./mime-detection.ts";
 import { basename } from "../utils/path.ts";
-
-/** Read the image source bound to the generation captured before the await. */
-async function readImageSource(
-  path: string,
-  identity: FileIdentity,
-): Promise<Uint8Array> {
-  try {
-    return await readFileData(path, identity);
-  } catch (error) {
-    if (error instanceof FileIdentityChangedError) {
-      throw changedWhileRead(path, error);
-    }
-    throw error;
-  }
-}
 
 /**
  * Import cover art from an image file to an audio file
@@ -70,7 +49,7 @@ export async function importCoverArt(
     identity,
   );
   const imageIdentity = requireFileIdentity(boundImage);
-  const imageData = await readImageSource(boundImage, imageIdentity);
+  const imageData = await readFileData(boundImage, imageIdentity);
   const mimeType = detectMimeType(boundImage, options.mimeType);
 
   const modifiedBuffer = await withAudioFileSave(
@@ -130,7 +109,7 @@ export async function importPictureWithType(
     identity,
   );
   const imageIdentity = requireFileIdentity(boundImage);
-  const imageData = await readImageSource(boundImage, imageIdentity);
+  const imageData = await readFileData(boundImage, imageIdentity);
   const mimeType = detectMimeType(boundImage, options.mimeType);
 
   const picture: Picture = {
@@ -181,7 +160,7 @@ export async function loadPictureFromFile(
 ): Promise<Picture> {
   const boundImage = resolveAbsolutePath(imagePath);
   const imageIdentity = requireFileIdentity(boundImage);
-  const data = await readImageSource(boundImage, imageIdentity);
+  const data = await readFileData(boundImage, imageIdentity);
   const mimeType = detectMimeType(boundImage, options.mimeType);
 
   return {

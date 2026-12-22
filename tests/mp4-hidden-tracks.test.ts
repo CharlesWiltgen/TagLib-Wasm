@@ -12,7 +12,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
+import { withCode } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
 
 const ZEROS = Buffer.alloc(4);
@@ -154,7 +154,7 @@ describe("an MP4 with parts that TagLib cannot find", () => {
         // Without an edit there is nothing to write.
         expect(file.save()).toBe(true);
         file.setProperty("title", "New");
-        expect(() => file.save()).toThrow(FileOperationError);
+        expect(() => file.save()).toThrow(withCode("SAVE_REFUSED"));
         expect(() => file.save()).toThrow(/QuickTime/);
         expect(Buffer.from(file.getFileBuffer()).equals(source)).toBe(true);
         expect(file.getProperty("title")).toStrictEqual(["New"]);
@@ -166,7 +166,7 @@ describe("an MP4 with parts that TagLib cannot find", () => {
     it(`[${backend}] is refused when only its audio is hidden`, async () => {
       const file = await open(await audioHidden());
       file.setProperty("title", "New");
-      expect(() => file.save()).toThrow(FileOperationError);
+      expect(() => file.save()).toThrow(withCode("SAVE_REFUSED"));
       file.dispose();
     });
 

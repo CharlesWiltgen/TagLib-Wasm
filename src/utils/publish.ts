@@ -25,8 +25,16 @@
  * the documented exception to atomic publication (it truncates and rewrites
  * the shared inode through a verified descriptor).
  */
-import { isFileNotFound } from "../errors/file-error.ts";
-import { errorMessage, FileOperationError } from "../errors.ts";
+import { type TagLibError, taglibError } from "../errors/base.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import {
+  fileChanged,
+  fileError,
+  identityUnavailable,
+  isFileNotFound,
+  noFileSystem,
+} from "../errors/file-error.ts";
+import { savedButUnusable } from "../errors/save-error.ts";
 import { isDeno } from "../runtime/detector.ts";
 import {
   identityFromStat,
@@ -143,12 +151,10 @@ function tempPath(resolved: string): string {
   return `${resolved}.taglib-${token}.tmp`;
 }
 
-function toWriteError(error: unknown, target: string): FileOperationError {
-  if (error instanceof FileOperationError) return error;
-  return new FileOperationError("write", errorMessage(error), target, {
-    cause: error,
-  });
-}
+const OPERATION = "write";
+
+const writeError = (error: unknown, path: string): TagLibError =>
+  fileError(error, { operation: OPERATION, path });
 
 function hasNodeSyncFs(fs: NodeFsLike | null): fs is NodeFs {
   if (fs === null) return false;
@@ -188,7 +194,7 @@ function nodeSyncFs(): SyncFs | undefined {
     realpath: (p) => {
       const resolved = nodeRealpathSync(fs, p);
       if (resolved === undefined) {
-        throw new Error("node:fs realpathSync is unavailable");
+        throw noFileSystem(OPERATION, "It cannot resolve real paths");
       }
       return resolved;
     },
@@ -269,7 +275,10 @@ function denoSyncFs(): SyncFs | undefined {
     realpath: (p) => {
       const real = deno.realPathSync;
       if (typeof real !== "function") {
-        throw new Error("The runtime cannot resolve real paths synchronously");
+        throw noFileSystem(
+          OPERATION,
+          "It cannot resolve real paths synchronously",
+        );
       }
       return real(p);
     },
@@ -306,14 +315,14 @@ function denoSyncFs(): SyncFs | undefined {
     fstat: (fd) => {
       const file = fileFor(fd);
       if (typeof file.statSync !== "function") {
-        throw new Error("The runtime cannot fstat an open file");
+        throw noFileSystem(OPERATION, "It cannot fstat an open file");
       }
       return denoStatLike(file.statSync() as DenoStatInfo);
     },
     truncate: (fd) => {
       const file = fileFor(fd);
       if (typeof file.truncateSync !== "function") {
-        throw new Error("The runtime cannot truncate an open file");
+        throw noFileSystem(OPERATION, "It cannot truncate an open file");
       }
       file.truncateSync(0);
     },
@@ -337,7 +346,7 @@ function denoSyncFs(): SyncFs | undefined {
     rename: (a, b) => deno.renameSync(a, b),
     link: (a, b) => {
       if (typeof deno.linkSync !== "function") {
-        throw new Error("The runtime cannot link files synchronously");
+        throw noFileSystem(OPERATION, "It cannot link files synchronously");
       }
       deno.linkSync(a, b);
     },
@@ -360,7 +369,7 @@ export type PublishExpectation =
       /** Parent directory identity captured at validation. */
       readonly parentIdentity?: FileIdentity;
       /** Why validation could not capture a canonical parent. */
-      readonly indeterminate?: string;
+      readonly indeterminate?: TagLibError;
     }
   | {
       readonly kind: "existing";
@@ -374,7 +383,7 @@ export type PublishExpectation =
       /** Parent directory identity captured at validation. */
       readonly parentIdentity?: FileIdentity;
       /** Why validation could not capture the canonical target/parent. */
-      readonly indeterminate?: string;
+      readonly indeterminate?: TagLibError;
     };
 
 function captureAbsentExpectation(target: string): PublishExpectation {
@@ -382,10 +391,7 @@ function captureAbsentExpectation(target: string): PublishExpectation {
   if (fs === undefined) return { kind: "absent" };
   const { parent, leaf } = splitHostPath(target);
   if (leaf === "") {
-    return {
-      kind: "absent",
-      indeterminate: "the destination path has no file name",
-    };
+    return { kind: "absent", indeterminate: noFileName(target) };
   }
   const parentPath = parent === "" ? "." : parent;
   try {
@@ -396,7 +402,7 @@ function captureAbsentExpectation(target: string): PublishExpectation {
     if (parentIdentity === undefined) {
       return {
         kind: "absent",
-        indeterminate: `cannot establish the identity of the destination's parent directory (${resolvedParent})`,
+        indeterminate: identityUnavailable(target, OPERATION),
       };
     }
     return {
@@ -406,7 +412,7 @@ function captureAbsentExpectation(target: string): PublishExpectation {
       parentIdentity,
     };
   } catch (error) {
-    return { kind: "absent", indeterminate: errorMessage(error) };
+    return { kind: "absent", indeterminate: writeError(error, target) };
   }
 }
 
@@ -422,13 +428,11 @@ function splitResolvedHostPath(path: string): {
   return splitHostPath(path, { windows: !path.startsWith("/") });
 }
 
-function missingDestinationIdentityError(target: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `Cannot publish to ${target}: the existing destination's identity cannot be established. Nothing was written`,
-    target,
-  );
-}
+const noFileName = (path: string): TagLibError =>
+  invalidArgument("path", "The path names a folder, not a file", {
+    operation: OPERATION,
+    path,
+  });
 
 function existingExpectation(
   identity: FileIdentity | undefined,
@@ -436,7 +440,7 @@ function existingExpectation(
   target: string,
 ): PublishExpectation {
   if (identity === undefined) {
-    throw missingDestinationIdentityError(target);
+    throw identityUnavailable(target, OPERATION);
   }
   const base = {
     kind: "existing" as const,
@@ -449,7 +453,7 @@ function existingExpectation(
   try {
     resolved = resolvedTargetSync(fs, target);
   } catch (error) {
-    return { ...base, indeterminate: errorMessage(error) };
+    return { ...base, indeterminate: writeError(error, target) };
   }
   const { parent } = splitResolvedHostPath(resolved);
   const parentPath = parent === "" ? "." : parent;
@@ -461,7 +465,7 @@ function existingExpectation(
       ...base,
       resolved,
       parent: parentPath,
-      indeterminate: errorMessage(error),
+      indeterminate: writeError(error, target),
     };
   }
   if (parentIdentity === undefined) {
@@ -469,7 +473,7 @@ function existingExpectation(
       ...base,
       resolved,
       parent: parentPath,
-      indeterminate: `cannot establish the identity of the destination's parent directory (${parentPath})`,
+      indeterminate: identityUnavailable(target, OPERATION),
     };
   }
   return { ...base, resolved, parent: parentPath, parentIdentity };
@@ -496,7 +500,7 @@ export function captureDestinationExpectation(
   try {
     info = statExistingSync(fs, target);
   } catch (error) {
-    throw toWriteError(error, target);
+    throw writeError(error, target);
   }
   if (info === undefined) return captureAbsentExpectation(target);
   return existingExpectation(identityFromStat(info), nlinkOf(info), target);
@@ -525,37 +529,14 @@ export function publicationExpectation(
   return captureAbsentExpectation(target);
 }
 
-function destinationChanged(target: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `${target} changed before the save could be committed. Nothing was written`,
-    target,
-  );
-}
+const destinationChanged = (path: string): TagLibError =>
+  fileChanged(path, "It changed before the save was finished", OPERATION);
 
-function hardLinkRaceError(target: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `${target} changed before the save could be committed: it now has more hard links. Nothing was written`,
-    target,
-  );
-}
+const hardLinkRaceError = (path: string): TagLibError =>
+  fileChanged(path, "It got another hard link before the save", OPERATION);
 
-function hardLinkRemovedError(target: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `${target} changed before the save could be committed: it no longer has hard links. Nothing was written`,
-    target,
-  );
-}
-
-function committedIdentityError(target: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `Cannot establish the committed file's identity for ${target}; the live handle will not adopt an unknown generation`,
-    target,
-  );
-}
+const hardLinkRemovedError = (path: string): TagLibError =>
+  fileChanged(path, "It lost a hard link before the save", OPERATION);
 
 function expectedLinkCount(
   expectation: PublishExpectation,
@@ -574,17 +555,6 @@ function checkLinkCount(
   throw hardLinkRemovedError(target);
 }
 
-function indeterminateDestinationError(
-  target: string,
-  reason: string,
-): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `Cannot publish to ${target}: its parent directory cannot be resolved (${reason}). Nothing was written`,
-    target,
-  );
-}
-
 function checkBindingExpectation(
   fs: SyncFs,
   expectation: PublishExpectation,
@@ -592,15 +562,12 @@ function checkBindingExpectation(
   target: string,
 ): void {
   if (expectation.indeterminate !== undefined) {
-    throw indeterminateDestinationError(target, expectation.indeterminate);
+    throw expectation.indeterminate;
   }
   if (resolved === undefined || expectation.resolved === undefined) return;
   if (resolved !== expectation.resolved) throw destinationChanged(target);
   if (expectation.parentIdentity === undefined) {
-    throw indeterminateDestinationError(
-      target,
-      "the parent directory identity cannot be established",
-    );
+    throw identityUnavailable(target, OPERATION);
   }
   const parent =
     expectation.parent ?? splitResolvedHostPath(expectation.resolved).parent;
@@ -626,7 +593,7 @@ function checkExpectation(
   if (info === undefined) throw destinationChanged(target);
   const expectedIdentity: FileIdentity | undefined = expectation.identity;
   if (expectedIdentity === undefined) {
-    throw missingDestinationIdentityError(target);
+    throw identityUnavailable(target, OPERATION);
   }
   checkLinkCount(expectedLinkCount(expectation), nlinkOf(info), target);
   const current = identityFromStat(info);
@@ -660,18 +627,14 @@ function lstatExistingSync(
 function resolvedMissingTargetSync(fs: SyncFs, target: string): string {
   const { parent, leaf } = splitHostPath(target);
   if (leaf === "") {
-    throw new FileOperationError(
-      "write",
-      `Cannot publish to ${target}: the destination path has no file name. Nothing was written`,
-      target,
-    );
+    throw noFileName(target);
   }
   const parentPath = parent === "" ? "." : parent;
   let realParent: string;
   try {
     realParent = fs.realpath(parentPath);
   } catch (error) {
-    throw indeterminateDestinationError(target, errorMessage(error));
+    throw writeError(error, target);
   }
   return joinHostPath(realParent, leaf);
 }
@@ -690,10 +653,11 @@ function resolvedTargetSync(fs: SyncFs, target: string): string {
       throw error;
     }
     if (link.isSymbolicLink === true) {
-      throw new FileOperationError(
-        "write",
-        `Cannot publish to ${target}: the symlink target cannot be resolved`,
-        target,
+      throw taglibError(
+        "FILE_NOT_FOUND",
+        "It is a symbolic link to a file that does not exist",
+        {},
+        { operation: OPERATION, path: target, cause: error },
       );
     }
     throw error;
@@ -752,11 +716,13 @@ function writeAtomicSync(
     fd = fs.openExclusive(temp, mode);
     created = true;
     ownedIdentity = identityFromStat(fs.fstat(fd));
-    if (ownedIdentity === undefined) throw committedIdentityError(target);
+    if (ownedIdentity === undefined)
+      throw identityUnavailable(target, OPERATION);
     fs.write(fd, bytes);
     fs.fsync(fd);
     const writtenIdentity = identityFromStat(fs.fstat(fd));
-    if (writtenIdentity === undefined) throw committedIdentityError(target);
+    if (writtenIdentity === undefined)
+      throw identityUnavailable(target, OPERATION);
     ownedIdentity = writtenIdentity;
     fs.close(fd);
     fd = undefined;
@@ -764,7 +730,7 @@ function writeAtomicSync(
     // still the regular file the descriptor wrote before it can become the
     // destination; return the descriptor-derived identity.
     const tempEntry = lstatExistingSync(fs, temp);
-    if (tempEntry === undefined) throw committedIdentityError(target);
+    if (tempEntry === undefined) throw identityUnavailable(target, OPERATION);
     if (tempEntry.isSymbolicLink === true || tempEntry.isFile !== true) {
       // The pathname no longer names our regular file: do not delete another
       // owner's replacement during cleanup and never publish a symlink.
@@ -772,7 +738,8 @@ function writeAtomicSync(
       throw destinationChanged(target);
     }
     const tempPathIdentity = identityFromStat(tempEntry);
-    if (tempPathIdentity === undefined) throw committedIdentityError(target);
+    if (tempPathIdentity === undefined)
+      throw identityUnavailable(target, OPERATION);
     if (!sameFileVersion(writtenIdentity, tempPathIdentity)) {
       // The pathname no longer names our file: do not delete another owner's
       // replacement during cleanup.
@@ -819,6 +786,36 @@ function writeAtomicSync(
   }
 }
 
+/** Write `bytes` in place of the content of `fd`, and close it. */
+function rewriteSync(
+  fs: SyncFs,
+  fd: number,
+  bytes: Uint8Array,
+  target: string,
+): FileIdentity {
+  let after: FileIdentity | undefined;
+  try {
+    fs.truncate(fd);
+    fs.write(fd, bytes);
+    after = identityFromStat(fs.fstat(fd));
+    fs.close(fd);
+  } catch (cause) {
+    throw taglibError(
+      "SAVE_FAILED",
+      "A file with hard links is written in place, and writing it stopped partway",
+      {},
+      { operation: OPERATION, path: target, cause },
+    );
+  }
+  if (after === undefined) {
+    throw savedButUnusable(
+      "the file system does not say which file it is",
+      target,
+    );
+  }
+  return after;
+}
+
 function writeThroughSync(
   fs: SyncFs,
   target: string,
@@ -830,7 +827,7 @@ function writeThroughSync(
   const expected =
     (expectation.kind === "existing" ? expectation.identity : undefined) ??
     identityFromStat(info);
-  if (expected === undefined) throw committedIdentityError(target);
+  if (expected === undefined) throw identityUnavailable(target, OPERATION);
   let fd: number | undefined;
   try {
     fd = fs.openExisting(resolved);
@@ -851,11 +848,7 @@ function writeThroughSync(
       throw destinationChanged(target);
     }
     checkLinkCount(opened.nlink, pathIdentity.nlink, target);
-    fs.truncate(fd);
-    fs.write(fd, bytes);
-    const after = identityFromStat(fs.fstat(fd));
-    if (after === undefined) throw committedIdentityError(target);
-    fs.close(fd);
+    const after = rewriteSync(fs, fd, bytes, target);
     fd = undefined;
     return after;
   } catch (error) {
@@ -878,11 +871,7 @@ export function commitBytesSync(
 ): FileIdentity {
   const fs = syncFs();
   if (fs === undefined) {
-    throw new FileOperationError(
-      "write",
-      "Synchronous file writes are not available in this runtime",
-      target,
-    );
+    throw noFileSystem(OPERATION);
   }
   try {
     checkBindingExpectation(fs, expectation, undefined, target);
@@ -898,7 +887,7 @@ export function commitBytesSync(
     const mode = info !== undefined ? modeOf(info) : NEW_FILE_MODE;
     return writeAtomicSync(fs, resolved, target, bytes, mode, expectation);
   } catch (error) {
-    throw toWriteError(error, target);
+    throw writeError(error, target);
   }
 }
 
@@ -909,7 +898,7 @@ export async function publishExistingFile(
   expectation: PublishExpectation,
 ): Promise<void> {
   if (expectation.kind !== "existing") {
-    throw missingDestinationIdentityError(target);
+    throw identityUnavailable(target, OPERATION);
   }
   commitBytesSync(target, bytes, expectation);
 }

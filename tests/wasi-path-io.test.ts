@@ -10,7 +10,6 @@ import { chmod, copyFile, readFile, rm, writeFile } from "node:fs/promises";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { resolve } from "node:path";
 import { TagLib } from "../src/index.ts";
-import { FileOperationError } from "../src/errors/classes.ts";
 import { applyTagsToFile, readTags } from "../src/simple.ts";
 import { supportsExnref } from "../src/runtime/detector.ts";
 

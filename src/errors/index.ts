@@ -8,7 +8,6 @@ export type {
 } from "./catalog.ts";
 export {
   EnvironmentError,
-  errorMessage,
   FileOperationError,
   InvalidFormatError,
   MemoryError,

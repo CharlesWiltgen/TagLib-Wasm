@@ -18,14 +18,13 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import {
   captureDestinationExpectation,
   commitBytesSync,
 } from "../src/utils/publish.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { expectRejects, withCode } from "./_assert-helpers.ts";
 
 const MP3 = "tests/test-files/mp3/kiss-snippet.mp3";
 const FLAC = "tests/test-files/flac/kiss-snippet.flac";
@@ -202,8 +201,8 @@ describe("thin13 existing destination binding", () => {
             release();
             await expectRejects(
               () => save,
-              FileOperationError,
-              "changed before the save could be committed",
+              "FILE_CHANGED",
+              "changed before the save was finished",
             );
           } finally {
             file.dispose();
@@ -236,7 +235,7 @@ describe("thin13 existing destination binding", () => {
       renameSync(join(oldParent, "out.mp3"), target);
       expect(() =>
         commitBytesSync(target, new Uint8Array([1, 2, 3, 4]), expectation),
-      ).toThrowError(FileOperationError);
+      ).toThrow(withCode("FILE_CHANGED"));
       expect(new Uint8Array(readFileSync(target))).toStrictEqual(original);
     });
   });
@@ -311,8 +310,8 @@ describe("thin13 queued destination binding", () => {
             await first;
             await expectRejects(
               () => second,
-              FileOperationError,
-              "changed before the save could be committed",
+              "FILE_CHANGED",
+              "changed before the save was finished",
             );
           } finally {
             file.dispose();

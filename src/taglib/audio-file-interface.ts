@@ -163,8 +163,12 @@ export interface AudioFile {
    * flight throws, and overlapping `saveToFile()` calls are serialized in
    * order.
    * @param options - MP3/ID3 save controls; ignored for other formats.
+   * @returns Always `true`: a save that did not happen throws.
+   * @throws {TagLibError} `SAVE_REFUSED` when nothing was written and the file can still
+   *   be used, `SAVE_FAILED` when it must be reopened, and the codes of the category
+   *   `file`.
    */
-  save(options?: SaveOptions): boolean;
+  save(options?: SaveOptions): true;
 
   /**
    * Get the current file data as a buffer, including any modifications.

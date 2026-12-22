@@ -6,7 +6,6 @@ import {
   assertMp3,
   toPublicFrame,
 } from "./id3v2-frames.ts";
-import { UnsupportedFormatError } from "../errors/classes.ts";
 
 describe("assertFrameId", () => {
   it("accepts valid 4-char IDs", () => {

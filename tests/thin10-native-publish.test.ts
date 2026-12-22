@@ -17,7 +17,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasiFileHandle } from "../src/runtime/wasi-adapter/file-handle.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
@@ -93,8 +92,7 @@ describe("WASI native save boundary", () => {
     try {
       expect(handle.loadFromPath(guestPath)).toStrictEqual(true);
       handle.setProperties({ TITLE: ["Handle Direct"] });
-      const outcome = handle.save();
-      expect(outcome.status).toStrictEqual("failed");
+      expectThrows(() => handle.save(), "INTERNAL");
       expect(new Uint8Array(await readFile(source))).toStrictEqual(original);
     } finally {
       handle.destroy();
@@ -139,7 +137,7 @@ describe("atomic publication temp identity", () => {
     try {
       expectThrows(
         () => commitBytesSync(target, bytes, { kind: "absent" }),
-        FileOperationError,
+        "FILE_CHANGED",
       );
       expect(replaced).toStrictEqual(true);
       expect(tempPath).toBeDefined();

@@ -13,7 +13,6 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { FileOperationError } from "../src/errors.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -57,8 +56,8 @@ describe("Xiph comment read/write is deterministic", () => {
         try {
           expectThrows(
             () => partial.getFileBuffer(),
-            FileOperationError,
-            "partially loaded",
+            "INVALID_ARGUMENT",
+            "the start and the end",
           );
           runSequence(partial);
           await partial.saveToFile(work);

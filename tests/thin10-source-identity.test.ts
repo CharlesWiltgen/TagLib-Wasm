@@ -15,7 +15,6 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
-import { FileOperationError } from "../src/errors.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -116,7 +115,7 @@ describe("descriptor identity carried with path bytes", () => {
           file.tag().setTitle("Edited A");
           await expectRejects(
             () => file.saveToFile(),
-            FileOperationError,
+            "FILE_CHANGED",
             "changed since it was opened",
           );
         } finally {
@@ -176,8 +175,8 @@ describe("descriptor identity carried with path bytes", () => {
           file.tag().setTitle("Edited A");
           await expectRejects(
             () => file.saveToFile(),
-            FileOperationError,
-            "identity",
+            "ENVIRONMENT",
+            "which file this is",
           );
         } finally {
           file.dispose();

@@ -13,9 +13,6 @@ import {
   setBufferMode,
 } from "../src/simple/index.ts";
 import {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
   type isFileOperationError,
   isInvalidFormatError,
   type isMetadataError,
@@ -86,8 +83,8 @@ describe("Error Handling", () => {
 
     await expectRejects(
       async () => await readTags(123 as unknown as string),
-      FileOperationError,
-      "Invalid file input type",
+      "INVALID_ARGUMENT",
+      "The file is a path",
     );
   });
 
@@ -111,8 +108,8 @@ describe("Error Handling", () => {
 
       expectThrows(
         () => getPlatformIO(),
-        EnvironmentError,
-        "does not support filesystem operations",
+        "ENVIRONMENT",
+        "has no access to files",
       );
 
       await expectRejects(

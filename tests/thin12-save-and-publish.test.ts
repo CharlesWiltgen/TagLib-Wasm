@@ -22,7 +22,6 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
-import { FileOperationError } from "../src/errors.ts";
 import {
   copyCoverArt,
   importPictureWithType,
@@ -109,8 +108,8 @@ describe("thin12 queued saveToFile destination expectations", () => {
         await first;
         await expectRejects(
           () => second,
-          FileOperationError,
-          "changed before the save could be committed",
+          "FILE_CHANGED",
+          "changed before the save was finished",
         );
         expect(
           await bytesAt(absentTarget),
@@ -143,8 +142,8 @@ describe("thin12 queued saveToFile destination expectations", () => {
         await first;
         await expectRejects(
           () => second,
-          FileOperationError,
-          "changed before the save could be committed",
+          "FILE_CHANGED",
+          "changed before the save was finished",
         );
         expect(
           await bytesAt(existingTarget),
@@ -341,8 +340,8 @@ describe("thin12 publication cleanup and absent parent identity", () => {
       const bytes = await bytesAt(MP3);
       expectThrows(
         () => commitBytesSync(target, bytes, expectation),
-        FileOperationError,
-        "parent directory",
+        "ENVIRONMENT",
+        "which file this is",
       );
       expect(
         existsSync(target),

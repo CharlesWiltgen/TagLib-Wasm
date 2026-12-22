@@ -18,7 +18,8 @@ import type {
 import type { OpenedFileIdentity } from "../wasi-fs-provider.ts";
 import type { WasiModule } from "./types.ts";
 import { taglibError } from "../../errors/base.ts";
-import { changedWhileRead, getFileSize } from "../../utils/file.ts";
+import { changedWhileRead } from "../../errors/file-error.ts";
+import { getFileSize } from "../../utils/file.ts";
 import {
   sameFileVersion,
   type FileIdentity,

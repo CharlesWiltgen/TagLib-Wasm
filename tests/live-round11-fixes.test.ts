@@ -24,7 +24,6 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import {
@@ -608,11 +607,7 @@ describe("opaque ID3v2 frames are never silently degraded", () => {
         expect(file.getId3v2Frames("TIT2")[0].data).toStrictEqual(
           encryptedBody,
         );
-        expectThrows(
-          () => file.save(),
-          FileOperationError,
-          "cannot be preserved",
-        );
+        expectThrows(() => file.save(), "SAVE_REFUSED", "cannot be preserved");
         expect(
           file.isValid(),
           `${backend}: a refused save keeps the live handle valid`,

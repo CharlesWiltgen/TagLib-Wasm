@@ -120,7 +120,7 @@ export interface AudioFile {
     removeMP4Item(key: string): void;
     removePictures(): void;
     removeProperty(key: string): void;
-    save(options?: SaveOptions): boolean;
+    save(options?: SaveOptions): true;
     saveToFile(path?: string, options?: SaveOptions): Promise<void>;
     setBext(bext: BroadcastAudioExtension): void;
     setBextData(data: Uint8Array | null): void;
@@ -158,7 +158,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // (undocumented)
     mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
     // (undocumented)
-    save(options?: SaveOptions): boolean;
+    save(options?: SaveOptions): true;
     // (undocumented)
     saveToFile(path?: string, options?: SaveOptions): Promise<void>;
 }
@@ -975,6 +975,8 @@ export type SaveRefusal =
 "partial-load"
 /** The file was opened from data or a name, so there is no path to save to. */
 | "no-path"
+/** A `saveToFile()` of this file is not finished. */
+| "save-in-progress"
 /** The file holds something that would be lost or damaged by a save. */
 | "unsafe-content";
 

@@ -8,7 +8,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -27,13 +26,13 @@ describe("recording identity for readback", () => {
         await writeFile(source, replacement);
         expectThrows(
           () => file.getFileBuffer(),
-          FileOperationError,
-          "changed since it was opened",
+          "FILE_CHANGED",
+          "changed before it was read",
         );
         await expectRejects(
           () => file.mediaChecksum(),
-          FileOperationError,
-          "changed since it was opened",
+          "FILE_CHANGED",
+          "changed before it was read",
         );
         expect(file.tag().title).toStrictEqual("Kiss");
       } finally {

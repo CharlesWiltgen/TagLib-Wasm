@@ -10,7 +10,6 @@ import type {
   WasiFileHandle,
   WasiOpenOptions,
 } from "./wasi-fs-provider.ts";
-import { FileOperationError } from "../errors/classes.ts";
 import { identityFromStat } from "../utils/file-identity.ts";
 
 type NodeFs = typeof import("node:fs");
@@ -53,7 +52,7 @@ function createNodeFileHandle(fs: NodeFs, fd: number): WasiFileHandle {
         next = stat.size + offset;
       }
       if (next < 0) {
-        throw new FileOperationError("read", `Invalid seek position: ${next}`);
+        throw new RangeError(`Invalid seek position: ${next}`);
       }
       position = next;
       return position;

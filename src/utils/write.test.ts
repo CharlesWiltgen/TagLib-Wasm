@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vite-plus/test";
-import { EnvironmentError, FileOperationError } from "../errors/classes.ts";
+import { noFileSystem } from "../errors/file-error.ts";
 import {
   _resetPlatformIO,
   _setPlatformIOForTesting,
@@ -23,33 +23,25 @@ afterEach(() => {
 });
 
 describe("writeFileData", () => {
-  it("wraps a provider failure in FileOperationError", async () => {
+  it("gives a failure of the system the code of a file error", async () => {
     _setPlatformIOForTesting(
       ioWithWrite(async () => {
         throw new Error("disk full");
       }),
     );
 
-    let thrown: unknown;
-    try {
-      await writeFileData("/music/song.mp3", new Uint8Array([1]));
-    } catch (error) {
-      thrown = error;
-    }
-
-    expect(thrown).toBeInstanceOf(FileOperationError);
-    if (!(thrown instanceof FileOperationError)) return;
-    expect(thrown.operation).toStrictEqual("write");
-    expect(thrown.path).toStrictEqual("/music/song.mp3");
-    expect(thrown.message.includes("disk full")).toStrictEqual(true);
+    await expect(
+      writeFileData("/music/song.mp3", new Uint8Array([1])),
+    ).rejects.toMatchObject({
+      code: "IO_FAILED",
+      operation: "write",
+      path: "/music/song.mp3",
+      message: expect.stringContaining("disk full") as string,
+    });
   });
 
-  it("passes EnvironmentError through unchanged", async () => {
-    const passthrough = new EnvironmentError(
-      "browser",
-      "does not support filesystem operations",
-      "filesystem access",
-    );
+  it("passes an error of our own through unchanged", async () => {
+    const passthrough = noFileSystem("write");
     _setPlatformIOForTesting(
       ioWithWrite(async () => {
         throw passthrough;

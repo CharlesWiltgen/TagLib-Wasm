@@ -28,7 +28,6 @@ import type { TagLibError } from "../src/errors.ts";
 import { readMediaChecksum, setBufferMode } from "../src/simple/index.ts";
 import { TagLib } from "../src/taglib.ts";
 import { loadUnifiedTagLibModule } from "../src/runtime/unified-loader/index.ts";
-import { FileOperationError, InvalidFormatError } from "../src/errors.ts";
 import { HAS_WASI } from "./backend-adapter.ts";
 
 const TEMP_DIR = await mkdtemp(join(tmpdir(), "taglib-j9ld-"));

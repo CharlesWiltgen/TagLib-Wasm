@@ -1,12 +1,16 @@
-import { EnvironmentError, FileOperationError } from "../errors.ts";
-import { type TagLibError, taglibError } from "../errors/base.ts";
-import { fileError, isFileNotFound } from "../errors/file-error.ts";
+import type { TagLibError } from "../errors/base.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import {
+  fileError,
+  identityUnavailable,
+  isFileNotFound,
+  noFileSystem,
+} from "../errors/file-error.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { isDeno } from "../runtime/detector.ts";
 import { getNodeFsSync, nodeRealpathSync } from "./node-fs.ts";
 import { isWindowsPlatform, joinHostPath, type PathPlatform } from "./path.ts";
 import {
-  FileIdentityChangedError,
   identityFromStat,
   sameFileIdentity,
   sameFileVersion,
@@ -28,14 +32,11 @@ function cwdDriveOf(cwd: string | undefined): string | undefined {
   return drive === undefined ? undefined : drive.toUpperCase();
 }
 
-function unresolvableWindowsPath(
-  path: string,
-  reason: string,
-): FileOperationError {
-  return new FileOperationError(
-    "read",
-    `Cannot bind relative path: ${reason}. Use a fully qualified path`,
-    path,
+function unresolvableWindowsPath(path: string, reason: string): TagLibError {
+  return invalidArgument(
+    "path",
+    `The relative path cannot be resolved, because ${reason}. Use a full path`,
+    { path },
   );
 }
 
@@ -113,7 +114,9 @@ export function bindPath<T>(input: T): T {
 }
 
 /** Result of binding one batch input without letting a throw escape the map. */
-export type PathBinding<T> = { readonly bound: T } | { readonly error: Error };
+export type PathBinding<T> =
+  | { readonly bound: T }
+  | { readonly error: TagLibError };
 
 /**
  * Synchronously bind a batch input, capturing an unresolvable path as a
@@ -124,9 +127,7 @@ export function bindPathSafely<T>(input: T): PathBinding<T> {
   try {
     return { bound: bindPath(input) };
   } catch (cause) {
-    return {
-      error: cause instanceof Error ? cause : new Error(String(cause)),
-    };
+    return { error: fileError(cause, { operation: "open" }) };
   }
 }
 
@@ -150,24 +151,25 @@ export async function readFileAcquisition(
     return { data: new Uint8Array(file), identity: undefined };
   }
   if (typeof File !== "undefined" && file instanceof File) {
-    return {
-      data: new Uint8Array(await file.arrayBuffer()),
-      identity: undefined,
-    };
+    try {
+      const data = new Uint8Array(await file.arrayBuffer());
+      return { data, identity: undefined };
+    } catch (error) {
+      throw fileError(error, { operation: "read" });
+    }
   }
   if (typeof file === "string") {
     try {
       return await getPlatformIO().readFile(file, expectedIdentity);
     } catch (error) {
-      if (error instanceof FileIdentityChangedError) throw error;
       throw fileError(error, { operation: "read", path: file });
     }
   }
 
-  const inputType = Object.prototype.toString.call(file);
-  throw new FileOperationError(
-    "read",
-    `Invalid file input type: ${inputType}. Expected string path, Uint8Array, ArrayBuffer, or File object.`,
+  throw invalidArgument(
+    "file",
+    `The file is a path, a Uint8Array, an ArrayBuffer or a File: got ${Object.prototype.toString.call(file)}`,
+    { operation: "read" },
   );
 }
 
@@ -220,14 +222,13 @@ export function resolveFileIdentity(path: string): FileIdentity | undefined {
 
 /** Capture a path's identity, refusing when the platform cannot report one. */
 export function requireFileIdentity(path: string): FileIdentity {
-  const identity = resolveFileIdentity(path);
-  if (identity === undefined) {
-    throw new FileOperationError(
-      "read",
-      `Cannot establish the file identity for ${path}`,
-      path,
-    );
+  let identity: FileIdentity | undefined;
+  try {
+    identity = statIdentity(path);
+  } catch (error) {
+    throw fileError(error, { operation: "open", path });
   }
+  if (identity === undefined) throw identityUnavailable(path, "open");
   return identity;
 }
 
@@ -274,7 +275,7 @@ export function readFileIdentitySync(
     try {
       file = deno.openSync(path, { read: true });
     } catch (error) {
-      throw new FileOperationError("read", (error as Error).message, path);
+      throw fileError(error, { operation: "read", path });
     }
     try {
       const before = identityFromStat(file.statSync() as FileStatSnapshot);
@@ -292,19 +293,14 @@ export function readFileIdentitySync(
       verifyDescriptorAfter(path, expected, before, after);
       return concatChunks(chunks, total);
     } catch (error) {
-      if (error instanceof FileIdentityChangedError) throw error;
-      throw new FileOperationError("read", (error as Error).message, path);
+      throw fileError(error, { operation: "read", path });
     } finally {
       file.close();
     }
   }
   const fs = getNodeFsSync() as unknown as NodeSyncReadFs | null;
   if (fs === null) {
-    throw new FileOperationError(
-      "read",
-      "node:fs is unavailable in this runtime: cannot read file data from disk",
-      path,
-    );
+    throw noFileSystem("read", undefined, path);
   }
   let fd: number | undefined;
   try {
@@ -320,8 +316,7 @@ export function readFileIdentitySync(
     verifyDescriptorAfter(path, expected, before, after);
     return new Uint8Array(data);
   } catch (error) {
-    if (error instanceof FileIdentityChangedError) throw error;
-    throw new FileOperationError("read", (error as Error).message, path);
+    throw fileError(error, { operation: "read", path });
   } finally {
     if (fd !== undefined) {
       try {
@@ -386,7 +381,8 @@ export type TargetRelation =
       readonly identity?: FileIdentity;
       exists: boolean;
     }
-  | { readonly relation: "indeterminate"; readonly reason: string };
+  /** `error` says why. */
+  | { readonly relation: "indeterminate"; readonly error: TagLibError };
 
 type PathProbe =
   | { readonly exists: false }
@@ -415,7 +411,7 @@ export function resolveTargetRelation(
   if (sourcePath !== undefined && sourceIdentity === undefined) {
     return {
       relation: "indeterminate",
-      reason: `cannot establish the file identity for ${sourcePath}`,
+      error: identityUnavailable(sourcePath, "save"),
     };
   }
   let probe: PathProbe;
@@ -424,7 +420,7 @@ export function resolveTargetRelation(
   } catch (error) {
     return {
       relation: "indeterminate",
-      reason: error instanceof Error ? error.message : String(error),
+      error: fileError(error, { operation: "save", path: targetPath }),
     };
   }
   const sourceIsTarget =
@@ -443,7 +439,7 @@ export function resolveTargetRelation(
     // verified against a later replacement: refuse instead of guessing.
     return {
       relation: "indeterminate",
-      reason: `cannot establish the file identity for ${targetPath}`,
+      error: identityUnavailable(targetPath, "save"),
     };
   }
   if (
@@ -458,25 +454,6 @@ export function resolveTargetRelation(
     return { relation: "same", identity, exists: true };
   }
   return { relation: "different", identity, exists: true };
-}
-
-/** The one "source changed underneath the handle" error for full saves. */
-export function changedSinceOpenedError(path: string): FileOperationError {
-  return new FileOperationError(
-    "write",
-    `${path} changed since it was opened. Nothing was written`,
-    path,
-  );
-}
-
-/** The one error of a file that another program changed while it was opened. */
-export function changedWhileRead(path: string, cause?: unknown): TagLibError {
-  return taglibError(
-    "FILE_CHANGED",
-    "It changed while it was being read",
-    {},
-    { operation: "open", path, cause },
-  );
 }
 
 /** Header/footer bytes and total size from the same verified descriptor. */
@@ -495,17 +472,12 @@ export async function readPartialFileAcquisition(
 ): Promise<PartialFileAcquisition> {
   const io = getPlatformIO();
   if (!io.readPartial) {
-    throw new EnvironmentError(
-      "current runtime",
-      "does not support partial file reading",
-      "filesystem access with seek support",
-    );
+    throw noFileSystem("read", "It cannot read a part of a file");
   }
 
   try {
     return await io.readPartial(path, headerSize, footerSize, expectedIdentity);
   } catch (error) {
-    if (error instanceof FileIdentityChangedError) throw error;
     throw fileError(error, { operation: "read", path });
   }
 }

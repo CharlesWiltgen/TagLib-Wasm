@@ -285,8 +285,6 @@ private:
     bool partial = false;
     // Whether the last setPictures() changed anything.
     bool lastWriteChanged_ = false;
-    // A pre-write save refusal, read by JS after save() returns false.
-    std::string lastSaveError_;
     // Filename hint for selection (taglib_select.h); a reparse or settle keeps
     // the established class instead of selecting again.
     std::string nameHint;
@@ -314,9 +312,6 @@ private:
 public:
     FileHandle() = default;
 
-    /** Why the last save was refused before writing, or "". */
-    std::string lastSaveError() const { return lastSaveError_; }
-    
     bool loadFromBufferNamed(const val& jsBuffer,
                              const std::string& pathHint) {
         nameHint = pathHint;
@@ -461,17 +456,11 @@ public:
         format = TL_FORMAT_AUTO;
     }
 
-    bool save() { return save_with_id3_options(4, 3); }
-
-    bool saveWithId3Options(int version, int id3v1Mode) {
-        return save_with_id3_options(version, id3v1Mode);
-    }
-
-    bool save_with_id3_options(int version, int id3v1Mode) {
+    void saveWithId3Options(int version, int id3v1Mode) {
+        requireValid();
         // A partial handle holds only its windows: the JS layer cannot save it
         // natively and replays recorded edits on a fresh full handle instead.
-        lastSaveError_.clear();
-        if (!fileRef || partial || !stream) return false;
+        if (partial || !stream) fail(TL_ERROR_SAVE_FAILED);
         taglib_live::SaveOptions options;
         options.id3v2Version = version;
         options.id3v1Mode = id3v1Mode;
@@ -479,15 +468,12 @@ public:
             taglib_live::save_live_file(
                 fileRef, options,
                 [this]() { return reloadAfterSave(); });
-        if (outcome.status == taglib_live::LiveSaveStatus::Saved) {
-            return true;
-        }
+        if (outcome.status == taglib_live::LiveSaveStatus::Saved) return;
         if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
-            lastSaveError_ = outcome.message;
-            return false;
+            fail(TL_ERROR_SAVE_REFUSED, outcome.message.c_str());
         }
         invalidate();
-        return false;
+        fail(TL_ERROR_SAVE_FAILED);
     }
     
     
@@ -1237,9 +1223,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("loadPartialLike", &FileHandle::loadPartialLike)
         .function("loadPartial", &FileHandle::loadPartial)
         .function("loadPartialNamed", &FileHandle::loadPartialNamed)
-        .function("lastSaveError", &FileHandle::lastSaveError)
         .function("isValid", &FileHandle::isValid)
-        .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
         .function("invalidate", &FileHandle::invalidate)
         .function("getFormat", &FileHandle::getFormat)

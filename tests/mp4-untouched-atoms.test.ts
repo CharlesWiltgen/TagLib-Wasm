@@ -5,6 +5,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
+import { expectThrows } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import fc from "fast-check";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
@@ -253,7 +254,7 @@ describe("an edit leaves the bytes of every other M4A atom", () => {
       for (let i = 0; i < 150; i++) {
         const file = await tl.open(broken.slice());
         file.setProperty("title", "New");
-        expect(file.save()).toBe(false);
+        expectThrows(() => file.save(), "SAVE_FAILED");
         file.dispose();
       }
       expect(atomsIn(await saved(good)).length).toBeGreaterThan(0);
