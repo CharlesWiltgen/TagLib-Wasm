@@ -22,7 +22,7 @@ import {
   openWasiPath,
 } from "./open-audio-file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
-import { noteDestination, noteEdit } from "../utils/save-destinations.ts";
+import { editInTurn, noteDestination } from "../utils/save-destinations.ts";
 import {
   captureDestinationExpectation,
   type PublishExpectation,
@@ -272,10 +272,7 @@ export class TagLib {
     options?: PropertyWriteOptions,
   ): Promise<TagWriteResult> {
     const bound = resolveAbsolutePath(path);
-    const { destination, inTurn } = noteEdit(
-      captureDestinationExpectation(bound),
-    );
-    return inTurn(async () => {
+    return editInTurn([bound], async (destination) => {
       const file = await openWithDestinationExpectation(
         this,
         bound,
@@ -313,22 +310,21 @@ export class TagLib {
     // the source await would otherwise follow a cwd change to another file.
     const boundSource = resolveAbsolutePath(sourcePath);
     const boundDest = resolveAbsolutePath(destPath);
-    // Capture the destination's generation (or absence + parent identity)
+    // The destination's generation (or absence + parent identity) is captured
     // before the first await: a destination created or retargeted while the
     // source opens must be refused by publication, not overwritten.
-    const destination = noteDestination(
-      captureDestinationExpectation(boundDest),
-    );
-    // A partial source can save-as to a different destination: saveToFile
-    // re-reads the complete source and replays the accepted edits.
-    const file = await this.open(boundSource);
-    try {
-      const notStored = mergeTagUpdates(file, tags, options);
-      await saveToDestination(file, boundDest, destination);
-      return { notStored };
-    } finally {
-      file.dispose();
-    }
+    return editInTurn([boundSource, boundDest], async (_, destination) => {
+      // A partial source can save-as to a different destination: saveToFile
+      // re-reads the complete source and replays the accepted edits.
+      const file = await this.open(boundSource);
+      try {
+        const notStored = mergeTagUpdates(file, tags, options);
+        await saveToDestination(file, boundDest, destination);
+        return { notStored };
+      } finally {
+        file.dispose();
+      }
+    });
   }
 
   /** Returns the taglib-wasm version with embedded TagLib version. */

@@ -32,8 +32,17 @@ import {
   type FileContent,
 } from "../src/utils/publish.ts";
 import { TagLibError } from "../src/errors.ts";
-import { importCoverArt } from "../src/file-utils/index.ts";
-import { applyTagsToFile, readTags, writeTagsBatch } from "../src/simple.ts";
+import {
+  copyCoverArt,
+  importCoverArt,
+  importPictureWithType,
+} from "../src/file-utils/index.ts";
+import {
+  applyPictures,
+  applyTagsToFile,
+  clearTags,
+  writeTagsBatch,
+} from "../src/simple.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
@@ -672,41 +681,141 @@ for (const backend of BACKENDS) {
         expect(await titleAt(fresh)).toBe("Queued");
       }));
 
-    it("makes every edit of one file that is asked for at the same time", () =>
-      inFolder(async (dir) => {
+    describe("edits asked for at the same time", () => {
+      type Edit = readonly [
+        name: string,
+        run: (song: string, other: string, art: string) => Promise<unknown>,
+        shows: string,
+      ];
+      const edits: Edit[] = [
+        ["applyTagsToFile", (p) => applyTagsToFile(p, { title: "T" }), "title"],
+        [
+          "updateFile",
+          async (p) => shared.updateFile(p, { album: "A" }),
+          "album",
+        ],
+        [
+          "writeTagsBatch",
+          (p) => writeTagsBatch([{ path: p, tags: { comment: "C" } }]),
+          "comment",
+        ],
+        [
+          "importPictureWithType",
+          (p, _, art) => importPictureWithType(p, art, "BackCover"),
+          "BackCover",
+        ],
+        [
+          "importPictureWithType, another type",
+          (p, _, art) => importPictureWithType(p, art, "Artist"),
+          "Artist",
+        ],
+      ];
+      let shared: TagLib;
+      const shown = async (path: string) => {
+        const file = await shared.open(await readFile(path));
+        try {
+          const { title, album, comment } = file.tag();
+          return [
+            title === "T" && "title",
+            album === "A" && "album",
+            comment === "C" && "comment",
+            ...file.getPictures().map(({ type }) => type),
+          ].filter(Boolean);
+        } finally {
+          file.dispose();
+        }
+      };
+      const start = async (dir: string) => {
         await useSimpleBackend(backend === "emscripten");
-        const taglib = await TagLib.initialize({ forceWasmType: backend });
-        const [path, art] = [join(dir, "song.mp3"), join(dir, "art.png")];
-        await writeFile(path, await bytesAt(MP3));
+        shared = await TagLib.initialize({ forceWasmType: backend });
+        const [song, other, art] = ["song.mp3", "other.mp3", "art.png"].map(
+          (name) => join(dir, name),
+        ) as [string, string, string];
+        const clean = await clearTags(await bytesAt(MP3));
+        await writeFile(song, await applyPictures(clean, []));
+        await writeFile(other, await applyPictures(clean, []));
         await writeFile(art, TEST_PICTURES.frontCover.data);
-        const outcomes = await Promise.allSettled([
-          applyTagsToFile(path, { title: "One" }),
-          applyTagsToFile(join(dir, ".", "song.mp3"), { artist: "Two" }),
-          applyTagsToFile(path, { year: Number.NaN }),
-          taglib.updateFile(path, { album: "Three" }),
-          importCoverArt(path, art),
-          writeTagsBatch([
-            { path, tags: { comment: "Five" } },
-            { path, tags: { genre: "Six" } },
-          ]),
-          applyTagsToFile(path, { composer: "Seven" }),
-        ]);
-        expect(outcomes.map(({ status }) => status)).toStrictEqual([
-          "fulfilled",
-          "fulfilled",
-          "rejected",
-          ...Array.from({ length: 4 }, () => "fulfilled"),
-        ]);
-        const { title, artist, album, comment, genre, composer, pictures } =
-          await readTags(path);
-        expect([
-          [title, artist, album, comment, genre, composer].flat(),
-          pictures?.map(({ data }) => data),
-        ]).toStrictEqual([
-          ["One", "Two", "Three", "Five", "Six", "Seven"],
-          [TEST_PICTURES.frontCover.data],
-        ]);
-      }));
+        return [song, other, art] as const;
+      };
+
+      it("all reach the file, whichever two they are", () =>
+        inFolder(async (dir) => {
+          const lost: string[] = [];
+          for (const [first, runFirst, one] of edits) {
+            for (const [second, runSecond, two] of edits) {
+              const files = await start(await mkdtemp(join(dir, "pair-")));
+              const outcomes = await Promise.allSettled([
+                runFirst(...files),
+                runSecond(...files),
+              ]);
+              const now = await shown(files[0]);
+              if (
+                outcomes.some(({ status }) => status === "rejected") ||
+                ![one, two].every((name) => now.includes(name))
+              )
+                lost.push(`${first} and ${second}`);
+            }
+          }
+          expect(lost).toStrictEqual([]);
+        }));
+
+      it("give what they give one after the other, also between two files", () =>
+        inFolder(async (dir) => {
+          const [song, other, art] = await start(dir);
+          const copy = join(dir, "copy.mp3");
+          await Promise.all([
+            importCoverArt(song, art),
+            copyCoverArt(song, other),
+            applyTagsToFile(other, { title: "T" }),
+            shared.copyWithTags(other, copy, { album: "A" }),
+            applyTagsToFile(copy, { comment: "C" }),
+            importPictureWithType(song, art, "BackCover"),
+          ]);
+          expect([
+            await shown(song),
+            await shown(other),
+            await shown(copy),
+          ]).toStrictEqual([
+            ["FrontCover", "BackCover"],
+            ["title", "FrontCover"],
+            ["title", "album", "comment", "FrontCover"],
+          ]);
+        }));
+
+      it("copies in both directions end", () =>
+        inFolder(async (dir) => {
+          const [song, other, art] = await start(dir);
+          await importCoverArt(song, art);
+          expect(
+            await Promise.all([
+              copyCoverArt(song, other),
+              copyCoverArt(other, song),
+              copyCoverArt(song, song),
+            ]),
+          ).toStrictEqual([1, 1, 1]);
+        }));
+
+      it("one that fails before its turn does not hold up the next", () =>
+        inFolder(async (dir) => {
+          const [song, , art] = await start(dir);
+          const outcomes = await Promise.allSettled([
+            importCoverArt(song, join(dir, "none.png")),
+            importCoverArt(song, join(dir, "folder.txt")),
+            copyCoverArt(join(dir, "none.mp3"), song),
+            writeTagsBatch([{ path: song, tags: { title: "T" } }], {
+              signal: AbortSignal.abort(),
+            }),
+            importPictureWithType(song, art, "BackCover"),
+          ]);
+          expect([
+            outcomes.map(({ status }) => status),
+            await shown(song),
+          ]).toStrictEqual([
+            [...Array.from({ length: 4 }, () => "rejected"), "fulfilled"],
+            ["BackCover"],
+          ]);
+        }));
+    });
 
     it("goes on with the next entry of a file whose save in a batch stopped partway", () =>
       inFolder(async (dir) => {

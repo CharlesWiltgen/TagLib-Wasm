@@ -1,10 +1,10 @@
 import type { Picture } from "../types.ts";
 import { coverOf } from "../simple/picture-operations.ts";
 import {
-  editFileInTurn,
-  withAudioFileWithIdentity,
+  withAudioFileSaveToFile,
+  withNotedAudioFile,
 } from "../simple/with-audio-file.ts";
-import { noteEdit } from "../utils/save-destinations.ts";
+import { editInTurn } from "../utils/save-destinations.ts";
 import {
   readFileData,
   requireFileIdentity,
@@ -41,29 +41,30 @@ export async function copyCoverArt(
   // source retarget while TagLib initializes cannot supply another file's art.
   const boundSource = resolveAbsolutePath(sourcePath);
   const boundTarget = resolveAbsolutePath(targetPath);
-  const sourceIdentity = requireFileIdentity(boundSource);
-  const identity = requireFileIdentity(boundTarget);
-  // Open the source by path (filename hint preserved) while verifying its
-  // descriptor against the generation captured above; anonymous buffer bytes
-  // would lose extension-assisted parsing and materialize the source on WASI.
-  const pictures = await withAudioFileWithIdentity(
-    boundSource,
-    sourceIdentity,
-    (audioFile) => audioFile.getPictures(),
-    { partial: false },
-  );
-  const copied = options.copyAll ? pictures : asFrontCover(coverOf(pictures));
-  if (copied.length === 0) return 0;
-  let held = 0;
-  await editFileInTurn(
-    boundTarget,
-    (audioFile) => {
-      audioFile.setPictures(copied);
-      held = audioFile.getPictures().length;
-    },
-    noteEdit({ kind: "existing", identity }),
-  );
-  return held;
+  requireFileIdentity(boundSource);
+  requireFileIdentity(boundTarget);
+  return editInTurn([boundSource, boundTarget], async (source, target) => {
+    // Open the source by path (filename hint preserved); anonymous buffer bytes would
+    // lose extension-assisted parsing and materialize the source on WASI.
+    const pictures = await withNotedAudioFile(
+      boundSource,
+      source,
+      (audioFile) => audioFile.getPictures(),
+      { partial: false },
+    );
+    const copied = options.copyAll ? pictures : asFrontCover(coverOf(pictures));
+    if (copied.length === 0) return 0;
+    let held = 0;
+    await withAudioFileSaveToFile(
+      boundTarget,
+      (audioFile) => {
+        audioFile.setPictures(copied);
+        held = audioFile.getPictures().length;
+      },
+      target,
+    );
+    return held;
+  });
 }
 
 function asFrontCover(cover: Picture | undefined): Picture[] {

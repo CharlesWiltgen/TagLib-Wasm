@@ -1,3 +1,4 @@
+import { editInTurn } from "../utils/save-destinations.ts";
 import type {
   AudioFileInput,
   AudioProperties,
@@ -21,7 +22,7 @@ import { getTagLib } from "./config.ts";
 import {
   withAudioFile,
   withAudioFileSave,
-  editFileInTurn,
+  withAudioFileSaveToFile,
 } from "./with-audio-file.ts";
 
 /**
@@ -112,9 +113,16 @@ export async function applyTagsToFile(
   }
 
   let notStored: string[] = [];
-  await editFileInTurn(resolveAbsolutePath(file), (audioFile) => {
-    notStored = mergeTagUpdates(audioFile, tags, options);
-  });
+  const bound = resolveAbsolutePath(file);
+  await editInTurn([bound], (destination) =>
+    withAudioFileSaveToFile(
+      bound,
+      (audioFile) => {
+        notStored = mergeTagUpdates(audioFile, tags, options);
+      },
+      destination,
+    ),
+  );
   return { notStored };
 }
 

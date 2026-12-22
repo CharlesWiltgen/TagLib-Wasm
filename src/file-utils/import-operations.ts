@@ -1,6 +1,6 @@
 import type { Picture, PictureType } from "../types.ts";
-import { editFileInTurn } from "../simple/with-audio-file.ts";
-import { noteEdit } from "../utils/save-destinations.ts";
+import { withAudioFileSaveToFile } from "../simple/with-audio-file.ts";
+import { editInTurn } from "../utils/save-destinations.ts";
 import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import {
   readFileData,
@@ -10,6 +10,13 @@ import {
 import { writeFileData } from "../utils/write.ts";
 import { detectMimeType } from "./mime-detection.ts";
 import { basename } from "../utils/path.ts";
+import type { AudioFile } from "../taglib/audio-file-interface.ts";
+
+type PictureImport = {
+  type: PictureType;
+  mimeType?: string | undefined;
+  description?: string | undefined;
+};
 
 /**
  * Import cover art from an image file to an audio file
@@ -36,28 +43,14 @@ export async function importCoverArt(
     description?: string;
   } = {},
 ): Promise<void> {
-  // Bind both paths and capture BOTH generations before the first await so
-  // neither the target nor the image source can be swapped mid-operation.
-  const boundAudio = resolveAbsolutePath(audioPath);
-  const boundImage = resolveAbsolutePath(imagePath);
-  const identity = requireFileIdentity(boundAudio);
-  const imageIdentity = requireFileIdentity(boundImage);
-  const imageData = await readFileData(boundImage, imageIdentity);
-  const mimeType = detectMimeType(boundImage, options.mimeType);
-
-  await editFileInTurn(
-    boundAudio,
-    (audioFile) => {
-      audioFile.setPictures([
-        {
-          mimeType,
-          data: imageData,
-          type: "FrontCover",
-          description: "Front Cover",
-        },
-      ]);
+  const { mimeType } = options;
+  await importPicture(
+    audioPath,
+    imagePath,
+    { type: "FrontCover", description: "Front Cover", mimeType },
+    (audioFile, picture) => {
+      audioFile.setPictures([picture]);
     },
-    noteEdit({ kind: "existing", identity }),
   );
 }
 
@@ -93,32 +86,44 @@ export async function importPictureWithType(
     description?: string;
   } = {},
 ): Promise<void> {
+  // Native targeted replace preserves untouched entries' native fields
+  // (FLAC/Xiph geometry, depth, palette) instead of rebuilding from the
+  // lossy public picture projection.
+  await importPicture(
+    audioPath,
+    imagePath,
+    { ...options, type },
+    replaceAudioFilePictureByType,
+  );
+}
+
+async function importPicture(
+  audioPath: string,
+  imagePath: string,
+  { mimeType, type, description }: PictureImport,
+  apply: (audioFile: AudioFile, picture: Picture) => void,
+): Promise<void> {
+  // Bind both paths and capture BOTH generations before the first await so
+  // neither the target nor the image source can be swapped mid-operation.
   const boundAudio = resolveAbsolutePath(audioPath);
   const boundImage = resolveAbsolutePath(imagePath);
-  const identity = requireFileIdentity(boundAudio);
+  requireFileIdentity(boundAudio);
   const imageIdentity = requireFileIdentity(boundImage);
-  const imageData = await readFileData(boundImage, imageIdentity);
-  const mimeType = detectMimeType(boundImage, options.mimeType);
-
-  const picture: Picture = {
-    mimeType,
-    data: imageData,
-    type,
-    ...(options.description !== undefined
-      ? { description: options.description }
-      : {}),
-  };
-
-  await editFileInTurn(
-    boundAudio,
-    (audioFile) => {
-      // Native targeted replace preserves untouched entries' native fields
-      // (FLAC/Xiph geometry, depth, palette) instead of rebuilding from the
-      // lossy public picture projection.
-      replaceAudioFilePictureByType(audioFile, picture);
-    },
-    noteEdit({ kind: "existing", identity }),
-  );
+  await editInTurn([boundAudio], async (destination) => {
+    const picture: Picture = {
+      data: await readFileData(boundImage, imageIdentity),
+      mimeType: detectMimeType(boundImage, mimeType),
+      type,
+      ...(description !== undefined ? { description } : {}),
+    };
+    await withAudioFileSaveToFile(
+      boundAudio,
+      (audioFile) => {
+        apply(audioFile, picture);
+      },
+      destination,
+    );
+  });
 }
 
 /**

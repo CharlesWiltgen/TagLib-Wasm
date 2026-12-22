@@ -5,15 +5,9 @@ import type { FileIdentity } from "../utils/file-identity.ts";
 import {
   openPrivateBufferWithHint,
   openWithDestinationExpectation,
-  openWithExpectedIdentity,
 } from "../taglib/taglib-class.ts";
 import { saveToDestination } from "../taglib/audio-file-impl.ts";
-import { captureDestinationExpectation } from "../utils/publish.ts";
-import {
-  type FileEdit,
-  noteEdit,
-  type SaveDestination,
-} from "../utils/save-destinations.ts";
+import type { SaveDestination } from "../utils/save-destinations.ts";
 import { getTagLib } from "./config.ts";
 
 async function usingAudioFile<T>(
@@ -40,20 +34,19 @@ export async function withAudioFile<T>(
 }
 
 /**
- * Open a bound path through the normal path-opening route while verifying the
- * opened descriptor against a generation captured before the first await.
+ * Opens a file that was noted before the first await, and only that version of it.
  */
-export async function withAudioFileWithIdentity<T>(
+export async function withNotedAudioFile<T>(
   boundPath: string,
-  expectedIdentity: FileIdentity,
+  noted: SaveDestination,
   fn: (audioFile: AudioFile) => T | Promise<T>,
   options?: OpenOptions,
 ): Promise<T> {
   const taglib = await getTagLib();
-  const audioFile = await openWithExpectedIdentity(
+  const audioFile = await openWithDestinationExpectation(
     taglib,
     boundPath,
-    expectedIdentity,
+    noted.expectation(),
     options,
   );
   return usingAudioFile(audioFile, fn);
@@ -104,25 +97,8 @@ export async function withAudioFileSaveToFile(
   fn: (audioFile: AudioFile) => unknown,
   destination: SaveDestination,
 ): Promise<void> {
-  const taglib = await getTagLib();
-  const audioFile = await openWithDestinationExpectation(
-    taglib,
-    bound,
-    destination.expectation(),
-  );
-  return usingAudioFile(audioFile, async (audioFile) => {
+  return withNotedAudioFile(bound, destination, async (audioFile) => {
     await fn(audioFile);
     await saveToDestination(audioFile, bound, destination);
   });
-}
-
-/** Edits a file in place, after the edits of it that are under way. `fn` is our own code. */
-export function editFileInTurn(
-  bound: string,
-  fn: (audioFile: AudioFile) => unknown,
-  { destination, inTurn }: FileEdit = noteEdit(
-    captureDestinationExpectation(bound),
-  ),
-): Promise<void> {
-  return inTurn(() => withAudioFileSaveToFile(bound, fn, destination));
 }

@@ -6,7 +6,10 @@
  * anybody else still makes the save fail.
  */
 import { type FileIdentity, fileKey } from "./file-identity.ts";
-import type { PublishExpectation } from "./publish.ts";
+import {
+  captureDestinationExpectation,
+  type PublishExpectation,
+} from "./publish.ts";
 
 /** A save's file, as noted when the save was called. */
 export type SaveDestination = {
@@ -56,47 +59,67 @@ export function createSaveDestinations(): (
 export const noteDestination = (captured: PublishExpectation) =>
   createSaveDestinations()(captured);
 
-/** An edit of a whole file: open, change and save. Dispose of one that never gets its turn. */
+/**
+ * An edit of whole files: open, change and save. Its place in the queue is taken when it is
+ * noted, so later edits of its files wait until it has run or was disposed of.
+ */
 export type FileEdit = Disposable & {
-  readonly destination: SaveDestination;
-  /** Runs `edit` once the edits of this file that were started before have ended. */
+  readonly destinations: readonly SaveDestination[];
+  /** Runs `edit` once the edits of these files that were noted before have ended. */
   readonly inTurn: <T>(edit: () => Promise<T>) => Promise<T>;
 };
 
 /** The edits of one file, from the first that is noted until the last has ended. */
 type Line = {
   open: number;
-  last: Promise<unknown>;
+  last: Promise<void>;
   readonly destinationOf: ReturnType<typeof createSaveDestinations>;
 };
 
-/** Starts a queue of edits. Returns the function that notes the file of its next one. */
+/** Starts a queue of edits. Returns the function that notes the files of its next one. */
 export function createEditQueue(
   lines = new Map<string, Line>(),
-): (captured: PublishExpectation) => FileEdit {
-  return (captured) => {
-    const key = destinationKey(captured);
+): (...captured: readonly PublishExpectation[]) => FileEdit {
+  const lineOf = (key: string) => {
     const line = lines.get(key) ?? {
       open: 0,
       last: Promise.resolve(),
       destinationOf: createSaveDestinations(),
     };
     lines.set(key, line);
-    line.open++;
-    let ended = false;
+    return line;
+  };
+  return (...captured) => {
+    const keys = [...new Set(captured.map(destinationKey))];
+    const before = keys.map((key) => lineOf(key).last);
+    let release = () => {};
+    const ended = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    for (const key of keys) {
+      const line = lineOf(key);
+      line.last = ended;
+      line.open++;
+    }
+    let isOpen = true;
     const end = () => {
-      if (ended) return;
-      ended = true;
-      line.open--;
-      if (line.open === 0) lines.delete(key);
+      if (!isOpen) return;
+      isOpen = false;
+      for (const key of keys) {
+        const line = lineOf(key);
+        line.open--;
+        if (line.open === 0) lines.delete(key);
+      }
+      release();
     };
     return {
-      destination: line.destinationOf(captured),
+      destinations: captured.map((file) =>
+        lineOf(destinationKey(file)).destinationOf(file),
+      ),
       async inTurn(edit) {
-        const current = line.last.then(edit, edit);
-        line.last = current;
         try {
-          return await current;
+          await Promise.all(before);
+          return await edit();
         } finally {
           end();
         }
@@ -107,7 +130,21 @@ export function createEditQueue(
 }
 
 /**
- * Notes the file of an edit that runs no code of the caller. All of those take turns. One
+ * Notes the files of an edit that runs no code of the caller. All of those take turns. One
  * that does must stay out: if that code edited the same file, it would wait for itself.
  */
 export const noteEdit = createEditQueue();
+
+/**
+ * Runs `edit` after the edits of the files at `paths` that were asked for before. Call it
+ * before the first await. `edit` may read some of the files and write others.
+ */
+export async function editInTurn<const P extends readonly string[], T>(
+  paths: P,
+  edit: (...destinations: { [K in keyof P]: SaveDestination }) => Promise<T>,
+): Promise<T> {
+  using noted = noteEdit(...paths.map(captureDestinationExpectation));
+  return await noted.inTurn(() =>
+    edit(...(noted.destinations as { [K in keyof P]: SaveDestination })),
+  );
+}

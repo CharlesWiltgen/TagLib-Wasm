@@ -20,6 +20,7 @@ import {
   createEditQueue,
   type FileEdit,
   noteEdit,
+  type SaveDestination,
 } from "../utils/save-destinations.ts";
 import { writeTagUpdate } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
@@ -60,7 +61,7 @@ type WriteSlot = { readonly index: number; readonly displayPath: string };
 type BoundWriteTarget = {
   boundPath: string;
   slot: WriteSlot;
-  /** The edit, noted at invocation. */
+  /** Noted at invocation. */
   edit: FileEdit;
 };
 
@@ -129,7 +130,7 @@ async function executeWriteBatch<
 >(
   targets: readonly (T | FailedWriteTarget)[],
   options: BatchOptions,
-  writer: (target: T) => Promise<D>,
+  writer: (target: T, destination: SaveDestination) => Promise<D>,
   errorOf: (error: unknown) => TagLibError | E,
 ): Promise<BatchResult<D, TagLibError | E>> {
   // An abort or a failure leaves entries that never get their turn.
@@ -164,10 +165,11 @@ async function executeWriteBatch<
       chunk.map(async (target) => {
         try {
           if ("error" in target) throw target.error;
+          const [destination] = target.edit.destinations;
           const data = await target.edit.inTurn(async () => {
             if (stoppedBy !== undefined) throw stoppedBy.error;
             try {
-              return await writer(target);
+              return await writer(target, destination);
             } catch (error) {
               if (!continueOnError) stoppedBy = { error };
               throw error;
@@ -225,14 +227,14 @@ export async function writeTagsBatch(
   return executeWriteBatch(
     bindWriteTargets(updates),
     options,
-    async ({ boundPath, update, edit }) => {
+    async ({ boundPath, update }, destination) => {
       let notStored: string[] = [];
       await withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
           notStored = writeTagUpdate(audioFile, update, options);
         },
-        edit.destination,
+        destination,
       );
       return { notStored };
     },
@@ -267,11 +269,11 @@ export async function editTagsBatch(
   return executeWriteBatch(
     bindEditTargets(files),
     options,
-    ({ boundPath, slot, edit }) =>
+    ({ boundPath, slot }, destination) =>
       withAudioFileSaveToFile(
         boundPath,
         (audioFile) => mutator(audioFile, slot.displayPath),
-        edit.destination,
+        destination,
       ),
     // What the mutator throws is the caller's own.
     (error) => (error instanceof Error ? error : new Error(String(error))),
