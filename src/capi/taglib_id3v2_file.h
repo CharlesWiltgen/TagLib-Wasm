@@ -58,6 +58,25 @@ inline TagLib::ByteVector read_at(TagLib::File* file, TagLib::offset_t at,
     return file->readBlock(size);
 }
 
+/**
+ * Where the ID3v2 tags (at most 16) at the start of a file end. \a read gives the
+ * bytes at a position.
+ */
+template <typename Read>
+TagLib::offset_t end_of_id3v2_tags(const Read& read) {
+    constexpr int kMaxTags = 16;
+    TagLib::offset_t at = 0;
+    for (int tag = 0; tag < kMaxTags; ++tag) {
+        const TagLib::ByteVector head = read(at, TagLib::ID3v2::Header::size());
+        if (head.size() < TagLib::ID3v2::Header::size() ||
+            !head.startsWith(TagLib::ID3v2::Header::fileIdentifier())) {
+            break;
+        }
+        at += TagLib::ID3v2::Header(head).completeTagSize();
+    }
+    return at;
+}
+
 /** A parse of one tag's bytes, on a file of its own. */
 struct ParsedId3v2Tag {
     Id3v2FrameFactory factory;

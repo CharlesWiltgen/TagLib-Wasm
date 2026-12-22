@@ -690,12 +690,14 @@ inline Fit id3v2_fit(const TagLib::String& key, const TagLib::StringList& values
         return dynamic_cast<const UrlLinkFrame*>(frame) != nullptr ||
                dynamic_cast<const UniqueFileIdentifierFrame*>(frame) != nullptr;
     };
-    // PCST is a flag, there or not, and a "T" in a date is read as a space.
+    // PCST is a flag, there or not, and a "T" between a date and a time is read as a
+    // space. TagLib does that to any "T", which spoils a date like "The 90s".
     if (key == "PODCAST") return values.size() == 1 ? Fit::All : Fit::Part;
     TagLib::StringList readAs = values;
     if (key == "DATE") {
         for (auto& date : readAs) {
-            if (const int at = date.find("T"); at >= 0) date[at] = ' ';
+            const bool isTimestamp = date.find("T") == 10 && date[4] == '-' && date[7] == '-';
+            if (isTimestamp) date[10] = ' ';
         }
     }
     const auto& frames = scratch.frameList();
@@ -724,7 +726,12 @@ inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
                                                                            : Fit::None;
     }
     if (dynamic_cast<const TagLib::Matroska::Tag*>(tag) != nullptr) {
-        return matroska_created(key, values).isEmpty() ? Fit::None : Fit::All;
+        // TagLib reads a tag named ENCODER as ENCODEDBY, which is another field.
+        TagLib::Matroska::Tag scratch;
+        for (const auto& simple : matroska_created(key, values)) {
+            scratch.addSimpleTag(simple);
+        }
+        return scratch.properties().contains(key) ? Fit::All : Fit::None;
     }
     if (dynamic_cast<const TagLib::ID3v1::Tag*>(tag) != nullptr) {
         // Its fields are cut to a fixed length, and seven keys are all it has.

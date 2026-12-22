@@ -8,6 +8,7 @@
 #include "taglib_id3v2_file.h"
 #include "taglib_later_id3v2.h"
 #include "taglib_mp4_ilst.h"
+#include "taglib_xiph_fields.h"
 
 #include <cstring>
 
@@ -46,7 +47,7 @@ TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream)
         case TL_FORMAT_OGG:      return new TagLib::Ogg::Vorbis::File(stream);
         case TL_FORMAT_WAV:      return new taglib_wasm::Id3v2File<
             TagLib::RIFF::WAV::File>(stream);
-        case TL_FORMAT_OPUS:     return new TagLib::Ogg::Opus::File(stream);
+        case TL_FORMAT_OPUS:     return new taglib_wasm::OpusFile(stream);
         case TL_FORMAT_AIFF:     return new taglib_wasm::Id3v2File<
             TagLib::RIFF::AIFF::File>(stream);
         case TL_FORMAT_APE:      return new TagLib::APE::File(stream);

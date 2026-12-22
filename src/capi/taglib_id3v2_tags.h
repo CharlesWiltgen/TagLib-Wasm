@@ -92,13 +92,15 @@ inline std::string to_std_string(const ByteVector& bytes) {
 }
 
 /** \a frame's bytes as ID3v2.4, the form two frames are compared in. */
-inline ByteVector frame_bytes(Frame* frame) {
-    const unsigned int version = frame->header()->version();
-    frame->header()->setVersion(4);
-    ByteVector bytes = frame->render();
+inline ByteVector frame_bytes_as(Frame* frame, unsigned int version) {
+    const unsigned int own = frame->header()->version();
     frame->header()->setVersion(version);
+    ByteVector bytes = frame->render();
+    frame->header()->setVersion(own);
     return bytes;
 }
+
+inline ByteVector frame_bytes(Frame* frame) { return frame_bytes_as(frame, 4); }
 
 inline Frame* clone_frame(Frame* frame) {
     TagLib::ID3v2::Header header;
@@ -320,14 +322,17 @@ inline FramesByField frames_by_field(const Tag* tag) {
  */
 inline void write_field(Tag* tag, const ByteVector& id, const std::string& field,
                         const std::vector<Frame*>& fresh) {
+    // Made first: when the memory runs out here, the tag still has its frames.
+    std::vector<std::unique_ptr<Frame>> clones;
+    for (Frame* frame : fresh) clones.emplace_back(clone_frame(frame));
     const FramesByField own = frames_by_field(tag);
     if (const auto held = own.find(field); held != own.end()) {
         for (Frame* frame : held->second) {
             if (frame->frameID() == id) tag->removeFrame(frame);
         }
     }
-    for (Frame* frame : fresh) {
-        if (Frame* clone = clone_frame(frame)) tag->addFrame(clone);
+    for (auto& clone : clones) {
+        if (clone != nullptr) tag->addFrame(clone.release());
     }
 }
 
@@ -345,26 +350,45 @@ inline std::vector<TagLib::ID3v2::Frame*> shown_id3v2_frames(
     return frames;
 }
 
+/**
+ * Whether the frames of \a tag are more than an ID3v2.\a version tag can hold: it
+ * states its size in 28 bits. Room is left for the padding that TagLib adds.
+ */
+inline bool oversized_id3v2_tag(const TagLib::ID3v2::Tag* tag, unsigned int version) {
+    constexpr size_t kMaxTag = 0x0FFFFFFF;
+    constexpr size_t kMaxPadding = size_t{1024} * 1024;
+    if (tag == nullptr) return false;
+    size_t size = 0;
+    for (auto* frame : frames_of(tag)) {
+        size += id3v2_tags_detail::frame_bytes_as(frame, version).size();
+    }
+    return size > kMaxTag - kMaxPadding;
+}
+
 using OwnedId3v2Frames = std::vector<std::unique_ptr<TagLib::ID3v2::Frame>>;
 
 /**
  * Make \a fresh the frames with \a id of \a file's ID3v2 tag, in this order. One
- * that is there already, with the same \a bytes, stays itself.
+ * that is there already, with the same \a bytes, stays itself. All frames are
+ * rendered before the first is removed: that is what can run out of memory.
  */
 inline void set_id3v2_frames(
     TagLib::File* file, const TagLib::ByteVector& id, OwnedId3v2Frames fresh,
     id3v2_tags_detail::FrameBytes bytes = id3v2_tags_detail::stated_bytes) {
     using namespace id3v2_tags_detail;
+    const std::vector<Frame*> shown = shown_id3v2_frames(file, id);
+    std::multimap<ByteVector, Frame*> old;
+    for (Frame* frame : shown) old.emplace(bytes(frame), frame);
+    std::vector<Frame*> kept;
+    for (const auto& frame : fresh) {
+        const auto held = old.extract(bytes(frame.get()));
+        kept.push_back(held ? held.mapped() : nullptr);
+    }
     Tag* tag = file_id3v2_tag(file, !fresh.empty());
     if (tag == nullptr) return;
-    std::multimap<ByteVector, Frame*> old;
-    for (Frame* frame : shown_id3v2_frames(file, id)) {
-        tag->removeFrame(frame, false);
-        old.emplace(bytes(frame), frame);
-    }
-    for (auto& frame : fresh) {
-        const auto held = old.extract(bytes(frame.get()));
-        tag->addFrame(held ? held.mapped() : frame.release());
+    for (Frame* frame : shown) tag->removeFrame(frame, false);
+    for (size_t i = 0; i < fresh.size(); ++i) {
+        tag->addFrame(kept[i] != nullptr ? kept[i] : fresh[i].release());
     }
     for (const auto& [_, frame] : old) delete frame;
 }

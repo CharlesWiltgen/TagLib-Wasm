@@ -23,7 +23,9 @@
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
  * start cannot be proven (taglib_ape_tag.h), when a FLAC block would be too large
- * (taglib_flac_save.h), when TagLib does not find all parts of an
+ * (taglib_flac_save.h) or an ID3v2 tag (oversized_id3v2_tag in taglib_id3v2_tags.h),
+ * when a Vorbis comment has more fields than are read (taglib_xiph_fields.h), when
+ * TagLib does not find all parts of an
  * MP4 file (taglib_mp4_fragments.h), or when an ID3v2 frame would have
  * to be written anew that carries a header flag TagLib's renderer cannot
  * reproduce (opaque_id3v2_frame in taglib_id3v2_frames.h): the tag changes
@@ -42,6 +44,7 @@
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
 #include "taglib_tag_removal.h"
+#include "taglib_xiph_fields.h"
 
 #include <fileref.h>
 #include <id3v2tag.h>
@@ -215,6 +218,23 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.message = "The " + over +
                           " of this FLAC file would take more than the 16 MB "
                           "that the format allows";
+        return outcome;
+    }
+    const bool writesId3v2 = mpeg == nullptr || options.id3v2Version != 0;
+    if (writesId3v2 && !keeps &&
+        taglib_wasm::oversized_id3v2_tag(
+            taglib_wasm::file_id3v2_tag(established, false),
+            static_cast<unsigned int>(version))) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "The ID3v2 tag would take more than the 256 MB that the format allows";
+        return outcome;
+    }
+    if (taglib_wasm::exceeds_xiph_limits(established)) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "The Vorbis comment has more than 50,000 fields and values. A save "
+            "would lose the rest";
         return outcome;
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);

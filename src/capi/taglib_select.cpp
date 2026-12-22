@@ -146,20 +146,12 @@ TagLib::ByteVector ogg_codec_marker(tl_format format) {
     }
 }
 
-/** Offset of the first byte after the leading ID3v2 tags (at most 16). */
+/** Offset of the first byte after the leading ID3v2 tags. */
 TagLib::offset_t after_id3v2_tags(TagLib::IOStream* stream) {
-    constexpr int kMaxTags = 16;
-    TagLib::offset_t at = 0;
-    for (int tag = 0; tag < kMaxTags; ++tag) {
-        const TagLib::ByteVector data =
-            read_at(stream, at, TagLib::ID3v2::Header::size());
-        if (data.size() < TagLib::ID3v2::Header::size() ||
-            !data.startsWith(TagLib::ID3v2::Header::fileIdentifier())) {
-            return at;
-        }
-        at += TagLib::ID3v2::Header(data).completeTagSize();
-    }
-    return at;
+    return taglib_wasm::end_of_id3v2_tags(
+        [stream](TagLib::offset_t at, unsigned int length) {
+            return read_at(stream, at, length);
+        });
 }
 
 /**
@@ -201,7 +193,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     taglib_wasm::read_whole_id3v2_tag(file.get());
     taglib_wasm::restore_id3v23_text(file.get());
     taglib_wasm::fold_later_id3v2_tags(file.get());
-    taglib_wasm::keep_unread_xiph_fields(file.get(), after_id3v2_tags(stream));
+    taglib_wasm::keep_unread_xiph_fields(file.get());
     taglib_wasm::settle_legacy_cover_art(file.get());
     SelectedFile out;
     out.format = format;

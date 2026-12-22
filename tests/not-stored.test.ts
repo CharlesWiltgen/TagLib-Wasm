@@ -63,6 +63,16 @@ for (const backend of ["wasi", "emscripten"] as const) {
       });
     });
 
+    it("reports an ID3v2 date in which TagLib reads a T as a space", async () => {
+      const dates = ["2024-05-06T07:08:09", "The 90s", "TBD"];
+      const written = [];
+      for (const date of dates) {
+        const { notStored } = await write(mp3, { date: [date] });
+        written.push(notStored);
+      }
+      expect(written).toStrictEqual([[], ["date"], ["date"]]);
+    });
+
     it("reports a key that the format cannot spell, by the caller's name", async () => {
       expect({
         flac: await write(flac, { "Bad=Key": ["x"], title: ["T"] }),

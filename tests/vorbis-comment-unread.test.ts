@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { TagLib } from "../src/taglib.ts";
+import type { TagLibError } from "../src/errors.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -293,6 +294,71 @@ describe("a Vorbis comment field that TagLib does not read", () => {
       expect(shown).toStrictEqual(["x", "y"]);
       // Some 60 ms; one list entry per NUL took seconds.
       expect(performance.now() - start).toBeLessThan(1500);
+    });
+
+    it(`[${backend}] refuses to save a comment with more fields or values than it reads`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const numbered = (count: number) =>
+        Array.from({ length: count }, (_, i) => `V${i}`);
+      const saves = async (fields: string[]) => {
+        using file = await tl.open(await flacHolding(fields));
+        file.tag().setTitle("New");
+        try {
+          file.save();
+        } catch (error) {
+          return [(error as TagLibError).code, file.isValid()];
+        }
+        using again = await tl.open(file.getFileBuffer().slice());
+        const { title, MANY } = again.properties();
+        return [title, MANY?.length];
+      };
+      const many = (count: number) =>
+        numbered(count).map((value) => `MANY=${value}`);
+      expect([
+        await saves(many(49_999)),
+        await saves(many(50_001)),
+        await saves([`MANY=${numbered(49_999).join("\0")}`]),
+        await saves([`MANY=${numbered(50_000).join("\0")}`]),
+        await saves([`MANY=${numbered(50_001).join("\0")}`]),
+      ]).toStrictEqual([
+        [["New"], 49_999],
+        ["SAVE_REFUSED", true],
+        [["New"], 49_999],
+        ["SAVE_REFUSED", true],
+        ["SAVE_REFUSED", true],
+      ]);
+    });
+
+    // RFC 7845, section 5.2. A comment that states one field less than it has ends in
+    // such data, whose first byte is then the length of the last field.
+    it(`[${backend}] opus: data behind the fields stays when its first bit is 1`, async () => {
+      const behind = async (last: string) => {
+        const seed = await edited(
+          new Uint8Array(await readFile(FIXTURE_PATH.opus)),
+          (file) => file.setProperties({ ZZZ: [last] }),
+        );
+        const source = Buffer.from(seed.bytes);
+        const vendor = source.indexOf("OpusTags") + 8;
+        const count = vendor + 4 + source.readUInt32LE(vendor);
+        source.writeUInt32LE(source.readUInt32LE(count) - 1, count);
+        const once = await edited(source, (f) => f.tag().setTitle("New"));
+        const twice = await edited(once.bytes, (f) => f.tag().setAlbum("B"));
+        const { title, album, ZZZ } = twice.all;
+        const data = cat(
+          Uint8Array.of(4 + last.length, 0, 0, 0),
+          utf8(`ZZZ=${last}`),
+        );
+        return [
+          title,
+          album,
+          ZZZ,
+          Buffer.from(twice.bytes).includes(Buffer.from(data)),
+        ];
+      };
+      expect([await behind("12345"), await behind("1234")]).toStrictEqual([
+        [["New"], ["B"], undefined, true],
+        [["New"], ["B"], undefined, false],
+      ]);
     });
 
     it(`[${backend}] a comment longer than a page, opened in part`, async () => {

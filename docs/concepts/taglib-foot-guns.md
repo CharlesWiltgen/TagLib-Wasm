@@ -587,7 +587,11 @@ states more fields than it has, nothing was read, and the edit deleted everythin
 FLAC in Ogg. One with a name is shown and can be removed, but not changed, as TagLib does
 not write its name. Text that is not UTF-8 is read as Latin-1, and a NUL separates two
 values. Text without a name and a damaged picture are kept, but not shown. The picture goes
-when you remove or replace pictures.
+when you remove or replace pictures. TagLib-Wasm reads at most 50,000 fields, and as many
+values in one. A file that has more can be read, but a save throws, and changes nothing.
+
+An Opus file can have other data behind its fields, which TagLib drops. It stays where its
+first bit is 1. Otherwise it is padding (RFC 7845, section 5.2).
 
 **Tests.** `tests/vorbis-comment-unread.test.ts`.
 
@@ -604,6 +608,16 @@ text took every other field with it.
 a block that is too large throws, and changes nothing.
 
 **Tests.** `tests/flac-save.test.ts`.
+
+## ID3v2: a tag over 256 MB is written with a wrong size
+
+**TagLib.** The size of an ID3v2 tag has 28 bits. A save of a larger one, with a very large
+picture say, wrote the size without its highest bits. A player then took part of the
+picture for audio.
+
+**TagLib-Wasm.** Such a save throws, and changes nothing.
+
+**Tests.** `tests/capi_id3v2_edit.test.cpp`.
 
 ## MP4: an edit rewrites every other atom
 

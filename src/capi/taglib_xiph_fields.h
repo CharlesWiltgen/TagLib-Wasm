@@ -18,8 +18,15 @@
  *   - Text without "=" is a field without a name, "=text". No read shows it.
  *   - A picture that cannot be decoded is kept as text. No read shows it, and it goes
  *     when pictures are removed or replaced.
+ *   - Of more than kMaxEntries fields, or values in one, the rest is not read. A file that
+ *     has more, or would have by a save, is not saved (exceeds_xiph_limits).
+ *
+ * An Opus comment can have other data behind its fields. An editor should keep it when the
+ * first of its bits is 1; else it is padding (RFC 7845, section 5.2). TagLib drops it.
  */
 #pragma once
+
+#include "taglib_id3v2_file.h"
 
 #include <flacfile.h>
 #include <flacpicture.h>
@@ -85,10 +92,12 @@ struct StoredComment {
     ByteVector data;
 };
 
-inline StoredComment stored_comment(TagLib::File* file, TagLib::offset_t tagsEnd) {
+inline StoredComment stored_comment(TagLib::File* file) {
     using namespace TagLib;
     if (auto* f = dynamic_cast<FLAC::File*>(file)) {
         if (!f->hasXiphComment()) return {};
+        const auto tagsEnd = end_of_id3v2_tags(
+            [f](offset_t at, unsigned int size) { return read_at(f, at, size); });
         return {f->xiphComment(), flac_comment(f, tagsEnd)};
     }
     if (auto* f = dynamic_cast<Ogg::FLAC::File*>(file)) {
@@ -126,27 +135,44 @@ inline bool is_picture(const String& key, const ByteVector& value) {
     return !data.isEmpty() && (key == "COVERART" || TagLib::FLAC::Picture().parse(data));
 }
 
-/** Add to \a fields the values of a text \a entry, between NULs; an empty one is none. */
-inline void add_text(TagLib::Ogg::FieldListMap& fields, const StoredField& entry) {
+/**
+ * Add to \a fields the values of a text \a entry, between NULs; an empty one is none.
+ * False when there are more than are read.
+ */
+inline bool add_text(TagLib::Ogg::FieldListMap& fields, const StoredField& entry) {
     const ByteVector& value = entry.value;
     unsigned int at = 0;
     for (unsigned int count = 1; at < value.size(); ++count) {
+        const unsigned int begin = at;
         const int nul = count < kMaxEntries ? value.find('\0', at) : -1;
         const unsigned int end = nul < 0 ? value.size() : static_cast<unsigned int>(nul);
         if (end > at) fields[entry.key].append(text_of(value.mid(at, end - at)));
         else --count;
         at = end + 1;
+        if (count == kMaxEntries) return value.find('\0', begin) < 0;
     }
+    return true;
 }
 
-/** The entries of a comment's \a data, as far as they are whole. */
-inline std::vector<StoredField> stored_fields(const ByteVector& data) {
+/** What a comment holds. */
+struct StoredFields {
     std::vector<StoredField> entries;
-    if (data.size() < 8) return entries;
+    /** Whether there are more than were read. */
+    bool more = false;
+    /** What stands behind the last entry, where all that are stated are there. */
+    ByteVector rest;
+};
+
+/** The entries of a comment's \a data, as far as they are whole. */
+inline StoredFields stored_fields(const ByteVector& data) {
+    StoredFields stored;
+    auto& entries = stored.entries;
+    if (data.size() < 8) return stored;
     unsigned int at = data.toUInt(0U, false);
-    if (at > data.size() - 8) return entries;
+    if (at > data.size() - 8) return stored;
     at += 4;
-    const unsigned int count = std::min(data.toUInt(at, false), kMaxEntries);
+    const unsigned int stated = data.toUInt(at, false);
+    const unsigned int count = std::min(stated, kMaxEntries);
     at += 4;
     while (entries.size() < count && data.size() - at >= 4) {
         const unsigned int length = data.toUInt(at, false);
@@ -162,10 +188,29 @@ inline std::vector<StoredField> stored_fields(const ByteVector& data) {
         if (isNamed) entries.push_back({text_of(name).upper(), entry.mid(separator + 1)});
         else entries.push_back({String(), entry});
     }
-    return entries;
+    if (entries.size() == stated) stored.rest = data.mid(at);
+    // One that is cut off is not read without a limit either.
+    stored.more = entries.size() == kMaxEntries && stated > kMaxEntries &&
+                  data.size() - at >= 4 && data.toUInt(at, false) <= data.size() - at - 4;
+    return stored;
 }
 
 }  // namespace xiph_fields_detail
+
+/** An Opus file whose save keeps the data behind the fields of its comment. */
+class OpusFile : public TagLib::Ogg::Opus::File {
+public:
+    explicit OpusFile(TagLib::IOStream* stream) : TagLib::Ogg::Opus::File(stream) {}
+
+    bool save() override {
+        const TagLib::ByteVector marker("OpusTags", 8);
+        TagLib::ByteVector rest =
+            xiph_fields_detail::stored_fields(packet(1).mid(marker.size())).rest;
+        if (!rest.isEmpty() && (rest[0] & 1) == 0) rest.clear();
+        setPacket(1, marker + tag()->render(false) + rest);
+        return TagLib::Ogg::File::save();
+    }
+};
 
 /** The Vorbis comment of \a file, if it has one. */
 inline TagLib::Ogg::XiphComment* xiph_of(TagLib::File* file) {
@@ -202,14 +247,27 @@ inline void remove_unread_pictures(TagLib::File* file) {
 }
 
 /**
- * Give a freshly opened \a file the fields that TagLib did not read. \a tagsEnd is where
- * the ID3v2 tags in front of the audio end.
+ * Whether the Vorbis comment of \a file, as it is stored or as a save would write it, has
+ * more fields or values than are read.
  */
-inline void keep_unread_xiph_fields(TagLib::File* file, TagLib::offset_t tagsEnd) {
+inline bool exceeds_xiph_limits(TagLib::File* file) {
     using namespace xiph_fields_detail;
-    auto [read, data] = stored_comment(file, tagsEnd);
+    const auto* live = xiph_of(file);
+    if (live != nullptr && live->fieldCount() > kMaxEntries) return true;
+    const StoredFields stored = stored_fields(stored_comment(file).data);
+    if (stored.more) return true;
+    return std::any_of(stored.entries.begin(), stored.entries.end(), [](const auto& entry) {
+        TagLib::Ogg::FieldListMap values;
+        return !is_xiph_picture_key(entry.key) && !add_text(values, entry);
+    });
+}
+
+/** Give a freshly opened \a file the fields that TagLib did not read. */
+inline void keep_unread_xiph_fields(TagLib::File* file) {
+    using namespace xiph_fields_detail;
+    auto [read, data] = stored_comment(file);
     if (read == nullptr) return;
-    const std::vector<StoredField> entries = stored_fields(data);
+    const std::vector<StoredField> entries = stored_fields(data).entries;
     if (entries.empty()) return;
     if (read->fieldCount() == 0) {
         // TagLib may have refused the count: with the right one it reads the pictures.
