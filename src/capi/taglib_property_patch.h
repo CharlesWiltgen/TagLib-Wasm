@@ -477,22 +477,20 @@ inline bool states_shown_totals(const TagLib::StringList& numbers,
 
 inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
                             const TagLib::PropertyMap& current) {
-    const TagLib::PropertyMap shown = stated_fields(current);
+    const TagLib::PropertyMap asRead = by_field(current);
     PartedEdit edit;
     for (const auto& [key, values] : delta) {
-        const auto* pair = property_read_detail::pair_of(key);
-        if (pair != nullptr && !values.isEmpty() && values == current.value(key)) {
-            // A number as read ("3/12", "3/") is no edit, whichever total the
-            // tag shows beside it (own_total).
+        // No values is a removal, which every tag takes. A number or total as read
+        // ("3/12", "3/", a total of 0) is no edit, whatever the tag shows beside it
+        // (own_total).
+        if (!values.isEmpty() && values == asRead.value(canonical_spelling(key))) {
             edit.asShown[key] = values;
             continue;
         }
+        const auto* pair = property_read_detail::pair_of(key);
         if (pair == nullptr || pair_totals_detail::stated_total(values).isEmpty()) {
-            // No values is a removal, which every tag takes.
-            const bool same =
-                !values.isEmpty() &&
-                (pair != nullptr ? same_entries(values, current.value(key))
-                                 : shown.value(canonical_spelling(key)) == values);
+            const bool same = pair != nullptr && !values.isEmpty() &&
+                              same_entries(values, current.value(key));
             (same ? edit.asShown : edit.changed)[key] = values;
             continue;
         }

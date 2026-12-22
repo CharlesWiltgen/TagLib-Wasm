@@ -3375,6 +3375,55 @@ describe("an edit that differs little from what was read is made", () => {
           return [date, year, year];
         }),
       );
+      // A year behind any white space counts, as for every other number.
+      expect(
+        ["\u00a01975", "\ufeff1975", "\v1975\u3000", "199\u2003"].map(
+          parseYear,
+        ),
+      ).toStrictEqual([1975, 1975, 1975, 199]);
+    });
+
+    it(`[${backend}] numbers and totals written back as read change nothing`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const flac = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      for (const [numbers, totals] of [
+        [
+          ["3/012", "4", "4/13"],
+          ["0", " 12", " 12"],
+        ],
+        [["3/12"], ["abc"]],
+        [["3/12", "4"], ["0"]],
+        [["3"], ["0", "12"]],
+        [["3/12"], ["", "13"]],
+      ]) {
+        const source = patchFlacComments(
+          flac,
+          [
+            ...numbers.map((n) => ["TRACKNUMBER", n] as [string, string]),
+            ...totals.map((t) => ["TRACKTOTAL", t] as [string, string]),
+          ],
+          ["TRACKNUMBER", "TRACKTOTAL", "TOTALTRACKS"],
+        );
+        for (const keys of [
+          ["trackNumber"],
+          ["totalTracks"],
+          ["trackNumber", "totalTracks"],
+          ["totalTracks", "trackNumber"],
+        ]) {
+          const file = await tl.open(source.slice());
+          const read = file.properties();
+          file.setProperties(
+            Object.fromEntries(keys.map((key) => [key, read[key]])),
+          );
+          file.save();
+          const saved = file.getFileBuffer();
+          file.dispose();
+          expect(
+            Buffer.compare(saved, source),
+            JSON.stringify([numbers, totals, keys]),
+          ).toBe(0);
+        }
+      }
     });
 
     it(`[${backend}] a later number shows its own total, not the total field`, async () => {
