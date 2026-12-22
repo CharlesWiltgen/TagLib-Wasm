@@ -5,9 +5,7 @@
 import { unexpectedError } from "../errors/unexpected-error.ts";
 import type { TagLib } from "../taglib.ts";
 import { getTagLib } from "../simple/config.ts";
-import { resolveAbsolutePath } from "../utils/file.ts";
-import { joinDisplayPath } from "../utils/path.ts";
-import { walkDirectory } from "./directory-walker.ts";
+import { type ScanFile, walkDirectory } from "./directory-walker.ts";
 import { processBatch, processFileWithTagLib } from "./file-processors.ts";
 import type {
   FolderScanItem,
@@ -15,11 +13,6 @@ import type {
   FolderScanResult,
   ScanProcessOptions,
 } from "./types.ts";
-
-type ScanFile = {
-  readonly path: string;
-  readonly displayPath: string;
-};
 
 async function scanWithTagLib(
   taglib: TagLib,
@@ -85,10 +78,6 @@ export async function scanFolder(
   folderPath: string,
   options: FolderScanOptions = {},
 ): Promise<FolderScanResult> {
-  // Bind the scan root before the first await; keep the caller's spelling for
-  // display paths and export metadata.
-  const displayRoot = folderPath;
-  const boundRoot = resolveAbsolutePath(folderPath);
   const startTime = Date.now();
   const {
     maxFiles = Infinity,
@@ -100,13 +89,10 @@ export async function scanFolder(
 
   const files: ScanFile[] = [];
 
-  let fileCount = 0;
-  for await (const file of walkDirectory(boundRoot, options)) {
+  for await (const file of walkDirectory(folderPath, options)) {
     signal?.throwIfAborted();
-    const displayPath = joinDisplayPath(displayRoot, file.relativePath);
-    files.push({ path: file.path, displayPath });
-    fileCount++;
-    if (fileCount >= maxFiles) break;
+    files.push(file);
+    if (files.length >= maxFiles) break;
   }
 
   const totalFound = files.length;

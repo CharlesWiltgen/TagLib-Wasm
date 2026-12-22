@@ -1,7 +1,11 @@
+import type { TagLibError } from "../errors/base.ts";
 import { invalidArgument } from "../errors/argument-error.ts";
 import type { Picture, PictureType } from "../types.ts";
 import { applyPictures } from "../simple/index.ts";
-import { dataURLToPicture } from "./data-url.ts";
+import { bindPath, readBlob } from "../utils/file.ts";
+
+const noImage = (reason: string, cause?: unknown): TagLibError =>
+  invalidArgument("canvas", reason, { cause });
 
 /**
  * Set cover art from an HTML canvas element
@@ -30,17 +34,12 @@ export async function setCoverArtFromCanvas(
     description?: string;
   } = {},
 ): Promise<Uint8Array> {
-  const {
-    format = "image/jpeg",
-    quality = 0.92,
-    type = "FrontCover",
-    description = "Front Cover",
-  } = options;
-
-  const dataURL = canvas.toDataURL(format, quality);
-  const picture = dataURLToPicture(dataURL, type, description);
-
-  return applyPictures(file, [picture]);
+  const audio = bindPath(file);
+  const picture = await canvasToPicture(canvas, {
+    ...options,
+    description: options.description ?? "Front Cover",
+  });
+  return applyPictures(audio, [picture]);
 }
 
 /**
@@ -78,34 +77,27 @@ export async function canvasToPicture(
     description,
   } = options;
 
-  return new Promise((resolve, reject) => {
-    canvas.toBlob(
-      (blob) => {
-        if (!blob) {
-          reject(
-            invalidArgument(
-              "canvas",
-              "The browser could not make an image of it. It may be empty or too large",
-              { operation: "canvasToPicture" },
-            ),
-          );
-          return;
-        }
-
-        blob.arrayBuffer().then((arrayBuffer) => {
-          const data = new Uint8Array(arrayBuffer);
-          resolve({
-            mimeType: format,
-            data,
-            type,
-            ...(description !== undefined ? { description } : {}),
-          });
-        }, reject);
-      },
-      format,
-      quality,
+  let blob: Blob | null;
+  try {
+    blob = await new Promise<Blob | null>((resolve) => {
+      canvas.toBlob(resolve, format, quality);
+    });
+  } catch (cause) {
+    // A canvas that shows an image of another site does not give its content.
+    throw noImage("The browser does not give its content", cause);
+  }
+  if (!blob) {
+    throw noImage(
+      "The browser could not make an image of it. It may be empty or too large",
     );
-  });
+  }
+  return {
+    // A browser that cannot write the format gives a PNG.
+    mimeType: blob.type || format,
+    data: await readBlob(blob),
+    type,
+    ...(description !== undefined ? { description } : {}),
+  };
 }
 
 /**
@@ -132,12 +124,9 @@ export async function imageFileToPicture(
   type: PictureType = "FrontCover",
   description?: string,
 ): Promise<Picture> {
-  const arrayBuffer = await file.arrayBuffer();
-  const data = new Uint8Array(arrayBuffer);
-
   return {
     mimeType: file.type,
-    data,
+    data: await readBlob(file),
     type,
     description: description ?? file.name,
   };

@@ -12,6 +12,7 @@ import type { ByteRange } from "./media-ranges.ts";
 import type { PlatformIO } from "../runtime/platform-io.ts";
 import { fileError, identityUnavailable } from "../errors/file-error.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
+import { readBlob } from "../utils/file.ts";
 
 export type MediaChecksum =
   | {
@@ -103,7 +104,7 @@ async function fileBytes(
       throw fileError(error, { operation: "mediaChecksum", path: source.path });
     }
   }
-  if (source.blob) return new Uint8Array(await source.blob.arrayBuffer());
+  if (source.blob) return readBlob(source.blob);
   throw taglibError(
     "INTERNAL",
     "This handle has neither the whole file nor a source to read it from",

@@ -1,4 +1,5 @@
 import {
+  readBlob,
   readFileAcquisition,
   readPartialFileAcquisition,
 } from "../utils/file.ts";
@@ -63,13 +64,13 @@ async function loadPartialFile(
 
   if (input.size <= headerSize + footerSize) return loadFull(input);
 
-  const head = new Uint8Array(await input.slice(0, headerSize).arrayBuffer());
+  const head = await readBlob(input.slice(0, headerSize));
   // Metadata must provably end inside the header window; otherwise the tag is
   // cut mid-structure and TagLib parses whatever the splice lands there.
   if (!metadataFitsInHeader(head, headerSize)) return loadFull(input);
 
   const tailStart = Math.max(0, input.size - footerSize);
-  const tail = new Uint8Array(await input.slice(tailStart).arrayBuffer());
+  const tail = await readBlob(input.slice(tailStart));
   // The middle is hidden from TagLib; a format whose windows do not establish
   // its geometry or trailers would report synthetic measurements, so read it
   // in full instead.

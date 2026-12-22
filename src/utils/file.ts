@@ -57,6 +57,9 @@ export function resolveAbsolutePath(
   path: string,
   platform?: PathPlatform,
 ): string {
+  if (typeof path !== "string") {
+    throw invalidArgument("path", `The path is a string: got ${typeof path}`);
+  }
   const windows = platform?.windows ?? isWindowsPlatform();
   const cwd =
     platform !== undefined && "cwd" in platform ? platform.cwd : currentCwd();
@@ -131,6 +134,15 @@ export function bindPathSafely<T>(input: T): PathBinding<T> {
   }
 }
 
+/** The content of a File or a part of one, which can be gone since it was chosen. */
+export async function readBlob(blob: Blob): Promise<Uint8Array<ArrayBuffer>> {
+  try {
+    return new Uint8Array(await blob.arrayBuffer());
+  } catch (error) {
+    throw fileError(error, { operation: "read" });
+  }
+}
+
 /** Bytes acquired from a path descriptor together with its generation. */
 export type FileDataAcquisition = {
   readonly data: Uint8Array;
@@ -151,12 +163,7 @@ export async function readFileAcquisition(
     return { data: new Uint8Array(file), identity: undefined };
   }
   if (typeof File !== "undefined" && file instanceof File) {
-    try {
-      const data = new Uint8Array(await file.arrayBuffer());
-      return { data, identity: undefined };
-    } catch (error) {
-      throw fileError(error, { operation: "read" });
-    }
+    return { data: await readBlob(file), identity: undefined };
   }
   if (typeof file === "string") {
     try {
