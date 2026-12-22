@@ -20,10 +20,14 @@ import {
   type FileStatSnapshot,
 } from "./file-identity.ts";
 
-function currentCwd(): string | undefined {
-  if (isDeno()) return Deno.cwd();
+/** The current folder, needed for `path`. It can be gone. */
+function currentCwd(path: string): string | undefined {
   const g = globalThis as { process?: { cwd?: () => string } };
-  return g.process?.cwd?.();
+  try {
+    return isDeno() ? Deno.cwd() : g.process?.cwd?.();
+  } catch (error) {
+    throw fileError(error, { path });
+  }
 }
 
 function cwdDriveOf(cwd: string | undefined): string | undefined {
@@ -61,10 +65,12 @@ export function resolveAbsolutePath(
     throw invalidArgument("path", `The path is a string: got ${typeof path}`);
   }
   const windows = platform?.windows ?? isWindowsPlatform();
+  if (!windows && path.startsWith("/")) return path;
   const cwd =
-    platform !== undefined && "cwd" in platform ? platform.cwd : currentCwd();
+    platform !== undefined && "cwd" in platform
+      ? platform.cwd
+      : currentCwd(path);
   if (!windows) {
-    if (path.startsWith("/")) return path;
     if (cwd === undefined) return path;
     return joinHostPath(cwd, path, platform);
   }

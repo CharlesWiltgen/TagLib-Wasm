@@ -77,4 +77,49 @@ describe("partial-save render outcome", () => {
   });
 });
 
+describe("a file that was saved, but not loaded again", () => {
+  it("is told as such, with the reason and the path", async () => {
+    const source = await createTempFile(".mp3");
+    await writeFile(source, new Uint8Array([1, 2, 3]));
+    const reason = new Error("out of memory");
+    const failing = () => {
+      throw reason;
+    };
+    const live = Object.assign(fakeHandle(() => {}).handle, {
+      nativeClass: () => 1,
+      loadFromBufferLike: failing,
+      loadPartialLike: failing,
+    });
+    const fresh = Object.assign(fakeHandle(() => {}).handle, {
+      getBuffer: () => new Uint8Array([7, 7, 7]),
+      getBufferSize: () => 3,
+    });
+    const error = await expectRejects(
+      () =>
+        savePartial({
+          handle: () => live,
+          backing: createPartialBacking(
+            source,
+            source,
+            { totalSize: 3 },
+            4096,
+            1024,
+            requireFileIdentity(source),
+          ),
+          target: source,
+          options: undefined,
+          createHandle: () => fresh,
+        }),
+      "HANDLE_INVALIDATED",
+      "The file was saved, but",
+    );
+    expect([
+      error.path,
+      error.cause,
+      new Uint8Array(await readFile(source)),
+      live.isValid(),
+    ]).toStrictEqual([source, reason, new Uint8Array([7, 7, 7]), false]);
+  });
+});
+
 afterAll(cleanupTempFiles);

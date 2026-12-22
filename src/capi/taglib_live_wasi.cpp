@@ -183,7 +183,12 @@ int tl_live_open_path(const char* path) {
 int tl_live_detach(int handle) {
     auto* file = liveHandle(handle);
     if (file == nullptr) return fail(TL_ERROR_DEAD_HANDLE);
-    return file->detachBacking() ? 0 : fail(TL_ERROR_READ_FAILED);
+    try {
+        const tl_error_code rc = file->detachBacking();
+        return rc == TL_SUCCESS ? 0 : fail(rc);
+    } catch (const std::exception& error) {
+        return fail(taglib_wasm::exception_code(error, TL_ERROR_READ_FAILED));
+    }
 }
 
 void tl_live_invalidate(int handle) {

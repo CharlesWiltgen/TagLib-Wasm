@@ -176,14 +176,16 @@ std::unique_ptr<LiveFile> LiveFile::openPath(const char* path,
     return live;
 }
 
-bool LiveFile::detachBacking() {
-    if (pathStream_ == nullptr) return false;
-    if (detached_) return true;
+tl_error_code LiveFile::detachBacking() {
+    if (pathStream_ == nullptr) return TL_ERROR_INTERNAL;
+    if (detached_) return TL_SUCCESS;
     // Copy through the OPEN stream, not the path: the stream is bound to the
     // inode the parsed object describes, while the path may name a replacement.
     const TagLib::offset_t position = pathStream_->tell();
     const TagLib::offset_t length = pathStream_->length();
-    if (length <= 0) return false;
+    // An open file has content; its length is not told where it is past 2 GB, which is
+    // more than the memory can take.
+    if (length <= 0) return TL_ERROR_OUT_OF_MEMORY;
     std::vector<char> bytes(static_cast<size_t>(length));
     pathStream_->seek(0, TagLib::IOStream::Beginning);
     size_t got = 0;
@@ -198,10 +200,10 @@ bool LiveFile::detachBacking() {
         got += chunk.size();
     }
     pathStream_->seek(position, TagLib::IOStream::Beginning);
-    if (got != bytes.size()) return false;
+    if (got != bytes.size()) return TL_ERROR_READ_FAILED;
     pathStream_->switchToMemory(std::move(bytes));
     detached_ = true;
-    return true;
+    return TL_SUCCESS;
 }
 
 std::span<const char> LiveFile::residentBytes() const {

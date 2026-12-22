@@ -106,10 +106,9 @@ public:
     LiveSaveOutcome save(const SaveOptions& options);
     /**
      * Copy the open path stream's bytes into a private in-memory vector and
-     * switch the handle to it, preserving the cursor. Idempotent; false for a
-     * handle that is not path-backed.
+     * switch the handle to it, preserving the cursor. Idempotent.
      */
-    bool detachBacking();
+    tl_error_code detachBacking();
 
     /** Borrowed view of the resident file bytes (empty for a path-backed handle). */
     std::span<const char> buffer() const;

@@ -58,7 +58,7 @@ interface ErrorFields {
   readonly details?: Readonly<Record<string, unknown>> | undefined;
   /** The error that led to this one. */
   readonly cause?: unknown;
-  /** The path of the file, as the caller wrote it. */
+  /** The path of the file: from open() as the caller wrote it, else often the full path. */
   readonly path?: string | undefined;
   /** What was being done. */
   readonly operation?: string | undefined;
@@ -92,7 +92,7 @@ export class TagLibError extends Error {
   readonly category: TagLibErrorCategory;
   /** What this code says beside the message; see `TagLibErrorDetails`. */
   readonly details: Readonly<Record<string, unknown>>;
-  /** The path of the file, as the caller wrote it. */
+  /** The path of the file: from open() as the caller wrote it, else often the full path. */
   readonly path?: string;
   /** What was being done. */
   readonly operation?: string;
@@ -157,7 +157,10 @@ export class TagLibError extends Error {
   }
 }
 
-function plainCause(cause: unknown): unknown {
+/** An error can lead back to itself, so only so many causes are told. */
+const MAX_CAUSES = 5;
+
+function plainCause(cause: unknown, depth = 1): unknown {
   if (isTagLibError(cause)) return cause.toJSON();
   if (!(cause instanceof Error)) {
     // A Wasm exception is no Error, and its tag says what it is.
@@ -172,16 +175,28 @@ function plainCause(cause: unknown): unknown {
     message,
     ...(typeof code === "string" ? { code } : {}),
     ...(stack !== undefined ? { stack } : {}),
+    ...(cause.cause !== undefined && depth < MAX_CAUSES
+      ? { cause: plainCause(cause.cause, depth + 1) }
+      : {}),
   };
 }
 
 function revivedCause(cause: unknown): unknown {
   if (isSerialized(cause)) return TagLibError.from(cause);
   if (typeof cause !== "object" || cause === null) return cause;
-  const { name, message, code, stack } = cause as Partial<
-    Record<"name" | "message" | "code" | "stack", unknown>
+  const {
+    name,
+    message,
+    code,
+    stack,
+    cause: inner,
+  } = cause as Partial<
+    Record<"name" | "message" | "code" | "stack" | "cause", unknown>
   >;
-  const error = new Error(String(message));
+  const error = new Error(
+    String(message),
+    inner === undefined ? undefined : { cause: revivedCause(inner) },
+  );
   if (typeof name === "string") error.name = name;
   if (typeof stack === "string") error.stack = stack;
   return typeof code === "string" ? Object.assign(error, { code }) : error;
@@ -252,7 +267,7 @@ export function taglibError<C extends TagLibErrorCode>(
  * `error`, with `path` as the path of the file: open() knows how its caller wrote it,
  * and the places below only an absolute path or none. Others pass unchanged.
  */
-export function atPath(error: unknown, path: string): unknown {
+export function atPath<E>(error: E, path: string): E {
   if (!isTagLibError(error) || error.path === path) return error;
   const { message, stack } = error;
   const old = error.path === undefined ? "." : `. Path: ${error.path}`;

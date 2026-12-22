@@ -3,7 +3,7 @@
  * POSIX: lexical `..` collapsing breaks symlinked directories, and rewriting
  * backslashes redirects literal filenames.
  */
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import {
   lstat,
   mkdir,
@@ -104,6 +104,28 @@ describe.skipIf(process.platform === "win32")("POSIX path resolution", () => {
     expect(resolveAbsolutePath("/music/back\\slash.mp3")).toStrictEqual(
       "/music/back\\slash.mp3",
     );
+  });
+
+  it("needs the current folder for a relative path only", () => {
+    const gone = Object.assign(new Error("ENOENT: uv_cwd"), { code: "ENOENT" });
+    const cwd = vi.spyOn(process, "cwd").mockImplementation(() => {
+      throw gone;
+    });
+    try {
+      if (process.platform !== "win32") {
+        expect(resolveAbsolutePath("/music/a.mp3")).toStrictEqual(
+          "/music/a.mp3",
+        );
+      }
+      const error = expectThrows(
+        () => resolveAbsolutePath("a.mp3"),
+        "FILE_NOT_FOUND",
+        "a.mp3",
+      );
+      expect(error.cause).toBe(gone);
+    } finally {
+      cwd.mockRestore();
+    }
   });
 
   for (const backend of BACKENDS) {

@@ -171,4 +171,16 @@ describe("startEmscripten", () => {
     );
     expect(error.cause).toBe(cause);
   });
+
+  it("rejects for a module that is not this library's", async () => {
+    const empty = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
+    await expectRejects(
+      () =>
+        loadTagLibModule({
+          forceWasmType: "emscripten",
+          wasmModule: new WebAssembly.Module(empty),
+        }),
+      "INITIALIZATION",
+    );
+  }, 5000);
 });

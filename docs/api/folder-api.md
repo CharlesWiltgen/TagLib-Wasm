@@ -323,7 +323,7 @@ Results from a folder scan operation.
 ```typescript
 type FolderScanItem =
   | ({ status: "ok" } & AudioFileMetadata)
-  | { status: "error"; path: string; error: Error };
+  | { status: "error"; path: string; error: TagLibError };
 
 interface FolderScanResult {
   /** All scan results (check status to discriminate ok vs error) */

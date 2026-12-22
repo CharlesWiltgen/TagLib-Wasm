@@ -68,9 +68,10 @@ function configureInstantiateWasm(
       module: WebAssembly.Module,
     ) => void,
   ): Record<string, never> => {
-    WebAssembly.instantiate(wasmModule, imports).then((instance) => {
-      success(instance, wasmModule);
-    }, onFailure);
+    // The glue throws in `success` when the module is not this library's.
+    WebAssembly.instantiate(wasmModule, imports)
+      .then((instance) => success(instance, wasmModule))
+      .catch(onFailure);
     return {};
   };
 }

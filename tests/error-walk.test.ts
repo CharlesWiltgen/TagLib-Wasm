@@ -163,7 +163,7 @@ const SCENARIOS: Record<
       _resetPlatformIO();
     }
   },
-  // No test can fill the memory of the Wasm module, so this is the table's entry.
+  // Filling the memory takes gigabytes; tests/wasi-path-io.test.ts has a file too large.
   OUT_OF_MEMORY: () => {
     throw nativeError(-3, "std::bad_alloc");
   },
@@ -347,4 +347,62 @@ describe("a batch and a folder scan", () => {
       items.map((item) => item.status === "error" && item.error.code),
     ).toStrictEqual(["FILE_NOT_FOUND", "INVALID_FORMAT"]);
   });
+});
+
+/** An ID3v2.2 tag with a frame that TagLib cannot keep, so a save is refused. */
+const refusedMp3 = async (): Promise<Uint8Array> => {
+  const audio = await mp3();
+  const size = audio
+    .subarray(6, 10)
+    .reduce((sum, byte) => sum * 128 + byte, 10);
+  const frame = (id: string, text: string) =>
+    `${id}\0\0${String.fromCharCode(text.length)}${text}`;
+  const body = frame("TT2", "\0Old") + frame("XYZ", "data");
+  const head = `ID3\u0002\0\0\0\0\0${String.fromCharCode(body.length)}${body}`;
+  return Buffer.concat([Buffer.from(head, "latin1"), audio.subarray(size)]);
+};
+
+describe("a save that the C++ code refuses", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] tells the path of the file`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const path = join(dir, `refused-${backend}.mp3`);
+      const other = join(dir, `other-${backend}.mp3`);
+      await writeFile(path, await refusedMp3());
+      const errors = [
+        await thrownBy(() =>
+          withFile(tl, path, (file) => {
+            file.tag().setTitle("x");
+            file.save();
+          }),
+        ),
+        await thrownBy(() =>
+          withFile(tl, path, async (file) => {
+            file.tag().setTitle("x");
+            await file.saveToFile(other);
+          }),
+        ),
+        await thrownBy(() => tl.updateFile(path, { title: "x" })),
+        await thrownBy(() =>
+          tl.edit(path, (file) => {
+            file.tag().setTitle("x");
+          }),
+        ),
+      ];
+      expect(
+        errors.map(
+          (error) =>
+            isTagLibError(error, "SAVE_REFUSED") && [
+              error.path,
+              error.message.endsWith(`. Path: ${error.path}`),
+            ],
+        ),
+      ).toStrictEqual([
+        [path, true],
+        [other, true],
+        [path, true],
+        [path, true],
+      ]);
+    });
+  }
 });

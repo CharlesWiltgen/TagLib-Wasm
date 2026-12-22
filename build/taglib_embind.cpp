@@ -129,6 +129,18 @@ static bool load_or_fail(Load&& load) {
     fail(code);
 }
 
+/** Run an edit that gives its code, or throws. */
+template <typename Edit>
+static void edit_or_fail(Edit&& edit) {
+    tl_error_code code = TL_SUCCESS;
+    try {
+        code = edit();
+    } catch (const std::exception& error) {
+        code = taglib_wasm::exception_code(error, TL_ERROR_INTERNAL);
+    }
+    if (code != TL_SUCCESS) fail(code);
+}
+
 // Wrapper class for AudioProperties that ensures proper lifetime management
 class AudioPropertiesWrapper {
 private:
@@ -464,16 +476,20 @@ public:
         taglib_live::SaveOptions options;
         options.id3v2Version = version;
         options.id3v1Mode = id3v1Mode;
-        const taglib_live::LiveSaveOutcome outcome =
-            taglib_live::save_live_file(
-                fileRef, options,
-                [this]() { return reloadAfterSave(); });
+        taglib_live::LiveSaveOutcome outcome;
+        tl_error_code failure = TL_ERROR_SAVE_FAILED;
+        try {
+            outcome = taglib_live::save_live_file(
+                fileRef, options, [this]() { return reloadAfterSave(); });
+        } catch (const std::exception& error) {
+            failure = taglib_wasm::exception_code(error, TL_ERROR_SAVE_FAILED);
+        }
         if (outcome.status == taglib_live::LiveSaveStatus::Saved) return;
         if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
             fail(TL_ERROR_SAVE_REFUSED, outcome.message.c_str());
         }
         invalidate();
-        fail(TL_ERROR_SAVE_FAILED);
+        fail(failure);
     }
     
     
@@ -761,22 +777,22 @@ public:
     // Set pictures in the audio file (replace all existing). TagLib's generic
     // setter removes the format's existing pictures and writes the new list.
     // The public surface rejects formats with no picture-capable tag before
-    // this call (UnsupportedFormatError), so the boundary does not report it.
+    // this call, so TL_ERROR_WRONG_FORMAT is our own mistake.
     bool setPictures(const val& pictures) {
         requireValid();
         lastWriteChanged_ = false;
         if (!pictures.isArray()) fail(TL_ERROR_INTERNAL, "no picture list");
 
-        TagLib::List<TagLib::VariantMap> entries;
-        const int length = pictures["length"].as<int>();
-
-        for (int i = 0; i < length; i++) {
-            entries.append(pictureEntryFromVal(pictures[i]));
-        }
-
-        if (!taglib_wasm::set_pictures(fileRef->file(), entries, &lastWriteChanged_)) {
-            fail(TL_ERROR_WRONG_FORMAT);
-        }
+        edit_or_fail([&] {
+            TagLib::List<TagLib::VariantMap> entries;
+            const int length = pictures["length"].as<int>();
+            for (int i = 0; i < length; i++) {
+                entries.append(pictureEntryFromVal(pictures[i]));
+            }
+            return taglib_wasm::set_pictures(fileRef->file(), entries, &lastWriteChanged_)
+                       ? TL_SUCCESS
+                       : TL_ERROR_WRONG_FORMAT;
+        });
         return true;
     }
 
@@ -784,7 +800,10 @@ public:
     // every field of the pictures already stored (FLAC dimensions/palette etc).
     bool addPicture(const val& picture) {
         requireValid();
-        taglib_wasm::add_picture(fileRef->file(), pictureEntryFromVal(picture));
+        edit_or_fail([&] {
+            taglib_wasm::add_picture(fileRef->file(), pictureEntryFromVal(picture));
+            return TL_SUCCESS;
+        });
         return true;
     }
 
@@ -792,10 +811,12 @@ public:
     // collection, leaving untouched picture entries intact.
     bool replacePictureByType(const val& picture) {
         requireValid();
-        if (!taglib_wasm::replace_picture_by_type(fileRef->file(),
-                                                  pictureEntryFromVal(picture))) {
-            fail(TL_ERROR_WRONG_FORMAT);
-        }
+        edit_or_fail([&] {
+            return taglib_wasm::replace_picture_by_type(fileRef->file(),
+                                                        pictureEntryFromVal(picture))
+                       ? TL_SUCCESS
+                       : TL_ERROR_WRONG_FORMAT;
+        });
         return true;
     }
 

@@ -1,4 +1,9 @@
-import { type ErrorContext, isTagLibError, taglibError } from "./base.ts";
+import {
+  atPath,
+  type ErrorContext,
+  isTagLibError,
+  taglibError,
+} from "./base.ts";
 import type { TagLibError } from "./base.ts";
 
 /** By the `code` of Node.js and Bun, and by the `name` of Deno and the browsers. */
@@ -31,13 +36,18 @@ export function isFileNotFound(error: unknown): boolean {
 
 /**
  * The public error of an `error` of the system about a file, which becomes its cause.
- * An error of our own passes unchanged.
+ * An error of our own passes, and gets the path if it has none: the C++ code knows none.
  */
 export function fileError(
   error: unknown,
   context: Omit<ErrorContext, "cause">,
 ): TagLibError {
-  if (isTagLibError(error)) return error;
+  if (isTagLibError(error)) {
+    const { path } = context;
+    return path === undefined || error.path !== undefined
+      ? error
+      : atPath(error, path);
+  }
   const reason = error instanceof Error ? error.message : String(error);
   return taglibError(codeOf(error), reason, {}, { ...context, cause: error });
 }

@@ -187,30 +187,30 @@ function settleAfterPublish(
   // The settled handle keeps the class it was opened with (slice 1b):
   // reselecting over the rendered bytes could pick another writer.
   const nativeClass = raw.nativeClass?.();
-  const loaded =
-    windows !== undefined
-      ? raw.loadPartialLike?.(
-          windows.head,
-          windows.tail,
-          windows.layout.totalSize,
-          nativeClass,
-        )
-      : raw.loadFromBufferLike?.(rendered, nativeClass);
-  if (loaded !== true) {
-    throw savedButUnusable(
-      "the open file could not go on from what was saved",
-      target,
-    );
-  }
-  try {
-    replayEdits(raw, remaining);
-  } catch (error) {
-    throw savedButUnusable(
-      "the edits made during the save could not be made again",
-      target,
-      error,
-    );
-  }
+  const goOn = (failure: string, step: () => boolean | void): void => {
+    let cause: unknown;
+    try {
+      if (step() !== false) return;
+    } catch (error) {
+      cause = error;
+    }
+    throw savedButUnusable(failure, target, cause);
+  };
+  goOn(
+    "the open file could not go on from what was saved",
+    () =>
+      (windows !== undefined
+        ? raw.loadPartialLike?.(
+            windows.head,
+            windows.tail,
+            windows.layout.totalSize,
+            nativeClass,
+          )
+        : raw.loadFromBufferLike?.(rendered, nativeClass)) ?? false,
+  );
+  goOn("the edits made during the save could not be made again", () =>
+    replayEdits(raw, remaining),
+  );
   // Retire only the captured batch prefix: edits recorded during publication
   // remain journaled and were just replayed onto the settled handle.
   backing.edits.splice(0, batchLength);

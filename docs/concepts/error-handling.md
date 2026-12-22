@@ -1,7 +1,8 @@
 # Error Handling
 
 Every error of TagLib-Wasm is a `TagLibError` with a `code`. The code names what
-happened, and each one stands for one thing to do about it.
+happened, and each one stands for one thing to do about it. A call that TypeScript refuses,
+such as `setPictures(null)`, can also throw a plain `TypeError` in JavaScript.
 
 ```typescript
 import { isTagLibError, readTags } from "taglib-wasm/simple";
@@ -30,7 +31,7 @@ or a Worker.
 | `code`      | What happened. A code keeps its meaning, so it is safe to compare.                |
 | `category`  | What to do about it, as a group of codes.                                         |
 | `message`   | A sentence for people: what happened, why, and what helps. Its words can change.  |
-| `path`      | The file, as you wrote its path.                                                  |
+| `path`      | The path of the file: as you wrote it from `open()`, else often the full path.    |
 | `operation` | What was being done, where that helps.                                            |
 | `details`   | What a code says beyond that, such as the property keys that could not be stored. |
 | `cause`     | The error behind it, such as the one of the file system with its own `code`.      |
@@ -76,10 +77,10 @@ The reasons of `SAVE_REFUSED`:
 
 ### `handle`: open the file again
 
-| Code                 | When                                                |
-| -------------------- | --------------------------------------------------- |
-| `HANDLE_DISPOSED`    | You called `dispose()`, or its `using` block ended. |
-| `HANDLE_INVALIDATED` | An earlier save of this file failed.                |
+| Code                 | When                                                                                                                |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `HANDLE_DISPOSED`    | You called `dispose()`, or its `using` block ended.                                                                 |
+| `HANDLE_INVALIDATED` | An earlier save of this file failed, or this one wrote the file but could not keep it open. The message says which. |
 
 ### `argument`: the calling code is wrong
 
@@ -129,6 +130,9 @@ try {
   }
 }
 ```
+
+After any other failure, open the file again: the open one is no longer usable, also where
+nothing was written, as with `PERMISSION_DENIED`.
 
 ## Many files
 

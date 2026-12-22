@@ -65,7 +65,7 @@ export interface TagLibErrorDetails {
   SAVE_FAILED: NoDetails;
   /** The caller disposed of the file. */
   HANDLE_DISPOSED: NoDetails;
-  /** A failed save made the open file unusable. */
+  /** An earlier save failed, or this one wrote the file but could not keep it open. */
   HANDLE_INVALIDATED: NoDetails;
   INVALID_ARGUMENT: {
     /** The name of the argument, option or field. */

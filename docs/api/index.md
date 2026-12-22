@@ -667,7 +667,7 @@ Result structure for batch operations:
 ```typescript
 type BatchItem<T> =
   | { status: "ok"; path: string; data: T }
-  | { status: "error"; path: string; error: Error };
+  | { status: "error"; path: string; error: TagLibError };
 
 interface BatchResult<T> {
   /** Results for each file (check status to discriminate) */
@@ -1171,7 +1171,7 @@ Promise with `notStored`, the fields that the file cannot hold.
 
 ##### Throws
 
-- Error if file operations fail
+- `TagLibError` if the file cannot be read, or the save fails
 
 ##### Example
 
@@ -2207,7 +2207,7 @@ shape is int32-only.
 
 ##### Throws
 
-- Error if not an MP4 file
+- `UNSUPPORTED_OPERATION` if this is not an MP4 file
 
 ##### setMP4FreeformItems()
 
@@ -2865,7 +2865,7 @@ class TagLibError extends Error {
   readonly code: TagLibErrorCode;
   readonly category: TagLibErrorCategory;
   readonly details: Readonly<Record<string, unknown>>;
-  readonly path?: string; // as the caller wrote it
+  readonly path?: string; // of the file
   readonly operation?: string;
   // `message` and `cause` as on every Error
   toJSON(): SerializedTagLibError;

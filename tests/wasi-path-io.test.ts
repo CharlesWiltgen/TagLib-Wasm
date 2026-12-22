@@ -5,9 +5,22 @@
  * filesystem syscalls instead of loading entire files into memory.
  */
 
-import { describe, expect, it } from "vite-plus/test";
-import { chmod, copyFile, readFile, rm, writeFile } from "node:fs/promises";
-import { expectDefined, expectRejects } from "./_assert-helpers.ts";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  chmod,
+  copyFile,
+  readFile,
+  rm,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import {
+  expectDefined,
+  expectRejects,
+  expectThrows,
+} from "./_assert-helpers.ts";
 import { resolve } from "node:path";
 import { TagLib } from "../src/index.ts";
 import { applyTagsToFile, readTags } from "../src/simple.ts";
@@ -242,4 +255,56 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       }
     });
   });
+
+  it("a read that fails is told by the call it fails, and by no other", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const path = resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
+    using file = await tl.open(path, { partial: false });
+    file.setProperty("title", "First");
+    const eio = Object.assign(new Error("EIO: i/o error, read"), {
+      code: "EIO",
+    });
+    const read = vi.spyOn(fs, "readSync").mockImplementation(() => {
+      throw eio;
+    });
+    syncBuiltinESMExports();
+    try {
+      const error = expectThrows(
+        () => file.setRatings([{ rating: 0.5 }]),
+        "IO_FAILED",
+      );
+      expect(error.cause).toBe(eio);
+    } finally {
+      read.mockRestore();
+      syncBuiltinESMExports();
+    }
+    await expectRejects(
+      () => tl.open(new Uint8Array(3000).fill(5)),
+      "INVALID_FORMAT",
+    );
+  });
+
+  // Windows does not make the file sparse.
+  it.skipIf(process.platform === "win32")(
+    "a file too large for the memory of the module is OUT_OF_MEMORY",
+    async () => {
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const path = resolve(TEST_FILES_DIR, "test-too-large.mp3");
+      await copyFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3"), path);
+      const size = 2 ** 31 + 1_000_000;
+      try {
+        await truncate(path, size);
+        using file = await tl.open(path, { partial: false });
+        file.tag().setTitle("New");
+        const error = expectThrows(() => file.save(), "OUT_OF_MEMORY", path);
+        expect([
+          error.path,
+          error.operation,
+          fs.statSync(path).size,
+        ]).toStrictEqual([path, "save", size]);
+      } finally {
+        await rm(path, { force: true });
+      }
+    },
+  );
 });

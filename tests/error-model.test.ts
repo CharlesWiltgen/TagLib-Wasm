@@ -171,6 +171,21 @@ describe("an error that crosses a boundary", () => {
     ]).toStrictEqual([true, "text"]);
   });
 
+  it("keeps the cause of a cause", () => {
+    const refused = Object.assign(new Error("connect ECONNREFUSED"), {
+      code: "ECONNREFUSED",
+    });
+    const cause = new TypeError("fetch failed", { cause: refused });
+    const error = taglibError("INITIALIZATION", "x", {}, { cause });
+    const copy = TagLibError.from(JSON.parse(JSON.stringify(error)));
+    expect((copy.cause as Error).cause).toMatchObject({
+      message: "connect ECONNREFUSED",
+      code: "ECONNREFUSED",
+    });
+    refused.cause = cause;
+    expect(() => JSON.stringify(error)).not.toThrow();
+  });
+
   it("refuses a value that is no error of this library", () => {
     for (const value of [null, {}, { name: "Error", message: "x" }, "x"]) {
       let thrown: unknown;

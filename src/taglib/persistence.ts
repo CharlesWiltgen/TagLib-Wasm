@@ -197,13 +197,17 @@ export function detachPathBackedSource(
   handle: WasmFileHandle,
   target: string,
 ): void {
-  if (handle.detachBacking?.() !== true) {
-    throw taglibError(
-      "INTERNAL",
-      "The open file could not be copied into memory",
-      {},
-      { operation: "save", path: target },
-    );
+  try {
+    if (handle.detachBacking?.() !== true) {
+      throw taglibError(
+        "INTERNAL",
+        "The open file could not be copied into memory",
+        {},
+        { operation: "save" },
+      );
+    }
+  } catch (cause) {
+    throw fileError(cause, { operation: "save", path: target });
   }
   try {
     assertSourceUnchanged(backing);

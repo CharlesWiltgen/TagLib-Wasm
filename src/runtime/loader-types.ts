@@ -61,8 +61,8 @@ const WASM_MAGIC = [0x00, 0x61, 0x73, 0x6d]; // "\0asm"
  * `Aborted(CompileError: ...)` that goes straight to the console after the returned
  * promise settles, which a caller can neither attach to a failure nor suppress.
  */
-export function assertWasmSource(options: LoadTagLibOptions = {}): void {
-  const { forceWasmType, wasmBinary, wasmModule } = options;
+export function assertWasmSource(options?: LoadTagLibOptions | null): void {
+  const { forceWasmType, wasmBinary, wasmModule } = options ?? {};
   if (forceWasmType === "wasi" && (wasmBinary || wasmModule)) {
     const given = wasmBinary ? "wasmBinary" : "wasmModule";
     throw invalidOption(
