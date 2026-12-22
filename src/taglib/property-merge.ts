@@ -209,7 +209,7 @@ export function runTagRemoval(
   if (keys.length > 0) {
     throw taglibError(
       "PROPERTY_NOT_STORED",
-      `Only the ID3v2 tag has a value for ${keys.join(", ")}, and a Vorbis comment cannot have a field of that name, so no tag was removed`,
+      `Only the ID3v2 tag has a value for ${keys.join(", ")}, which TagLib cannot store in a Vorbis comment under that name, so no tag was removed`,
       { keys, format: format() },
       { operation: "write" },
     );

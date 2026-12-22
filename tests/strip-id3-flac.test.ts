@@ -264,7 +264,7 @@ for (const backend of BACKENDS) {
       code: "PROPERTY_NOT_STORED",
       details: { keys: ["GRößE"], format: "FLAC" },
       message:
-        "The file cannot store every property: Only the ID3v2 tag has a value for GRößE, and a Vorbis comment cannot have a field of that name, so no tag was removed. Leave the listed keys out, or store their values under other names.",
+        "The file cannot store every property: Only the ID3v2 tag has a value for GRößE, which TagLib cannot store in a Vorbis comment under that name, so no tag was removed. Leave the listed keys out, or store their values under other names.",
       held: { v1: false, v2: true },
       shown: before,
     });
@@ -285,7 +285,15 @@ for (const backend of BACKENDS) {
     using file = await tl.open(
       concatBytes(
         id3v2(["TXXX", "Größe\0XL"]),
-        patchFlacComments(await loadPlainFlac(), [["GRößE", "XL"]], []),
+        // An empty value beside it counts for nothing.
+        patchFlacComments(
+          await loadPlainFlac(),
+          [
+            ["GRößE", ""],
+            ["GRößE", "XL"],
+          ],
+          [],
+        ),
       ),
     );
     const before = file.properties();

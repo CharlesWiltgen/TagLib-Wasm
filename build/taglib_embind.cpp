@@ -522,8 +522,8 @@ public:
      */
     val setProperties(const val& patchBytes) {
         requireValid();
-        const std::vector<char> bytes = copyJsBytes(patchBytes);
         return encodedOutcome([&](uint8_t** out, size_t* size) {
+            const std::vector<char> bytes = copyJsBytes(patchBytes);
             return taglib_wasm::run_property_patch(
                 fileRef->file(), reinterpret_cast<const uint8_t*>(bytes.data()),
                 bytes.size(), out, size);

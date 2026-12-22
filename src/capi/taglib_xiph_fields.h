@@ -9,14 +9,15 @@
  * title deletes the rest. A name with "~" is valid in a FLAC (RFC 9639, section 8.6); the
  * others are not, but files hold them.
  *
- * TagLib-Wasm goes through the stored comment once more when a file is opened, and adds
- * what TagLib left out to the live object, whose render() writes every field it has.
- * TagLib offers no way to add one, since addField() checks the name, so the field map is
- * changed in place.
+ * TagLib-Wasm reads the text fields from the stored comment when a file is opened, and
+ * puts them into the live object, whose render() writes every field it has. TagLib offers
+ * no way to add some of them, since addField() checks the name, so the field map is
+ * changed in place. Pictures stay TagLib's to read.
  *   - A name or a value that is not UTF-8 is read as Latin-1.
- *   - A NUL separates values, as in ID3v2.
+ *   - A NUL ends a name, as in TagLib, and separates values, as in ID3v2.
  *   - Text without "=" is a field without a name, "=text". No read shows it.
- *   - A picture that cannot be decoded stays as it is. No read shows it.
+ *   - A picture that cannot be decoded is kept as text. No read shows it, and it goes
+ *     when pictures are removed or replaced.
  */
 #pragma once
 
@@ -25,12 +26,10 @@
 #include <oggflacfile.h>
 #include <opusfile.h>
 #include <speexfile.h>
-#include <tbytevectorlist.h>
 #include <vorbisfile.h>
 #include <xiphcomment.h>
 
 #include <algorithm>
-#include <set>
 #include <string>
 #include <vector>
 
@@ -119,30 +118,26 @@ inline String text_of(const ByteVector& bytes) {
 struct StoredField {
     String key;
     ByteVector value;
-
-    [[nodiscard]] bool has_nul() const { return value.find('\0') >= 0; }
-
-    /** Whether TagLib reads this as it is. */
-    [[nodiscard]] bool is_read() const {
-        if (!TagLib::Ogg::XiphComment::checkKey(key)) return false;
-        if (!is_xiph_picture_key(key)) {
-            return !has_nul() &&
-                   (value.isEmpty() || !String(value, String::UTF8).isEmpty());
-        }
-        const ByteVector data = ByteVector::fromBase64(value);
-        return !data.isEmpty() && (key == "COVERART" || TagLib::FLAC::Picture().parse(data));
-    }
-
-    void append_to(StringList& values) const {
-        if (is_xiph_picture_key(key) || !has_nul()) {
-            values.append(text_of(value));
-            return;
-        }
-        for (const auto& part : TagLib::ByteVectorList::split(value, ByteVector(1, '\0'))) {
-            if (!part.isEmpty()) values.append(text_of(part));
-        }
-    }
 };
+
+/** Whether TagLib reads \a value as a picture under \a key. */
+inline bool is_picture(const String& key, const ByteVector& value) {
+    const ByteVector data = ByteVector::fromBase64(value);
+    return !data.isEmpty() && (key == "COVERART" || TagLib::FLAC::Picture().parse(data));
+}
+
+/** Add to \a fields the values of a text \a entry, between NULs; an empty one is none. */
+inline void add_text(TagLib::Ogg::FieldListMap& fields, const StoredField& entry) {
+    const ByteVector& value = entry.value;
+    unsigned int at = 0;
+    for (unsigned int count = 1; at < value.size(); ++count) {
+        const int nul = count < kMaxEntries ? value.find('\0', at) : -1;
+        const unsigned int end = nul < 0 ? value.size() : static_cast<unsigned int>(nul);
+        if (end > at) fields[entry.key].append(text_of(value.mid(at, end - at)));
+        else --count;
+        at = end + 1;
+    }
+}
 
 /** The entries of a comment's \a data, as far as they are whole. */
 inline std::vector<StoredField> stored_fields(const ByteVector& data) {
@@ -160,25 +155,50 @@ inline std::vector<StoredField> stored_fields(const ByteVector& data) {
         const ByteVector entry = data.mid(at, length);
         at += length;
         const int separator = entry.find('=');
-        const ByteVector name = entry.mid(0, std::max(separator, 0));
-        // A name with a NUL is no name.
-        if (separator < 0 || name.find('\0') >= 0) entries.push_back({String(), entry});
-        else entries.push_back({text_of(name).upper(), entry.mid(separator + 1)});
+        ByteVector name = entry.mid(0, std::max(separator, 0));
+        if (const int nul = name.find('\0'); nul >= 0) name = name.mid(0, nul);
+        // "=text" is how text without a name was written before.
+        const bool isNamed = !name.isEmpty() || separator == 0;
+        if (isNamed) entries.push_back({text_of(name).upper(), entry.mid(separator + 1)});
+        else entries.push_back({String(), entry});
     }
     return entries;
 }
 
 }  // namespace xiph_fields_detail
 
+/** The Vorbis comment of \a file, if it has one. */
+inline TagLib::Ogg::XiphComment* xiph_of(TagLib::File* file) {
+    auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
+    return flac != nullptr ? flac->xiphComment(false)
+                           : dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag());
+}
+
 /**
  * Whether a Vorbis comment holds \a values under \a key, in upper case, so that TagLib
  * reads them again. A picture given as text has to be one that can be decoded.
  */
 inline bool xiph_holds(const TagLib::String& key, const TagLib::StringList& values) {
-    return std::all_of(values.begin(), values.end(), [&](const auto& value) {
-        return xiph_fields_detail::StoredField{key, value.data(TagLib::String::UTF8)}
-            .is_read();
-    });
+    if (!TagLib::Ogg::XiphComment::checkKey(key)) return false;
+    return !is_xiph_picture_key(key) ||
+           std::all_of(values.begin(), values.end(), [&](const auto& value) {
+               return xiph_fields_detail::is_picture(key,
+                                                     value.data(TagLib::String::UTF8));
+           });
+}
+
+/** Whether \a file has pictures as text, which could not be decoded. */
+inline bool holds_unread_pictures(TagLib::File* file) {
+    const auto* xiph = xiph_of(file);
+    return xiph != nullptr && (xiph->contains("METADATA_BLOCK_PICTURE") ||
+                               xiph->contains("COVERART"));
+}
+
+inline void remove_unread_pictures(TagLib::File* file) {
+    auto* xiph = xiph_of(file);
+    if (xiph == nullptr) return;
+    xiph->removeFields("METADATA_BLOCK_PICTURE");
+    xiph->removeFields("COVERART");
 }
 
 /**
@@ -187,35 +207,33 @@ inline bool xiph_holds(const TagLib::String& key, const TagLib::StringList& valu
  */
 inline void keep_unread_xiph_fields(TagLib::File* file, TagLib::offset_t tagsEnd) {
     using namespace xiph_fields_detail;
-    const auto [read, data] = stored_comment(file, tagsEnd);
+    auto [read, data] = stored_comment(file, tagsEnd);
     if (read == nullptr) return;
     const std::vector<StoredField> entries = stored_fields(data);
-    const bool nothingRead = read->fieldCount() == 0;
+    if (entries.empty()) return;
+    if (read->fieldCount() == 0) {
+        // TagLib may have refused the count: with the right one it reads the pictures.
+        const unsigned int at = 4 + data.toUInt(0U, false);
+        const auto count = static_cast<unsigned int>(entries.size());
+        const ByteVector whole =
+            data.mid(0, at) + ByteVector::fromUInt(count, false) + data.mid(at + 4);
+        read->setComplexProperties(
+            "PICTURE", TagLib::Ogg::XiphComment(whole).complexProperties("PICTURE"));
+    }
     // Only a picture that TagLib left out is worth the time to decode one again.
     const auto pictures = std::count_if(entries.begin(), entries.end(), [](const auto& entry) {
         return is_xiph_picture_key(entry.key);
     });
-    const bool allPicturesRead = static_cast<size_t>(pictures) == read->pictureList().size();
-    std::set<TagLib::String> cleared;
-    auto& fields = const_cast<TagLib::Ogg::FieldListMap&>(read->fieldListMap());
-    const auto keep = [&](const StoredField& entry) {
-        if (!is_xiph_picture_key(entry.key) && cleared.insert(entry.key).second) {
-            fields[entry.key].clear();
-        }
-        entry.append_to(fields[entry.key]);
-    };
-    std::set<TagLib::String> misread;
+    const bool allRead = static_cast<size_t>(pictures) == read->pictureList().size();
+    TagLib::Ogg::FieldListMap fields;
     for (const auto& entry : entries) {
-        if (is_xiph_picture_key(entry.key)) {
-            if (nothingRead || (!allPicturesRead && !entry.is_read())) keep(entry);
-        } else if (nothingRead || !entry.is_read()) {
-            misread.insert(entry.key);
+        if (!is_xiph_picture_key(entry.key)) {
+            add_text(fields, entry);
+        } else if (!allRead && !is_picture(entry.key, entry.value)) {
+            fields[entry.key].append(text_of(entry.value));
         }
     }
-    // All values of such a field, so that they keep their order.
-    for (const auto& entry : entries) {
-        if (misread.contains(entry.key)) keep(entry);
-    }
+    const_cast<TagLib::Ogg::FieldListMap&>(read->fieldListMap()) = fields;
 }
 
 }  // namespace taglib_wasm

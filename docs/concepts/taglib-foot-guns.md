@@ -586,7 +586,8 @@ states more fields than it has, nothing was read, and the edit deleted everythin
 **TagLib-Wasm.** Such a field stays in the file, in FLAC, Ogg Vorbis, Opus, Speex and
 FLAC in Ogg. One with a name is shown and can be removed, but not changed, as TagLib does
 not write its name. Text that is not UTF-8 is read as Latin-1, and a NUL separates two
-values. Text without a name and a damaged picture are kept, but not shown.
+values. Text without a name and a damaged picture are kept, but not shown. The picture goes
+when you remove or replace pictures.
 
 **Tests.** `tests/vorbis-comment-unread.test.ts`.
 

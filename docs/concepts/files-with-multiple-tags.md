@@ -66,8 +66,8 @@ A total may change its form, between `"3/12"` and a `totalTracks` of its own. Th
 counter and email address of a rating can't move, because a FLAC comment has no room for
 them. The rating itself moves.
 
-A FLAC comment also can't hold a field whose name has characters outside plain ASCII, or a
-`=` or `~`, such as a custom `Größe`. When only the ID3v2 tag has a value for one,
+TagLib also writes no FLAC field whose name has characters outside plain ASCII, or a `=` or
+`~`, such as a custom `Größe`. When only the ID3v2 tag has a value for one,
 `stripId3Tags()` throws `PROPERTY_NOT_STORED` and removes nothing. Store the value under
 another name, or give it up, then remove the tag:
 

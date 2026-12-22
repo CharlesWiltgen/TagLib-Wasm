@@ -37,6 +37,7 @@
 #include "taglib_id3v2_tags.h"
 #include "taglib_picture_mime.h"
 #include "taglib_property_read.h"
+#include "taglib_xiph_fields.h"
 
 #include <apefile.h>
 #include <apetag.h>
@@ -520,7 +521,8 @@ inline bool holds_pictures(TagLib::File* file) {
     const bool own = id3v2_is_own_tag(file)
                          ? !shown_id3v2_frames(file, "APIC").empty()
                          : file->complexPropertyKeys().contains("PICTURE");
-    return own || std::any_of(copies.begin(), copies.end(), holds);
+    return own || holds_unread_pictures(file) ||
+           std::any_of(copies.begin(), copies.end(), holds);
 }
 
 /**
@@ -565,6 +567,7 @@ inline bool set_pictures(TagLib::File* file,
     if (pictures.isEmpty()) {
         if (changed != nullptr) *changed = holds_pictures(file);
         for (const auto& copy : copies) clear_copy_pictures(file, copy);
+        remove_unread_pictures(file);
         return set_own_pictures(file, pictures);
     }
     const auto stored = changed != nullptr ? stored_pictures(file)
@@ -609,6 +612,7 @@ inline bool set_pictures(TagLib::File* file,
                     [](const auto& picture, const auto& entry) {
                         return same_picture(entry, picture);
                     });
+    if (!changedTypes.empty()) remove_unread_pictures(file);
     const bool written = !ownChanges || set_own_pictures(file, ownPictures);
     if (changed != nullptr) *changed = stored_pictures(file) != stored;
     return written;
@@ -765,6 +769,7 @@ inline bool replace_picture_by_type(TagLib::File* file,
     for (const auto& copy : picture_copies(file)) {
         set_copy_pictures(file, copy, picture_type(picture), {picture});
     }
+    remove_unread_pictures(file);
     return replace_own_picture(file, picture);
 }
 
@@ -778,9 +783,7 @@ inline bool replace_picture_by_type(TagLib::File* file,
  * COVERARTMIME has found its picture, the field goes: its fact has moved.
  */
 inline void settle_legacy_cover_art(TagLib::File* file) {
-    auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
-    auto* xiph = flac != nullptr ? flac->xiphComment(false)
-                                 : dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag());
+    auto* xiph = xiph_of(file);
     if (xiph == nullptr) return;
     std::vector<TagLib::FLAC::Picture*> legacy;
     {

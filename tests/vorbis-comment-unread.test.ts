@@ -4,7 +4,9 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -135,12 +137,14 @@ describe("a Vorbis comment field that TagLib does not read", () => {
           plain: Buffer.compare(plain.bytes, source),
           titled: [titled.shown, kept(titled.bytes), titled.all.title],
           twice: [twice.shown, kept(twice.bytes), twice.all.album],
+          grows: Buffer.from(twice.bytes).includes("==NOEQUALSQ"),
         }).toStrictEqual({
           before: SHOWN,
           hidden: [],
           plain: 0,
           titled: [SHOWN, KEPT, ["New"]],
           twice: [SHOWN, KEPT, ["B"]],
+          grows: false,
         });
       });
     }
@@ -171,6 +175,149 @@ describe("a Vorbis comment field that TagLib does not read", () => {
           artist: ["A"],
           album: ["New"],
         });
+      }
+    });
+
+    it(`[${backend}] keeps every value of a field, in order, when one is not UTF-8`, async () => {
+      const source = await flacHolding([
+        "TITLE=T",
+        "PERFORMER=First",
+        latin1("PERFORMER=K\xfcnstler"),
+        "PERFORMER=Last",
+        "ALBUM\0junk=B",
+      ]);
+      const { all } = await edited(source, (f) => f.tag().setTitle("New"));
+      expect(all).toStrictEqual({
+        title: ["New"],
+        PERFORMER: ["First", "Künstler", "Last"],
+        album: ["B"],
+      });
+    });
+
+    it(`[${backend}] reads the file's own comment, not that of a FLAC in its ID3v2 tag`, async () => {
+      const carried = await flacHolding(["TITLE=Carried", "C~D=carried"]);
+      const size = (n: number) =>
+        [n >> 21, n >> 14, n >> 7, n].map((b) => b & 127);
+      const body = cat(utf8("\0a\0b\0c\0"), carried);
+      const tag = cat(
+        utf8("ID3"),
+        new Uint8Array([4, 0, 0, ...size(body.length + 10)]),
+        utf8("GEOB"),
+        new Uint8Array([...size(body.length), 0, 0]),
+        body,
+      );
+      const source = cat(tag, await flacHolding(["TITLE=T", "A~B=own"]));
+      const { all } = await edited(source, (f) => f.tag().setTitle("New"));
+      expect(all).toStrictEqual({ title: ["New"], "A~B": ["own"] });
+    });
+
+    it(`[${backend}] a damaged picture stays until pictures are removed or replaced`, async () => {
+      const cover = {
+        mimeType: "image/png",
+        data: utf8("Cover"),
+        type: "FrontCover",
+      } as const;
+      const source = await flacHolding([
+        "TITLE=T",
+        "METADATA_BLOCK_PICTURE=!broken1",
+        "COVERART=!broken2",
+      ]);
+      const left = async (edit: (file: AudioFile) => void) => {
+        const { bytes } = await edited(source, edit);
+        return ["!broken1", "!broken2"].filter((mark) =>
+          Buffer.from(bytes).includes(mark),
+        );
+      };
+      expect({
+        titled: await left((f) => f.tag().setTitle("New")),
+        added: await left((f) => f.addPicture(cover)),
+        removed: await left((f) => f.removePictures()),
+        replaced: await left((f) => f.setPictures([cover])),
+      }).toStrictEqual({
+        titled: ["!broken1", "!broken2"],
+        added: ["!broken1", "!broken2"],
+        removed: [],
+        replaced: [],
+      });
+    });
+
+    it(`[${backend}] shows the pictures of a comment that states too many fields`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using seed = await tl.open(new Uint8Array(await readFile(PATHS.ogg)));
+      seed.setPictures([
+        { mimeType: "image/png", data: utf8("Cover"), type: "FrontCover" },
+      ]);
+      seed.save();
+      const bytes = Buffer.from(seed.getFileBuffer());
+      const vendor = bytes.indexOf("\u0003vorbis") + 7;
+      const count = vendor + 4 + bytes.readUInt32LE(vendor);
+      bytes.writeUInt32LE(9_999_999, count);
+      using file = await tl.open(new Uint8Array(bytes));
+      const shown = file.getPictures().map(({ data }) => data);
+      file.removePictures();
+      file.save();
+      using saved = await tl.open(file.getFileBuffer());
+      expect([shown, saved.getPictures()]).toStrictEqual([[utf8("Cover")], []]);
+    });
+
+    it(`[${backend}] an edit takes effect when ID3v2 can hold what the comment cannot`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const body = utf8("\u0003A~B\0old");
+      const size = (n: number) => new Uint8Array([0, 0, 0, n]);
+      const tag = cat(
+        utf8("ID3\u0004\0\0"),
+        size(body.length + 10),
+        utf8("TXXX"),
+        size(body.length),
+        new Uint8Array(2),
+        body,
+      );
+      using file = await tl.open(
+        cat(tag, await flacHolding(["TITLE=T", "A~B=old"])),
+      );
+      expect([
+        file.setProperties({ "A~B": "New" }),
+        file.getProperty("A~B"),
+      ]).toStrictEqual([[], ["New"]]);
+    });
+
+    it(`[${backend}] opens a field of millions of NULs in a moment`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = await flacHolding([
+        "TITLE=T",
+        cat(utf8("A=x"), new Uint8Array(8_000_000), utf8("y")),
+      ]);
+      const start = performance.now();
+      using file = await tl.open(source);
+      const shown = file.getProperty("A");
+      expect(shown).toStrictEqual(["x", "y"]);
+      // Some 60 ms; one list entry per NUL took seconds.
+      expect(performance.now() - start).toBeLessThan(1500);
+    });
+
+    it(`[${backend}] a comment longer than a page, opened in part`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-xiph-"));
+      const path = join(dir, "long.ogg");
+      try {
+        using seed = await tl.open(new Uint8Array(await readFile(PATHS.ogg)));
+        seed.setProperties({ LONG: "l".repeat(200_000), ZQZ: "tilde" });
+        seed.save();
+        const bytes = Buffer.from(seed.getFileBuffer());
+        bytes.write("Z~Z=", bytes.indexOf("ZQZ="));
+        await writeFile(path, bytes);
+        const file = await tl.open(path, { partial: true });
+        file.tag().setTitle("New");
+        await file.saveToFile();
+        file.dispose();
+        using saved = await tl.open(path);
+        expect([
+          saved.getProperty("Z~Z"),
+          saved.getProperty("LONG")?.[0]?.length,
+          saved.tag().title,
+        ]).toStrictEqual([["tilde"], 200_000, "New"]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
       }
     });
   }

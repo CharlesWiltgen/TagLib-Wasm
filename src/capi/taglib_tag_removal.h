@@ -116,7 +116,7 @@ inline PropertyOutcome strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2)
     const TagLib::PropertyMap before = read_properties(file);
     if (v2) {
         const TagLib::PropertyMap own =
-            flac->hasXiphComment() ? text_properties(flac->xiphComment())
+            flac->hasXiphComment() ? read_tags({flac->xiphComment()})
                                    : TagLib::PropertyMap();
         for (const auto& [field, values] : lost_fields(before, own)) {
             if (!xiph_holds(field, values)) outcome.notStored.push_back(field.to8Bit(true));
