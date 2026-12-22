@@ -67,11 +67,11 @@ async function runPartialRender(save: () => void) {
 }
 
 describe("partial-save render outcome", () => {
-  it("invalidates the live handle on a failed fresh render", async () => {
+  it("is lost with its copy, and the open file stays as it was", async () => {
     const result = await runPartialRender(() => {
       throw new Error("render failed");
     });
-    expect(result.liveInvalidated).toStrictEqual(true);
+    expect(result.liveInvalidated).toStrictEqual(false);
     expect(result.freshInvalidated).toStrictEqual(true);
     expect(result.targetBytes).toStrictEqual(result.sourceBytes);
   });

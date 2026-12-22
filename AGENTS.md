@@ -244,8 +244,9 @@ audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only
 // alone. A partial handle re-reads the source and makes the accepted edits again.
 // FILE_CHANGED: another program changed the file since it was opened; nothing was
 // written. A disk without room for a longer file leaves it as it was (IO_FAILED). After
-// that, a failure (SAVE_FAILED), a crash or a power cut can leave it half written. A save that failed while it was
-// written invalidates the handle, and later saves reject until it is reopened.
+// that, a failure (SAVE_FAILED), a crash or a power cut can leave it half written.
+// A failed save keeps the edits, for a retry or another path, unless the open file or
+// its file may be half done: isValid() is false then, and it must be reopened.
 const buffer = audioFile.getFileBuffer(); // Get modified data (throws INVALID_ARGUMENT on a partial load — open with { partial: false } — and a code of the category "file" if WASI path-mode read-back fails; never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
@@ -921,8 +922,11 @@ that cache, and it is never sent back as write state.
 - **Writing** goes through one synchronous function (`commitContent` in
   `src/utils/publish.ts`), so no other code of the program runs between the
   check and the write. The file itself is changed (owner decision, 2026-12-22):
-  it is opened for writing, and the descriptor must be the version of the file
-  that the save is for, else `FILE_CHANGED`. What goes beyond the old end is
+  it is opened for writing first, and the descriptor must be the version of the
+  file that the save is for, else `FILE_CHANGED`. Only then the save is rendered,
+  so a target that cannot be written changes nothing in the open file. Only what
+  differs from the file is written, and a save that writes nothing does not count
+  as a change for other open files. What goes beyond the old end is
   written first; if the disk is full, the file gets its old length back. Each of
   the two parts ends with a flush, as a write can succeed for data that the disk
   never takes; only a file system that cannot flush goes without. Then
@@ -932,12 +936,12 @@ that cache, and it is never sent back as write state.
   handle settles to the identity of the descriptor, never of the path. A string
   open path is bound once before the first await; a save-as keeps the open-time
   identity, so a later `save()` to a source replaced in the meantime rejects.
-- **Save failure policy**: once rendering starts, any failure (native save,
-  failed partial fresh render, publication, or settlement/replay) invalidates
-  the live handle, and every later `save()`/`saveToFile()` rejects until the
-  file is reopened; failures before rendering (target validation, source
-  re-read, or applying the accepted edits onto a fresh handle) leave the live
-  handle at its pre-save state. Overlapping `saveToFile()` calls serialize in
+- **Save failure policy**: a save that leaves the file as it was costs no edit.
+  The live handle is invalidated only where TagLib's own save broke off in it, or
+  where its file is half written or could not be loaded again (`runSave` in
+  `src/taglib/persistence.ts`). Every later save then rejects until the file is
+  reopened. A partial handle's save renders a copy, so a failure there does not
+  touch the handle. Overlapping `saveToFile()` calls serialize in
   order, and `save()` throws while one is in flight.
 
 #### Rules when adding or changing an `AudioFile` method

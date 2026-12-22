@@ -32,7 +32,7 @@ export interface WriteTagUpdate {
   path: string;
   /**
    * Partial typed tag fields to merge with the file's existing metadata. An
-   * empty object performs a save with no tag changes (a no-op rewrite).
+   * empty object changes nothing, and the file is not written.
    * Like the Simple API writers, this is a property edit (`setProperties`):
    * only the named fields change. On MP4 a typed or binary freeform atom (an
    * Apple-mean integer `BARCODE`) survives it.

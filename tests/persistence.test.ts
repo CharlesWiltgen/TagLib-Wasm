@@ -281,7 +281,7 @@ describe("partial handles", () => {
       await expectRejects(
         () => file.saveToFile(),
         "FILE_CHANGED",
-        "changed since it was opened",
+        "changed before it was read",
       );
       file.dispose();
       // The replacement is untouched: no loaded region was grafted onto it.

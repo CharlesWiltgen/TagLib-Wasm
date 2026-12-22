@@ -14,19 +14,11 @@
  */
 import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
-import {
-  fileChanged,
-  fileError,
-  identityUnavailable,
-} from "../errors/file-error.ts";
+import { fileError, identityUnavailable } from "../errors/file-error.ts";
 import { savedButUnusable, saveRefused } from "../errors/save-error.ts";
-import { readFileData, resolveTargetRelation } from "../utils/file.ts";
+import { readFileData } from "../utils/file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
-import {
-  bytesContent,
-  commitContent,
-  publicationExpectation,
-} from "../utils/publish.ts";
+import { bytesContent, commitContent } from "../utils/publish.ts";
 import type { SaveDestination } from "../utils/save-destinations.ts";
 import {
   metadataFitsInHeader,
@@ -34,7 +26,7 @@ import {
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
 import type { Backing, SaveOutcome, WindowLayout } from "./persistence.ts";
-import { renderSave } from "./persistence.ts";
+import { renderSave, runSave, saveTarget } from "./persistence.ts";
 import {
   type RecordedEdit,
   replayEdits,
@@ -76,10 +68,6 @@ function windowsOf(
   return { head, tail, layout: { totalSize: bytes.length } };
 }
 
-/** The recorded edits belong to the bytes that were opened, not to other ones. */
-const changedSinceOpened = (path: string) =>
-  fileChanged(path, "It changed since it was opened", "save");
-
 async function readSource(
   backing: PartialBacking,
   target: string,
@@ -99,13 +87,6 @@ async function readSource(
   return readFileData(source, identity);
 }
 
-/** Refuse a source whose length changed, before any replay is applied. */
-function verifySize(backing: PartialBacking, bytes: Uint8Array): void {
-  const origin = backing.originPath;
-  if (origin === undefined || bytes.length === backing.layout.totalSize) return;
-  throw changedSinceOpened(origin);
-}
-
 /**
  * Replay the recorded edits on a fresh full handle, save it, and return the
  * bytes it rendered. Only partial handles need this: a full handle saves its
@@ -117,19 +98,11 @@ function renderReplay(
   fullBytes: Uint8Array,
   options: SaveOptions | undefined,
   target: string,
-  liveHandle: WasmFileHandle,
 ): Uint8Array {
   const fresh = createHandle(fullBytes);
   try {
     replayEdits(fresh, edits);
-    try {
-      return renderSave(fresh, options, target);
-    } catch (error) {
-      // The save of the copy may have written part of it, and the live handle
-      // settles like that of a full save. A refusal leaves both as they were.
-      if (!fresh.isValid()) liveHandle.invalidate?.();
-      throw error;
-    }
+    return renderSave(fresh, options, target);
   } catch (error) {
     throw fileError(error, { operation: "save", path: target });
   } finally {
@@ -137,32 +110,11 @@ function renderReplay(
   }
 }
 
-function withBaseline(
-  backing: PartialBacking,
-  layout: WindowLayout,
-  identity: FileIdentity | undefined,
-): Backing {
-  return {
-    kind: "partial",
-    source: backing.source,
-    layout,
-    maxHeaderSize: backing.maxHeaderSize,
-    maxFooterSize: backing.maxFooterSize,
-    edits: backing.edits,
-    ...(backing.originPath !== undefined
-      ? { originPath: backing.originPath }
-      : {}),
-    ...(identity !== undefined ? { identity } : {}),
-  };
-}
-
 type Settlement = {
   readonly windows: Windows | undefined;
   readonly remaining: readonly RecordedEdit[];
   readonly batchLength: number;
   readonly rendered: Uint8Array;
-  readonly inPlace: boolean;
-  readonly committedIdentity: FileIdentity;
 };
 
 /**
@@ -176,14 +128,7 @@ function settleAfterPublish(
   settlement: Settlement,
 ): Backing {
   const { backing, handle, target } = context;
-  const {
-    windows,
-    remaining,
-    batchLength,
-    rendered,
-    inPlace,
-    committedIdentity,
-  } = settlement;
+  const { windows, remaining, batchLength, rendered } = settlement;
   const raw = unwrapRecordedHandle(handle());
   if (!raw.isValid()) {
     throw savedButUnusable("an earlier save had failed", target);
@@ -219,9 +164,9 @@ function settleAfterPublish(
   // remain journaled and were just replayed onto the settled handle.
   backing.edits.splice(0, batchLength);
   const origin = backing.originPath;
-  const identity = inPlace ? committedIdentity : backing.identity;
+  const { identity } = backing;
   if (windows !== undefined) {
-    return withBaseline(backing, windows.layout, identity);
+    return { ...backing, layout: windows.layout };
   }
   // A promoted handle is full-backed: retire the recording journal in place
   // so every facade over the proxy observes the transition and stops
@@ -239,60 +184,36 @@ export async function savePartial(
   context: PartialSaveContext,
 ): Promise<SaveOutcome> {
   const { backing, target } = context;
-  const origin = backing.originPath;
-  const relation = resolveTargetRelation(origin, backing.identity, target);
-  if (relation.relation === "indeterminate") {
-    throw relation.error;
-  }
-  if (relation.relation === "changed") {
-    throw changedSinceOpened(origin ?? target);
-  }
-  const same = relation.relation === "same";
-  const expectation =
-    context.destination?.expectation() ??
-    publicationExpectation(relation, backing.identity, target);
-
+  const { inPlace, ...saved } = saveTarget(
+    backing,
+    target,
+    context.destination,
+  );
   // Snapshot the batch before the first await: edits made while this save is
   // in flight belong to the next save.
   const batch = backing.edits.slice();
   const fullBytes = await readSource(backing, target);
-  // The descriptor-bound read already verified the source generation before
-  // and after the read; check the rendered size before replaying edits.
-  verifySize(backing, fullBytes);
-
-  const rendered = renderReplay(
-    batch,
-    context.createHandle,
-    fullBytes,
-    context.options,
-    target,
-    context.handle(),
-  );
-  // Once bytes are rendered, any failure invalidates the live handle.
-  try {
-    const windows = same
-      ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
-      : undefined;
-    const committedIdentity = commitContent(
-      target,
-      bytesContent(rendered),
-      expectation,
-    );
-    context.destination?.committed(committedIdentity);
-    // Take the remaining edits after publication completes: edits recorded
-    // while the publication was suspended belong to the next batch.
-    const remaining = backing.edits.slice(batch.length);
+  return runSave(unwrapRecordedHandle(context.handle()), inPlace, () => {
+    let rendered = fullBytes;
+    const render = () => {
+      rendered = renderReplay(
+        batch,
+        context.createHandle,
+        fullBytes,
+        context.options,
+        target,
+      );
+      return bytesContent(rendered);
+    };
+    const committedIdentity = commitContent(target, render, saved);
     const settled = settleAfterPublish(context, {
-      windows,
-      remaining,
+      windows: inPlace
+        ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
+        : undefined,
+      remaining: backing.edits.slice(batch.length),
       batchLength: batch.length,
       rendered,
-      inPlace: same,
-      committedIdentity,
     });
     return { backing: settled, committedIdentity };
-  } catch (error) {
-    unwrapRecordedHandle(context.handle()).invalidate?.();
-    throw error;
-  }
+  });
 }

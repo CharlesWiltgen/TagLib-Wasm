@@ -4,7 +4,7 @@
  * A save calls TagLib's own File::save() (or, for MPEG, the TagLib save mask
  * selected by SaveOptions), puts back the bytes of what was not edited, and
  * reparses the result so the handle reflects what a reopen would read. It runs
- * only for a file that was edited, or when a change was asked for (runRender,
+ * only for a file that was edited, or when a change was asked for (saveInMemory,
  * src/taglib/persistence.ts). TagLib behaviors that lose data are corrected:
  *   - ID3v2 frames and MP4 atoms are written anew from what TagLib has read
  *     (taglib_later_id3v2.h, taglib_mp4_ilst.h);

@@ -285,7 +285,7 @@ describe("partial save in place", () => {
         await expectRejects(
           () => file.saveToFile(),
           "FILE_CHANGED",
-          "changed since it was opened",
+          "no longer there",
         );
         expect(
           file.isValid(),

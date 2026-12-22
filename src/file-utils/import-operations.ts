@@ -1,12 +1,11 @@
 import type { Picture, PictureType } from "../types.ts";
-import { withAudioFileSave } from "../simple/with-audio-file.ts";
+import { withAudioFileSaveToFile } from "../simple/with-audio-file.ts";
 import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import {
   readFileData,
   requireFileIdentity,
   resolveAbsolutePath,
 } from "../utils/file.ts";
-import { bytesContent, commitContent } from "../utils/publish.ts";
 import { writeFileData } from "../utils/write.ts";
 import { detectMimeType } from "./mime-detection.ts";
 import { basename } from "../utils/path.ts";
@@ -45,7 +44,7 @@ export async function importCoverArt(
   const imageData = await readFileData(boundImage, imageIdentity);
   const mimeType = detectMimeType(boundImage, options.mimeType);
 
-  const modifiedBuffer = await withAudioFileSave(
+  await withAudioFileSaveToFile(
     boundAudio,
     (audioFile) => {
       audioFile.setPictures([
@@ -57,12 +56,8 @@ export async function importCoverArt(
         },
       ]);
     },
-    identity,
+    { kind: "existing", identity },
   );
-  commitContent(boundAudio, bytesContent(modifiedBuffer), {
-    kind: "existing",
-    identity,
-  });
 }
 
 /**
@@ -113,7 +108,7 @@ export async function importPictureWithType(
       : {}),
   };
 
-  const modifiedBuffer = await withAudioFileSave(
+  await withAudioFileSaveToFile(
     boundAudio,
     (audioFile) => {
       // Native targeted replace preserves untouched entries' native fields
@@ -121,12 +116,8 @@ export async function importPictureWithType(
       // lossy public picture projection.
       replaceAudioFilePictureByType(audioFile, picture);
     },
-    identity,
+    { kind: "existing", identity },
   );
-  commitContent(boundAudio, bytesContent(modifiedBuffer), {
-    kind: "existing",
-    identity,
-  });
 }
 
 /**

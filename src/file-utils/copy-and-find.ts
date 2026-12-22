@@ -1,7 +1,7 @@
 import type { Picture } from "../types.ts";
-import { coverOf, readPictures } from "../simple/picture-operations.ts";
+import { coverOf } from "../simple/picture-operations.ts";
 import {
-  withAudioFileSave,
+  withAudioFileSaveToFile,
   withAudioFileWithIdentity,
 } from "../simple/with-audio-file.ts";
 import {
@@ -10,7 +10,6 @@ import {
   resolveAbsolutePath,
 } from "../utils/file.ts";
 import { joinDisplayPath, joinHostPath, splitHostPath } from "../utils/path.ts";
-import { bytesContent, commitContent } from "../utils/publish.ts";
 
 /**
  * Copy cover art from one audio file to another
@@ -54,18 +53,15 @@ export async function copyCoverArt(
   );
   const copied = options.copyAll ? pictures : asFrontCover(coverOf(pictures));
   if (copied.length === 0) return 0;
-  const bytes = await withAudioFileSave(
+  let held = 0;
+  await withAudioFileSaveToFile(
     boundTarget,
-    (audioFile) => audioFile.setPictures(copied),
-    identity,
+    (audioFile) => {
+      audioFile.setPictures(copied);
+      held = audioFile.getPictures().length;
+    },
+    { kind: "existing", identity },
   );
-  const held = (await readPictures({ name: targetPath, data: bytes })).length;
-  if (held > 0) {
-    commitContent(boundTarget, bytesContent(bytes), {
-      kind: "existing",
-      identity,
-    });
-  }
   return held;
 }
 

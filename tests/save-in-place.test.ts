@@ -22,14 +22,16 @@ import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
-import { TagLib } from "../src/taglib.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import {
   captureDestinationExpectation,
   commitContent,
+  contentBytes,
   type ContentRange,
   type FileContent,
 } from "../src/utils/publish.ts";
+import { TagLibError } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -314,6 +316,94 @@ for (const backend of BACKENDS) {
         expectThrows(() => file.getFileBuffer(), "HANDLE_INVALIDATED");
         file.dispose();
         expect(await bytesAt(path)).toStrictEqual(bytes);
+      }));
+
+    // Each target refuses the save in its own way, and the edit goes elsewhere then.
+    it("costs no edit where it leaves the file as it was", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const other = join(dir, "other.mp3");
+        const bytes = await bytesAt(MP3);
+        const refusing = {
+          "read-only": async (file: AudioFile) => {
+            await chmod(path, 0o444);
+            await expectRejects(() => file.saveToFile(), "PERMISSION_DENIED");
+            await chmod(path, 0o644);
+          },
+          "a folder": async (file: AudioFile) =>
+            void (await expectRejects(() => file.saveToFile(dir), TagLibError)),
+          "a full disk": async (file: AudioFile) =>
+            watchingWrites(
+              () => {
+                throw diskFull();
+              },
+              async () => {
+                await expectRejects(() => file.saveToFile(), "IO_FAILED");
+                await expectRejects(() => file.saveToFile(other), "IO_FAILED");
+              },
+            ),
+        };
+        for (const partial of [false, true]) {
+          for (const [name, refuse] of Object.entries(refusing)) {
+            await writeFile(path, bytes);
+            const file = await open(path, partial);
+            const title = `${name} ${"long ".repeat(3000)}`;
+            file.setProperties({ title: [title] });
+            await refuse(file);
+            expect(await bytesAt(path), name).toStrictEqual(bytes);
+            await file.saveToFile(other);
+            await file.saveToFile();
+            file.dispose();
+            expect(await titleAt(other), name).toBe(title);
+            expect(await titleAt(path), name).toBe(title);
+            await rm(other);
+          }
+        }
+      }));
+
+    it("does nothing to the open file where the target cannot be opened", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        await writeFile(path, await bytesAt(MP3));
+        const file = await open(path);
+        file.save({ id3v1: "write" });
+        await expectRejects(
+          () => file.saveToFile(dir, { id3v1: "remove" }),
+          TagLibError,
+        );
+        const other = join(dir, "other.mp3");
+        await file.saveToFile(other);
+        file.dispose();
+        const id3v1 = (await bytesAt(other)).subarray(-128, -125);
+        expect(new TextDecoder().decode(id3v1)).toBe("TAG");
+      }));
+
+    it("writes only what differs from the file", () =>
+      inFolder(async (dir) => {
+        const path = join(dir, "song.mp3");
+        const audio = new Uint8Array(3_000_000).fill(0x55);
+        await writeFile(path, Buffer.concat([await withRoom(), audio]));
+        const [a, b, c] = [
+          await open(path),
+          await open(path),
+          await open(path),
+        ];
+        const before = await stat(path, { bigint: true });
+        let written = 0;
+        const count = (_: number, length: number) => void (written += length);
+        await watchingWrites(count, () => a.saveToFile());
+        expect(written).toBe(0);
+        expect((await stat(path, { bigint: true })).mtimeNs).toBe(
+          before.mtimeNs,
+        );
+        b.tag().setTitle("Edited");
+        await watchingWrites(count, () => b.saveToFile());
+        expect(written).toBeGreaterThan(0);
+        expect(written).toBeLessThan(10_000);
+        c.tag().setTitle("Late");
+        await expectRejects(() => c.saveToFile(), "FILE_CHANGED");
+        for (const file of [a, b, c]) file.dispose();
+        expect(await titleAt(path)).toBe("Edited");
       }));
 
     // A write can succeed where the disk never takes the data: over blocks that a copy
@@ -632,27 +722,31 @@ describe("the order of the writes", () => {
     return {
       size,
       ranges: () => ranges,
-      read(at, length) {
-        const file = fs.readFileSync(path);
-        const out = new Uint8Array(length);
-        for (const range of ranges) {
-          const from = Math.max(at, range.at);
-          const to = Math.min(at + length, range.at + range.length);
-          if (from >= to) continue;
-          const part =
-            range.source === undefined
-              ? written
-                  .find((entry) => entry.at === range.at)!
-                  .bytes.subarray(from - range.at, to - range.at)
-              : file.subarray(
-                  range.source + from - range.at,
-                  range.source + to - range.at,
-                );
-          out.set(part, from - at);
-        }
-        return out;
-      },
+      reader: () => ({
+        read,
+        [Symbol.dispose]: () => undefined,
+      }),
     };
+    function read(at: number, length: number): Uint8Array {
+      const file = fs.readFileSync(path);
+      const out = new Uint8Array(length);
+      for (const range of ranges) {
+        const from = Math.max(at, range.at);
+        const to = Math.min(at + length, range.at + range.length);
+        if (from >= to) continue;
+        const part =
+          range.source === undefined
+            ? written
+                .find((entry) => entry.at === range.at)!
+                .bytes.subarray(from - range.at, to - range.at)
+            : file.subarray(
+                range.source + from - range.at,
+                range.source + to - range.at,
+              );
+        out.set(part, from - at);
+      }
+      return out;
+    }
   }
 
   it("holds for what is longer than one part of a write", () =>
@@ -676,8 +770,10 @@ describe("the order of the writes", () => {
       ]) {
         await writeFile(path, bytes);
         const content = contentOver(path, pieces);
-        const expected = content.read(0, content.size);
-        commitContent(path, content, captureDestinationExpectation(path));
+        const expected = contentBytes(content);
+        commitContent(path, () => content, {
+          expectation: captureDestinationExpectation(path),
+        });
         expect(Buffer.compare(await bytesAt(path), expected)).toBe(0);
       }
     }));
@@ -694,21 +790,34 @@ describe("the order of the writes", () => {
         { minLength: 1, maxLength: 8 },
       );
       await fc.assert(
-        fc.asyncProperty(pieces, async (steps) => {
-          const list: Parameters<typeof contentOver>[1][number][] = [];
-          let from = 0;
-          for (const { skip, keep, insert } of steps) {
-            from += skip;
-            list.push({ source: { from, to: from + keep } }, { bytes: insert });
-            from += keep;
-          }
-          const bytes = Uint8Array.from({ length: from }, (_, i) => i % 251);
-          await writeFile(path, bytes);
-          const content = contentOver(path, list);
-          const expected = content.read(0, content.size);
-          commitContent(path, content, captureDestinationExpectation(path));
-          expect(await bytesAt(path)).toStrictEqual(expected);
-        }),
+        // With few values, much of what moves is there already.
+        fc.asyncProperty(
+          pieces,
+          fc.constantFrom(3, 251),
+          async (steps, values) => {
+            const list: Parameters<typeof contentOver>[1][number][] = [];
+            let from = 0;
+            for (const { skip, keep, insert } of steps) {
+              from += skip;
+              list.push(
+                { source: { from, to: from + keep } },
+                { bytes: insert },
+              );
+              from += keep;
+            }
+            const bytes = Uint8Array.from(
+              { length: from },
+              (_, i) => i % values,
+            );
+            await writeFile(path, bytes);
+            const content = contentOver(path, list);
+            const expected = contentBytes(content);
+            commitContent(path, () => content, {
+              expectation: captureDestinationExpectation(path),
+            });
+            expect(await bytesAt(path)).toStrictEqual(expected);
+          },
+        ),
         { numRuns: 1000 }, // A wrong order destroys audio.
       );
     }));

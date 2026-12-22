@@ -157,7 +157,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       return true;
     }
 
-    this.backing = commitFullSave(handle, backing, origin, options).backing;
+    commitFullSave(handle, backing, origin, options);
     return true;
   }
 

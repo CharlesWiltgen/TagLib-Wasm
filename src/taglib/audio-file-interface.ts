@@ -155,18 +155,16 @@ export interface AudioFile {
    * Save all changes. For a buffer-opened handle the modified bytes are written
    * in memory (read them with `getFileBuffer()`); for a path-opened handle the
    * file at its source path is rewritten. A successful save settles the handle
-   * to the representation TagLib rendered. Once rendering starts, any save
-   * failure settles the handle to an invalid state; a failure before rendering
-   * (for example a changed-source rejection) leaves it unchanged. Once
-   * invalidated, every later `save()` and `saveToFile()` rejects immediately
-   * until the file is reopened. Calling `save()` while any `saveToFile()` is in
+   * to the representation TagLib rendered. A failed one keeps the edits, unless
+   * the open file or its file on disk may be half done: `isValid()` is `false` then,
+   * and every later save rejects until the file is reopened. Calling `save()` while any `saveToFile()` is in
    * flight throws, and overlapping `saveToFile()` calls are serialized in
    * order.
    * @param options - MP3/ID3 save controls; ignored for other formats.
    * @returns Always `true`: a save that did not happen throws.
-   * @throws {TagLibError} `SAVE_REFUSED` when nothing was written and the file can still
-   *   be used, `SAVE_FAILED` when it must be reopened, and the codes of the category
-   *   `file`.
+   * @throws {TagLibError} `SAVE_REFUSED` or a code of the category `file` when nothing
+   *   was changed and the open file has its edits, and `SAVE_FAILED` when it must be
+   *   reopened.
    */
   save(options?: SaveOptions): true;
 
@@ -200,7 +198,7 @@ export interface AudioFile {
    *
    * An existing file is changed where it is, so it keeps its permissions, dates, links
    * and other attributes; a new one is made. On the WASI backend, a file opened by path
-   * is read and written in parts, and what has not moved is not written. A partially
+   * is read and written in parts. Only what differs from the file is written. A partially
    * loaded file is read whole, and its edits are made again on that.
    *
    * A save returns once the disk has the data, where the file system can tell.
@@ -215,12 +213,9 @@ export interface AudioFile {
    * still belongs to its source, and shows what was saved: after `{ id3v2Version: 3 }`,
    * for example, what ID3v2.3 can hold.
    *
-   * Once rendering starts, any failure (including a failed partial fresh render
-   * or a failed write) settles the handle to an invalid state and
-   * requires reopening; an invalid handle rejects every later `save()` and
-   * `saveToFile()` immediately. Failures before rendering (target validation,
-   * source re-read, or applying the accepted edits onto a fresh handle) leave
-   * the handle at its pre-save state. Overlapping
+   * A save that fails and leaves the file as it was keeps the edits, so it can be
+   * tried again or go to another path. Only where the open file or its file on disk may
+   * be half done, `isValid()` is `false`, and it must be reopened. Overlapping
    * `saveToFile()` calls apply in call order, also to one file under several
    * names (a new file on a case-insensitive disk under one spelling only), and
    * `save()` throws while any `saveToFile()` is in flight. It throws

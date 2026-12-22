@@ -186,7 +186,6 @@ export function openLivePath(
 
 /** The content of a file opened by path: the source with what a save rendered into it. */
 export function liveContent(wasi: WasiModule, handle: number): FileContent {
-  let part = new Uint8Array(0);
   return {
     size: wasi.tl_live_content_size(handle),
     ranges() {
@@ -203,15 +202,18 @@ export function liveContent(wasi: WasiModule, handle: number): FileContent {
         };
       });
     },
-    read(at, length) {
-      using arena = new WasmArena(wasi);
-      const copy = arena.alloc(length);
-      nativeStatus(wasi, { operation: "read" }, () =>
-        wasi.tl_live_copy_content(handle, at, copy.ptr, length),
-      );
-      if (part.length < length) part = new Uint8Array(length);
-      part.set(new Uint8Array(wasi.memory.buffer, copy.ptr, length));
-      return part.subarray(0, length);
+    reader(longest) {
+      const arena = new WasmArena(wasi);
+      const { ptr } = arena.alloc(Math.max(longest, 1));
+      return {
+        read(at, length) {
+          nativeStatus(wasi, { operation: "read" }, () =>
+            wasi.tl_live_copy_content(handle, at, ptr, length),
+          );
+          return new Uint8Array(wasi.memory.buffer, ptr, length);
+        },
+        [Symbol.dispose]: () => arena[Symbol.dispose](),
+      };
     },
   };
 }

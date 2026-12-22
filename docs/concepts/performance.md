@@ -312,9 +312,8 @@ establish the measurements and trailers is read in full. The failures are on
 the handle: `save()` throws `SAVE_REFUSED` and `getFileBuffer()` `INVALID_ARGUMENT` for a
 partially loaded file, and `saveToFile()` throws when the source is no longer
 readable, has changed since it was opened, or the destination changed before
-the write could commit. Once rendering starts, a failed save invalidates the
-handle, every later save rejects until you reopen it, and failures before
-rendering leave the handle unchanged.
+the write could commit. A save that leaves the file as it was keeps your edits,
+so you can try again or save to another path.
 
 ```typescript
 import { isTagLibError } from "taglib-wasm";

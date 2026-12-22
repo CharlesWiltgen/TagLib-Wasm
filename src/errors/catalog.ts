@@ -53,7 +53,7 @@ export interface TagLibErrorDetails {
   PERMISSION_DENIED: NoDetails;
   /** The path is outside the folders that the WASI backend was given. */
   PATH_OUTSIDE_SANDBOX: NoDetails;
-  /** Another program changed the file since it was opened; nothing was written. */
+  /** The file on disk is not the version that was opened; nothing was written. */
   FILE_CHANGED: NoDetails;
   /** Any other failure to read or write; `cause` has the error of the system. */
   IO_FAILED: NoDetails;
@@ -141,7 +141,7 @@ export const ERROR_CATALOG: Readonly<Record<TagLibErrorCode, CatalogEntry>> = {
   },
   FILE_CHANGED: {
     category: "file",
-    summary: "Another program changed the file",
+    summary: "The file on disk changed",
     remedy: "Nothing was written; reopen the file and try again",
   },
   IO_FAILED: {

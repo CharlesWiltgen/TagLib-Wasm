@@ -200,7 +200,7 @@ describe.skipIf(process.platform === "win32")("POSIX path resolution", () => {
           await expectRejects(
             () => file.saveToFile(fixture.logical),
             "FILE_CHANGED",
-            "changed since it was opened",
+            "changed before the save was finished",
           );
         } finally {
           file.dispose();
@@ -321,11 +321,9 @@ describe.skipIf(process.platform === "win32")(
         await mkdir(join(music, "covers"), { recursive: true });
         const target = `${music}/covers\\song.mp3`;
         const bytes = Uint8Array.from([1, 2, 3, 4]);
-        commitContent(
-          target,
-          bytesContent(bytes),
-          captureDestinationExpectation(target),
-        );
+        commitContent(target, () => bytesContent(bytes), {
+          expectation: captureDestinationExpectation(target),
+        });
         expect(new Uint8Array(await readFile(target))).toStrictEqual(bytes);
         await expectRejects(
           () => stat(join(music, "covers", "song.mp3")),
@@ -343,11 +341,9 @@ describe.skipIf(process.platform === "win32")(
         await mkdir(parent);
         const target = `${parent}/song.mp3`;
         const bytes = Uint8Array.from([5, 6, 7, 8]);
-        commitContent(
-          target,
-          bytesContent(bytes),
-          captureDestinationExpectation(target),
-        );
+        commitContent(target, () => bytesContent(bytes), {
+          expectation: captureDestinationExpectation(target),
+        });
         expect(new Uint8Array(await readFile(target))).toStrictEqual(bytes);
         await expectRejects(() => stat(`${dir}/covers\\song.mp3`), Error);
       } finally {

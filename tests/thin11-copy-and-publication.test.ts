@@ -37,10 +37,7 @@ import {
   type PlatformIO,
 } from "../src/runtime/platform-io.ts";
 import { TagLib } from "../src/taglib.ts";
-import {
-  resolveFileIdentity,
-  resolveTargetRelation,
-} from "../src/utils/file.ts";
+import { resolveFileIdentity } from "../src/utils/file.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
 import { captureDestinationExpectation } from "../src/utils/publish.ts";
 import { RED_PNG } from "./test-utils.ts";
@@ -384,9 +381,6 @@ describe("thin11 existing destination identity requirement", () => {
           ? { ...originalStat.call(fs, path), ino: 0 }
           : originalStat.call(fs, path);
       try {
-        expect(
-          resolveTargetRelation(undefined, undefined, target).relation,
-        ).toStrictEqual("indeterminate");
         expectThrows(
           () => captureDestinationExpectation(target),
           "ENVIRONMENT",

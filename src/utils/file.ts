@@ -1,6 +1,7 @@
 import type { TagLibError } from "../errors/base.ts";
 import { invalidArgument } from "../errors/argument-error.ts";
 import {
+  fileChanged,
   fileError,
   identityUnavailable,
   isFileNotFound,
@@ -13,7 +14,6 @@ import { isWindowsPlatform, joinHostPath, type PathPlatform } from "./path.ts";
 import {
   identityFromStat,
   sameFileIdentity,
-  sameFileVersion,
   verifyDescriptorAfter,
   verifyDescriptorBefore,
   type FileIdentity,
@@ -175,6 +175,9 @@ export async function readFileAcquisition(
     try {
       return await getPlatformIO().readFile(file, expectedIdentity);
     } catch (error) {
+      if (expectedIdentity !== undefined && isFileNotFound(error)) {
+        throw fileChanged(file, "It is no longer there", "read");
+      }
       throw fileError(error, { operation: "read", path: file });
     }
   }
@@ -272,108 +275,25 @@ function samePath(a: string, b: string): boolean {
 }
 
 /**
- * How a save destination relates to the file the handle was opened from.
- *
- * A string compare is not identity: `"./x"`, a symlink alias and a hard link
- * all reach the same bytes, and a path that used to name the source can be
- * replaced underneath it. The relation is resolved from the identity captured
- * at open, so "same" means the same inode, not the same spelling. A target
- * that still names the source but no longer has its open-time version is
- * "changed" — never treated as a save-as destination.
- *
- * A missing target is "different" (a save-as may create it). A stat failure
- * that is not "missing" is "indeterminate": guessing there could overwrite the
- * source while the live handle keeps the old inode's offsets.
+ * Whether a save to `target` goes to the file that was opened from `sourcePath`. The
+ * spelling does not tell: `"./x"`, a symbolic link and a hard link all reach one file.
  */
-export type TargetRelation =
-  | {
-      readonly relation: "same";
-      readonly identity?: FileIdentity;
-      exists: true;
-    }
-  | {
-      readonly relation: "changed";
-      readonly identity?: FileIdentity;
-      exists: boolean;
-    }
-  | {
-      readonly relation: "different";
-      readonly identity?: FileIdentity;
-      exists: boolean;
-    }
-  /** `error` says why. */
-  | { readonly relation: "indeterminate"; readonly error: TagLibError };
-
-type PathProbe =
-  | { readonly exists: false }
-  | { readonly exists: true; readonly identity?: FileIdentity };
-
-function probePath(path: string): PathProbe {
-  try {
-    const identity = statIdentity(path);
-    return identity !== undefined
-      ? { exists: true, identity }
-      : { exists: true };
-  } catch (error) {
-    if (isFileNotFound(error)) return { exists: false };
-    throw error;
-  }
-}
-
-export function resolveTargetRelation(
+export function isSameFile(
   sourcePath: string | undefined,
   sourceIdentity: FileIdentity | undefined,
-  targetPath: string,
-): TargetRelation {
-  // A path source with no captured generation cannot be proven to be the
-  // destination — or proven distinct from it. Refuse rather than adopt the
-  // current pathname's identity.
-  if (sourcePath !== undefined && sourceIdentity === undefined) {
-    return {
-      relation: "indeterminate",
-      error: identityUnavailable(sourcePath, "save"),
-    };
+  target: string,
+): boolean {
+  if (sourcePath === undefined) return false;
+  if (sourceIdentity === undefined) {
+    throw identityUnavailable(sourcePath, "save");
   }
-  let probe: PathProbe;
+  if (samePath(sourcePath, target)) return true;
   try {
-    probe = probePath(targetPath);
+    return sameFileIdentity(sourceIdentity, statIdentity(target));
   } catch (error) {
-    return {
-      relation: "indeterminate",
-      error: fileError(error, { operation: "save", path: targetPath }),
-    };
+    if (isFileNotFound(error)) return false;
+    throw fileError(error, { operation: "save", path: target });
   }
-  const sourceIsTarget =
-    sourcePath !== undefined &&
-    (sourcePath === targetPath || samePath(sourcePath, targetPath));
-  if (!probe.exists) {
-    // A missing path that still names the source is a disappeared source, not
-    // a save-as destination: both backends reject it the same way.
-    return sourceIsTarget
-      ? { relation: "changed", exists: false }
-      : { relation: "different", exists: false };
-  }
-  const identity = probe.identity;
-  if (identity === undefined) {
-    // An existing destination without a reportable identity cannot be
-    // verified against a later replacement: refuse instead of guessing.
-    return {
-      relation: "indeterminate",
-      error: identityUnavailable(targetPath, "save"),
-    };
-  }
-  if (
-    sourceIdentity !== undefined &&
-    (sourceIsTarget || sameFileIdentity(sourceIdentity, identity))
-  ) {
-    return sameFileVersion(sourceIdentity, identity)
-      ? { relation: "same", identity, exists: true }
-      : { relation: "changed", identity, exists: true };
-  }
-  if (sourceIsTarget) {
-    return { relation: "same", identity, exists: true };
-  }
-  return { relation: "different", identity, exists: true };
 }
 
 /** Header/footer bytes and total size from the same verified descriptor. */

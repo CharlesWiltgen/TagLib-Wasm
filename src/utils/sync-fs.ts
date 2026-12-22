@@ -14,6 +14,8 @@ import { getNodeFsSync, type NodeFsLike, nodeRealpathSync } from "./node-fs.ts";
 /** A file open for writing. */
 export type SyncFile = {
   identity(): FileIdentity | undefined;
+  /** Read into `held`. Gives the part of it that the file has. */
+  read(held: Uint8Array, at: number): Uint8Array;
   write(data: Uint8Array, at: number): void;
   truncate(size: number): void;
   /**
@@ -65,12 +67,32 @@ function flushWith(sync: () => void): void {
   }
 }
 
+function readAll(
+  read: (part: Uint8Array, done: number) => number,
+  held: Uint8Array,
+): Uint8Array {
+  let done = 0;
+  while (done < held.length) {
+    const got = read(held.subarray(done), done);
+    if (got <= 0) break;
+    done += got;
+  }
+  return held.subarray(0, done);
+}
+
 type NodeFs = NodeFsLike & {
   lstatSync(path: string): { isSymbolicLink(): boolean };
   openSync(path: string, flags: string): number;
   fstatSync(fd: number, options: { bigint: true }): FileStatSnapshot;
   ftruncateSync(fd: number, size: number): void;
   fsyncSync(fd: number): void;
+  readSync(
+    fd: number,
+    data: Uint8Array,
+    offset: number,
+    length: number,
+    position: number,
+  ): number;
   writeSync(
     fd: number,
     data: Uint8Array,
@@ -89,6 +111,7 @@ const NODE_METHODS = [
   "fstatSync",
   "ftruncateSync",
   "fsyncSync",
+  "readSync",
   "writeSync",
   "closeSync",
   "unlinkSync",
@@ -104,6 +127,11 @@ function openNodeFile(fs: NodeFs, path: string, flags: string): SyncFile {
   const fd = fs.openSync(path, flags);
   return {
     identity: () => identityFromStat(fs.fstatSync(fd, { bigint: true })),
+    read: (held, at) =>
+      readAll(
+        (part, done) => fs.readSync(fd, part, 0, part.length, at + done),
+        held,
+      ),
     write: (data, at) =>
       writeAll(
         (part, done) => fs.writeSync(fd, part, 0, part.length, at + done),
@@ -129,7 +157,7 @@ function nodeSyncFs(): SyncFs | undefined {
     stat: (path) => fs.statSync(path, { bigint: true }) as FileStatSnapshot,
     isSymbolicLink: (path) => fs.lstatSync(path).isSymbolicLink(),
     open: (path) => openNodeFile(fs, path, "r+"),
-    create: (path) => openNodeFile(fs, path, "wx"),
+    create: (path) => openNodeFile(fs, path, "wx+"),
     unlink: (path) => fs.unlinkSync(path),
   };
 }
@@ -138,6 +166,10 @@ function openDenoFile(path: string, options: Deno.OpenOptions): SyncFile {
   const file = Deno.openSync(path, options);
   return {
     identity: () => identityFromStat(file.statSync()),
+    read(held, at) {
+      file.seekSync(at, Deno.SeekMode.Start);
+      return readAll((part) => file.readSync(part) ?? 0, held);
+    },
     write(data, at) {
       file.seekSync(at, Deno.SeekMode.Start);
       writeAll((part) => file.writeSync(part), data);
@@ -156,7 +188,8 @@ function denoSyncFs(): SyncFs {
     stat: (path) => Deno.statSync(path),
     isSymbolicLink: (path) => Deno.lstatSync(path).isSymlink,
     open: (path) => openDenoFile(path, { read: true, write: true }),
-    create: (path) => openDenoFile(path, { write: true, createNew: true }),
+    create: (path) =>
+      openDenoFile(path, { read: true, write: true, createNew: true }),
     unlink: (path) => Deno.removeSync(path),
   };
 }

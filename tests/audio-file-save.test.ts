@@ -207,7 +207,7 @@ describe("AudioFileImpl.getFileBuffer()", () => {
         try {
           await rm(srcPath); // source vanishes after open
           if (backend === "wasi") {
-            expectThrows(() => file.getFileBuffer(), "FILE_NOT_FOUND", srcPath);
+            expectThrows(() => file.getFileBuffer(), "FILE_CHANGED", srcPath);
           } else {
             const buf = file.getFileBuffer();
             expect(

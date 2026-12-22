@@ -51,13 +51,13 @@ After `isTagLibError(error, "SAVE_REFUSED")`, TypeScript knows the `details` of 
 
 ### `file`: check the path or the permissions
 
-| Code                   | When                                                                                                |
-| ---------------------- | --------------------------------------------------------------------------------------------------- |
-| `FILE_NOT_FOUND`       | There is no such file or folder.                                                                    |
-| `PERMISSION_DENIED`    | The system does not allow it. In Deno, also when `--allow-read` or `--allow-write` is missing.      |
-| `PATH_OUTSIDE_SANDBOX` | The path is outside the folders that the WASI backend was given.                                    |
-| `FILE_CHANGED`         | Another program changed the file since it was opened. Nothing was written: reopen it and try again. |
-| `IO_FAILED`            | Any other failure to read or write. `cause` has the error of the system.                            |
+| Code                   | When                                                                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `FILE_NOT_FOUND`       | There is no such file or folder.                                                                                                                                                           |
+| `PERMISSION_DENIED`    | The system does not allow it. In Deno, also when `--allow-read` or `--allow-write` is missing.                                                                                             |
+| `PATH_OUTSIDE_SANDBOX` | The path is outside the folders that the WASI backend was given.                                                                                                                           |
+| `FILE_CHANGED`         | The file on disk is not the version that was opened: another program changed, replaced or removed it, or another open file here saved to it. Nothing was written: reopen it and try again. |
+| `IO_FAILED`            | Any other failure to read or write. `cause` has the error of the system.                                                                                                                   |
 
 ### `save`: the save was not completed
 
@@ -131,8 +131,9 @@ try {
 }
 ```
 
-After any other failure, open the file again: the open one is no longer usable, also where
-nothing was written, as with `PERMISSION_DENIED`.
+After any other code of the category `file`, such as `PERMISSION_DENIED` or a full disk, the
+target is as it was and the open file still has your edits. Try again, or save to another
+path. After `SAVE_FAILED` or `OUT_OF_MEMORY`, open the file again.
 
 ## Many files
 

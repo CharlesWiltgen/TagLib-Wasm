@@ -131,7 +131,7 @@ describe("full handle source identity", () => {
         await expectRejects(
           () => file.saveToFile(),
           "FILE_CHANGED",
-          "changed since it was opened",
+          "changed before the save was finished",
         );
         expect(await bytesAt(path)).toStrictEqual(replacement);
 
@@ -139,7 +139,7 @@ describe("full handle source identity", () => {
         expectThrows(
           () => file.save(),
           "FILE_CHANGED",
-          "changed since it was opened",
+          "changed before the save was finished",
         );
         expect(await bytesAt(path)).toStrictEqual(replacement);
       } finally {
@@ -169,12 +169,12 @@ describe("full handle source identity", () => {
       expectThrows(
         () => file.save(),
         "FILE_CHANGED",
-        "changed since it was opened",
+        "changed before the save was finished",
       );
       await expectRejects(
         () => file.saveToFile(),
         "FILE_CHANGED",
-        "changed since it was opened",
+        "changed before the save was finished",
       );
       expect(await bytesAt(src)).toStrictEqual(replacement);
     } finally {
@@ -202,7 +202,7 @@ describe("full handle source identity", () => {
       await expectRejects(
         () => file.saveToFile(dst),
         "FILE_CHANGED",
-        "changed since it was opened",
+        "changed before it was read",
       );
       expect(await bytesAt(src)).toStrictEqual(replacement);
       await expectRejects(() => stat(dst), Error);
@@ -247,7 +247,7 @@ describe("full handle source identity", () => {
         await expectRejects(
           () => file.saveToFile(),
           "FILE_CHANGED",
-          "changed since it was opened",
+          "changed before the save was finished",
         );
         await expectRejects(() => stat(src), Error);
       } finally {
@@ -273,7 +273,7 @@ describe("full handle source identity", () => {
       await expectRejects(
         () => file.saveToFile(),
         "FILE_CHANGED",
-        "changed since it was opened",
+        "changed before the save was finished",
       );
       expect(await bytesAt(path)).toStrictEqual(withId3v1(original));
     } finally {
@@ -299,128 +299,47 @@ async function onFullDisk(run: () => Promise<unknown>): Promise<void> {
 
 describe("publication failure and retry", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] invalidates the handle after a failed publication and recovers on reopen`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const dir = await mkdtemp(join(tmpdir(), "taglib-publish-"));
-      const bad = join(dir, "bad.mp3");
-      const good = join(dir, "out.mp3");
-      const file = await tl.open(await bytesAt(MP3), { partial: false });
-      try {
-        file.addPicture(TEST_PICTURES.frontCover);
-        await onFullDisk(() =>
-          expectRejects(() => file.saveToFile(bad), "IO_FAILED"),
-        );
-        expect(
-          file.isValid(),
-          "the live object was rendered before publication failed",
-        ).toStrictEqual(false);
-        await expectRejects(() => file.saveToFile(good), "HANDLE_INVALIDATED");
-      } finally {
-        file.dispose();
-      }
-      const reopened = await tl.open(await bytesAt(MP3), { partial: false });
-      try {
-        reopened.addPicture(TEST_PICTURES.frontCover);
-        await reopened.saveToFile(good);
-        const saved = await tl.open(await bytesAt(good), { partial: false });
+    // A full disk leaves the files as they were, so the edits wait for another place.
+    const opened = {
+      "in full": async (tl: TagLib) =>
+        tl.open(withId3v1(await bytesAt(MP3)), { partial: false }),
+      "in part": async (tl: TagLib) =>
+        tl.open(
+          new File([new Uint8Array(withId3v1(await bytesAt(MP3)))], "src.mp3"),
+          WINDOWS,
+        ),
+    };
+    for (const [how, open] of Object.entries(opened)) {
+      it(`[${backend}] keeps the edits of a file opened ${how} after a full disk`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const dir = await mkdtemp(join(tmpdir(), "taglib-full-disk-"));
+        const [bad, good] = [join(dir, "bad.mp3"), join(dir, "good.mp3")];
+        const file = await open(tl);
         try {
-          const pictures = saved.getPictures();
-          expect(pictures).toHaveLength(1);
-          expect(pictures[0].data).toStrictEqual(TEST_PICTURES.frontCover.data);
+          file.addPicture(TEST_PICTURES.frontCover);
+          file.tag().setTitle("Kept");
+          const options = { id3v1: "remove" } as const;
+          await onFullDisk(async () => {
+            const saves = [bad, bad].map((path) =>
+              expectRejects(() => file.saveToFile(path, options), "IO_FAILED"),
+            );
+            await Promise.all(saves);
+          });
+          await expectRejects(() => stat(bad), Error);
+          await file.saveToFile(good, options);
+          const bytes = await bytesAt(good);
+          using saved = await tl.open(bytes, { partial: false });
+          expect([
+            saved.getPictures().map(({ data }) => data),
+            saved.tag().title,
+            new TextDecoder().decode(bytes.subarray(-128, -125)) === "TAG",
+          ]).toStrictEqual([[TEST_PICTURES.frontCover.data], "Kept", false]);
         } finally {
-          saved.dispose();
+          file.dispose();
+          await rm(dir, { recursive: true, force: true });
         }
-      } finally {
-        reopened.dispose();
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it(`[${backend}] invalidates a partial handle when publication fails after render`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const dir = await mkdtemp(join(tmpdir(), "taglib-partial-fail-"));
-      const bad = join(dir, "bad.mp3");
-      const good = join(dir, "out.mp3");
-      const file = await tl.open(
-        new File([await bytesAt(MP3)], "src.mp3"),
-        WINDOWS,
-      );
-      try {
-        expectThrows(
-          () => file.getFileBuffer(),
-          "INVALID_ARGUMENT",
-          "the start and the end",
-        );
-        file.tag().setTitle("Lost On Failure");
-        await onFullDisk(() =>
-          expectRejects(() => file.saveToFile(bad), "IO_FAILED"),
-        );
-        expect(file.isValid()).toStrictEqual(false);
-        await expectRejects(
-          () => file.saveToFile(good),
-          "HANDLE_INVALIDATED",
-          "Reopen the file",
-        );
-        expect(file.isValid()).toStrictEqual(false);
-        await expectRejects(() => stat(good), Error);
-      } finally {
-        file.dispose();
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it(`[${backend}] rejects a queued saveToFile after the first publication fails`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const dir = await mkdtemp(join(tmpdir(), "taglib-partial-queued-"));
-      const bad = join(dir, "bad.mp3");
-      const good = join(dir, "queued.mp3");
-      const file = await tl.open(
-        new File([await bytesAt(MP3)], "src.mp3"),
-        WINDOWS,
-      );
-      try {
-        file.tag().setTitle("Queued After Failure");
-        await onFullDisk(async () => {
-          const first = expectRejects(() => file.saveToFile(bad), "IO_FAILED");
-          const second = expectRejects(
-            () => file.saveToFile(good),
-            "HANDLE_INVALIDATED",
-          );
-          await first;
-          await second;
-        });
-        expect(file.isValid()).toStrictEqual(false);
-        await expectRejects(() => stat(good), Error);
-      } finally {
-        file.dispose();
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-
-    it(`[${backend}] invalidates the handle when a lossy render cannot be published`, async () => {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const dir = await mkdtemp(join(tmpdir(), "taglib-lossy-fail-"));
-      const bad = join(dir, "bad.mp3");
-      const good = join(dir, "out.mp3");
-      const file = await tl.open(withId3v1(await bytesAt(MP3)), {
-        partial: false,
       });
-      try {
-        // Rendering `{ id3v1: "remove" }` mutates the live object before the
-        // publication fails; the handle must settle to an invalid state.
-        await onFullDisk(() =>
-          expectRejects(
-            () => file.saveToFile(bad, { id3v1: "remove" }),
-            "IO_FAILED",
-          ),
-        );
-        expect(file.isValid()).toStrictEqual(false);
-        await expectRejects(() => file.saveToFile(good), "HANDLE_INVALIDATED");
-      } finally {
-        file.dispose();
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
+    }
   }
 });
 
@@ -532,12 +451,12 @@ describe.skipIf(process.platform === "win32")(
           expectThrows(
             () => file.save(),
             "FILE_CHANGED",
-            "changed since it was opened",
+            "changed before the save was finished",
           );
           await expectRejects(
             () => file.saveToFile(),
             "FILE_CHANGED",
-            "changed since it was opened",
+            "changed before the save was finished",
           );
           expect(await bytesAt(targetB)).toStrictEqual(replacementB);
         } finally {
@@ -548,7 +467,7 @@ describe.skipIf(process.platform === "win32")(
     }
 
     for (const backend of BACKENDS) {
-      it(`[${backend}] invalidates the handle when the committed identity cannot be established`, async () => {
+      it(`[${backend}] writes nothing where the system does not say which file it is, and keeps the edits`, async () => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const dir = await mkdtemp(join(tmpdir(), "taglib-no-identity-"));
         const src = join(dir, "src.mp3");
@@ -579,12 +498,8 @@ describe.skipIf(process.platform === "win32")(
             Object.assign(fs, { openSync, fstatSync });
           }
           expect(await bytesAt(src)).toStrictEqual(original);
-          expect(file.isValid()).toStrictEqual(false);
-          await expectRejects(
-            () => file.saveToFile(),
-            "HANDLE_INVALIDATED",
-            "Reopen the file",
-          );
+          await file.saveToFile();
+          expect(await titleAt(backend, src)).toBe("Unverified Identity");
         } finally {
           file.dispose();
           await rm(dir, { recursive: true, force: true });
@@ -610,7 +525,7 @@ describe("publication expected identity", () => {
         identity: expected!,
       };
       expectThrows(
-        () => commitContent(target, bytesContent(bytes), expectation),
+        () => commitContent(target, () => bytesContent(bytes), { expectation }),
         "FILE_CHANGED",
         "changed",
       );
@@ -651,9 +566,8 @@ describe("publication expected identity", () => {
       const bytes = await bytesAt(FLAC);
       expectThrows(
         () =>
-          commitContent(target, bytesContent(bytes), {
-            kind: "absent",
-            resolved: target,
+          commitContent(target, () => bytesContent(bytes), {
+            expectation: { kind: "absent", resolved: target },
           }),
         "FILE_CHANGED",
         "changed",
@@ -1310,7 +1224,7 @@ describe("synchronous publication commit", () => {
       const { openSync } = fs;
       let changed = false;
       fs.openSync = (path, flags, mode) => {
-        if (flags === "wx") {
+        if (flags === "wx+") {
           changed = true;
           writeFileSync(target, appeared);
         }

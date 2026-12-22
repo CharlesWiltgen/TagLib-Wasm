@@ -16,24 +16,16 @@ import {
   identityUnavailable,
 } from "../errors/file-error.ts";
 import { savedButUnusable } from "../errors/save-error.ts";
-import {
-  requireFileIdentity,
-  resolveFileIdentity,
-  resolveTargetRelation,
-  type TargetRelation,
-} from "../utils/file.ts";
-import {
-  type FileIdentity,
-  sameFileVersion,
-  verifyDescriptorBefore,
-} from "../utils/file-identity.ts";
+import { isSameFile, resolveFileIdentity } from "../utils/file.ts";
+import { type FileIdentity, sameFileVersion } from "../utils/file-identity.ts";
 import {
   bytesContent,
+  captureDestinationExpectation,
   commitContent,
   contentBytes,
   type FileContent,
   isInPlace,
-  publicationExpectation,
+  type SaveTarget,
   wholeContent,
 } from "../utils/publish.ts";
 import type { SaveDestination } from "../utils/save-destinations.ts";
@@ -69,6 +61,8 @@ export type Backing =
       readonly edits: RecordedEdit[];
     };
 
+type FullBacking = Extract<Backing, { kind: "full" }>;
+
 /** A completed save: the settled backing and the destination identity committed. */
 export type SaveOutcome = {
   readonly backing: Backing;
@@ -93,7 +87,7 @@ function fullBacking(
   originPath: string | undefined,
   pathBacked: boolean,
   identity?: FileIdentity,
-): Extract<Backing, { kind: "full" }> {
+): FullBacking {
   return {
     kind: "full",
     pathBacked,
@@ -136,64 +130,11 @@ export function createPartialBacking(
   };
 }
 
-const changedSinceOpened = (path: string) =>
-  fileChanged(path, "It changed since it was opened", "save");
-
-/**
- * Refuse a save when a path-backed source changed since it was opened: the
- * open stream is bound to an inode, so its bytes cannot be trusted against the
- * open-time parse even for a save-as. Buffer-backed save-as handles do not
- * read the source and keep their open-time version as the generation.
- */
-function assertSourceUnchanged(
-  backing: Extract<Backing, { kind: "full" }>,
-): void {
-  const origin = backing.originPath;
-  if (origin === undefined || backing.identity === undefined) return;
-  const now = resolveFileIdentity(origin);
-  if (now === undefined || !sameFileVersion(backing.identity, now)) {
-    throw changedSinceOpened(origin);
-  }
-}
-
-/**
- * Refuse a same-file save when the source changed since it was opened, and
- * refuse an indeterminate destination. Identical on both backends.
- */
-export function validateFullSaveTarget(
-  backing: Extract<Backing, { kind: "full" }>,
-  target: string,
-): TargetRelation {
-  const origin = backing.originPath;
-  const relation = resolveTargetRelation(origin, backing.identity, target);
-  if (relation.relation === "indeterminate") {
-    throw relation.error;
-  }
-  if (relation.relation === "changed") {
-    throw changedSinceOpened(origin ?? target);
-  }
-  // A same-file save must see the exact file version captured at open, not
-  // just the same inode. A path-backed save-as reads the source stream during
-  // detach, so it must see that same generation too; a buffer-backed save-as
-  // keeps its open-time identity without reading the source.
-  if (
-    (relation.relation === "same" || backing.pathBacked) &&
-    origin !== undefined &&
-    backing.identity !== undefined
-  ) {
-    assertSourceUnchanged(backing);
-  }
-  return relation;
-}
-
-function assertReadable({
-  originPath,
-  identity,
-}: Extract<Backing, { kind: "full" }>): void {
+function assertReadable({ originPath, identity }: FullBacking): void {
   if (originPath === undefined) return;
   if (identity === undefined) throw identityUnavailable(originPath, "read");
-  const now = requireFileIdentity(originPath, "read");
-  verifyDescriptorBefore(originPath, identity, now);
+  if (sameFileVersion(identity, resolveFileIdentity(originPath))) return;
+  throw fileChanged(originPath, "It changed before it was read", "read");
 }
 
 /**
@@ -201,7 +142,7 @@ function assertReadable({
  * where it is, so it must be the version that was opened, also after the read.
  */
 export function readPathContent(
-  backing: Extract<Backing, { kind: "full" }>,
+  backing: FullBacking,
   content: FileContent,
 ): Uint8Array {
   assertReadable(backing);
@@ -238,7 +179,7 @@ function asksForChange(
 /**
  * Save into the bytes in memory. A handle without an edit keeps its bytes: a save writes
  * only what was asked for (owner decision, 2026-12-19). A refused save leaves the handle
- * valid. After any other failure part of the file may be written, so the handle is not.
+ * valid. After any other failure those bytes may be half changed, so the handle is not.
  */
 export function saveInMemory(
   handle: WasmFileHandle,
@@ -260,7 +201,6 @@ function savedBytes(handle: WasmFileHandle, target: string): Uint8Array {
   try {
     return handle.getBuffer();
   } catch (cause) {
-    handle.invalidate?.();
     throw fileError(cause, { operation: "save", path: target });
   }
 }
@@ -276,69 +216,99 @@ export function renderSave(
 }
 
 /**
- * What a save writes to its target. A handle opened by path reads its file while that is
- * written, and only there it can leave in place what has not changed.
+ * Render a save, and give what it writes to its target. A handle opened by path reads its
+ * file while that is written, and only there it can leave in place what has not changed.
  */
-function contentToWrite(
+function renderContent(
   handle: WasmFileHandle,
+  options: SaveOptions | undefined,
   target: string,
   inPlace: boolean,
 ): FileContent {
+  saveInMemory(handle, options, target);
   const content = handle.pathContent?.();
   if (content === undefined) return bytesContent(savedBytes(handle, target));
   return inPlace ? content : wholeContent(content);
 }
 
 /** Check that the source of a copy was the same all the time that it was read. */
-function assertCopied(
-  backing: Extract<Backing, { kind: "full" }>,
+function assertCopied({ originPath, identity }: FullBacking, target: string) {
+  if (originPath === undefined) return;
+  const now = resolveFileIdentity(originPath);
+  if (sameFileVersion(identity, now)) return;
+  throw taglibError(
+    "SAVE_FAILED",
+    "The opened file changed while it was copied",
+    {},
+    { operation: "save", path: target },
+  );
+}
+
+/** Where a save goes: to the file that `backing` has open, or to another one. */
+export function saveTarget(
+  backing: Backing,
   target: string,
-): void {
-  try {
-    assertSourceUnchanged(backing);
-  } catch (cause) {
-    throw taglibError(
-      "SAVE_FAILED",
-      "The opened file changed while it was copied",
-      {},
-      { operation: "save", path: target, cause },
-    );
-  }
+  destination: SaveDestination | undefined,
+): SaveTarget & { readonly inPlace: boolean } {
+  const { originPath, identity } = backing;
+  const inPlace = isSameFile(originPath, identity, target);
+  return {
+    inPlace,
+    // The open file must be the version that was opened, whenever the save was called.
+    expectation:
+      inPlace && identity !== undefined
+        ? { kind: "existing", identity }
+        : (destination?.expectation() ?? captureDestinationExpectation(target)),
+    settled(written) {
+      destination?.committed(written);
+      if (inPlace) backing.identity = written;
+    },
+  };
 }
 
 /**
- * The one synchronous full-save coordinator shared by save() and saveToFile():
- * validate, render, write, and return the settled backing.
+ * Run a save of `handle`. One that fails leaves the handle usable, with its edits, unless
+ * the file that it has open is half written or no longer what it shows.
  */
-export function commitFullSave(
-  h: WasmFileHandle,
-  backing: Extract<Backing, { kind: "full" }>,
-  target: string,
-  options: SaveOptions | undefined,
-  destination?: SaveDestination,
-): SaveOutcome {
-  const relation = validateFullSaveTarget(backing, target);
-  const inPlace = relation.relation === "same";
-  const expectation =
-    destination?.expectation() ??
-    publicationExpectation(relation, backing.identity, target);
-  saveInMemory(h, options, target);
-  let committed: FileIdentity;
+export function runSave<T>(
+  handle: WasmFileHandle,
+  inPlace: boolean,
+  save: () => T,
+): T {
   try {
-    const content = contentToWrite(h, target, inPlace);
-    committed = commitContent(target, content, expectation);
-    destination?.committed(committed);
-    if (inPlace) settleSource(h, target);
-    else if (backing.pathBacked) assertCopied(backing, target);
+    return save();
   } catch (error) {
-    h.invalidate?.();
+    if (
+      isTagLibError(error, "HANDLE_INVALIDATED") ||
+      (inPlace && isTagLibError(error, "SAVE_FAILED"))
+    ) {
+      handle.invalidate?.();
+    }
     throw error;
   }
-  const identity = inPlace ? committed : backing.identity;
-  return {
-    backing: fullBacking(backing.originPath, backing.pathBacked, identity),
-    committedIdentity: committed,
-  };
+}
+
+/** The one synchronous full save, shared by save() and saveToFile(). */
+export function commitFullSave(
+  handle: WasmFileHandle,
+  backing: FullBacking,
+  path: string,
+  options: SaveOptions | undefined,
+  destination?: SaveDestination,
+): FileIdentity {
+  const target = saveTarget(backing, path, destination);
+  const { inPlace } = target;
+  return runSave(handle, inPlace, () => {
+    if (!inPlace && backing.pathBacked) assertReadable(backing);
+    const committed = commitContent(
+      path,
+      () => renderContent(handle, options, path, inPlace),
+      target,
+    );
+    if (inPlace) settleSource(handle, path);
+    else if (backing.pathBacked) assertCopied(backing, path);
+    return committed;
+  });
 }
 
 function settleSource(handle: WasmFileHandle, target: string): void {
@@ -387,7 +357,14 @@ export function createPersistence(
         };
         return await savePartial(context);
       }
-      return commitFullSave(handle(), current, target, options, destination);
+      const committedIdentity = commitFullSave(
+        handle(),
+        current,
+        target,
+        options,
+        destination,
+      );
+      return { backing: current, committedIdentity };
     },
   };
 }

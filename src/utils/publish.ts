@@ -2,17 +2,23 @@
  * Writing a save into its file (owner decision, 2026-12-22): the file itself is changed,
  * so it keeps its attributes, permissions, dates and links, and the folder is not touched.
  *
- * The write is synchronous. The open descriptor must be the version of the file that the
- * save is for, so a file changed or replaced by another program is not overwritten. What
- * goes beyond the old end is written first: where the disk is full, that fails, and the
- * file gets its old length back. After that a failure, a crash or a power cut can leave
- * the file half written.
+ * The write is synchronous. The file is opened first, and must be the version that the
+ * save is for, so a file changed or replaced by another program is not overwritten. Only
+ * then the save is rendered: a file that cannot be written costs no edit.
+ *
+ * Only what differs from the file is written. What goes beyond the old end comes first:
+ * where the disk is full, that fails, and the file gets its old length back. After that a
+ * failure, a crash or a power cut can leave the file half written.
  *
  * A write can succeed where the disk never takes the data: over blocks that a copy shares
  * (APFS, Btrfs) on a full disk, or on a network drive. So a save waits until the disk has
  * it all (owner decision, 2026-12-22).
  */
-import { type TagLibError, taglibError } from "../errors/base.ts";
+import {
+  isTagLibError,
+  type TagLibError,
+  taglibError,
+} from "../errors/base.ts";
 import {
   fileChanged,
   fileError,
@@ -29,7 +35,6 @@ import {
   sameFileIdentity,
   sameFileVersion,
 } from "./file-identity.ts";
-import type { TargetRelation } from "./file.ts";
 import { joinHostPath, splitHostPath } from "./path.ts";
 import { type SyncFile, type SyncFs, syncFs } from "./sync-fs.ts";
 
@@ -46,9 +51,14 @@ export type FileContent = {
   readonly size: number;
   /** All of the content, in order. The ranges of the source are in the same order there. */
   ranges(): readonly ContentRange[];
+  /** Holds the memory that it needs, for parts of up to `longest` bytes. */
+  reader(longest: number): ContentReader;
+};
+
+export interface ContentReader extends Disposable {
   /** The bytes of a part, which must not be used after the next read. */
   read(at: number, length: number): Uint8Array;
-};
+}
 
 const CHUNK_SIZE = 1024 * 1024;
 
@@ -63,7 +73,7 @@ export function wholeContent(content: FileContent): FileContent {
   return {
     size,
     ranges: () => [{ at: 0, length: size, source: undefined }],
-    read: (at, length) => content.read(at, length),
+    reader: (longest) => content.reader(longest),
   };
 }
 
@@ -71,7 +81,10 @@ export function bytesContent(bytes: Uint8Array): FileContent {
   return {
     size: bytes.length,
     ranges: () => [{ at: 0, length: bytes.length, source: undefined }],
-    read: (at, length) => bytes.subarray(at, at + length),
+    reader: () => ({
+      read: (at, length) => bytes.subarray(at, at + length),
+      [Symbol.dispose]: () => undefined,
+    }),
   };
 }
 
@@ -86,8 +99,9 @@ export function isInPlace(content: FileContent, size: number): boolean {
 /** All of `content` in memory. */
 export function contentBytes(content: FileContent): Uint8Array {
   const bytes = new Uint8Array(content.size);
+  using reader = content.reader(Math.min(CHUNK_SIZE, content.size));
   for (const { from, to } of forwards(0, content.size)) {
-    bytes.set(content.read(from, to - from), from);
+    bytes.set(reader.read(from, to - from), from);
   }
   return bytes;
 }
@@ -161,35 +175,80 @@ const stoppedPartway = (target: string, cause: unknown): TagLibError =>
     { operation: OPERATION, path: target, cause },
   );
 
-/** Make `file`, which has `oldSize` bytes, hold `content`. */
+/** The part of `data` that `held` does not have at the same place, if any. */
+function differingPart(data: Uint8Array, held: Uint8Array): Span | undefined {
+  const aligned = data.byteOffset % 4 === 0 ? data : new Uint8Array(data);
+  const words = Math.min(data.length, held.length) >> 2;
+  const a = new Uint32Array(aligned.buffer, aligned.byteOffset, words);
+  const b = new Uint32Array(held.buffer, held.byteOffset, words);
+  let from = 0;
+  while (from < words && a[from] === b[from]) from++;
+  from *= 4;
+  while (from < data.length && data[from] === held[from]) from++;
+  if (from === data.length) return undefined;
+  let to = data.length;
+  while (data[to - 1] === held[to - 1]) to--;
+  return { from, to };
+}
+
+/** Changes `file` only where that makes a difference. All its changes are one write. */
+function changesOf(file: SyncFile, opened: FileIdentity) {
+  const held = new Uint8Array(Math.min(CHUNK_SIZE, opened.size));
+  let state: "as it was" | "longer" | "overwritten" = "as it was";
+  let isFlushed = true;
+  const change = (at: number, run: () => void) => {
+    if (state === "as it was") noteWrite(opened);
+    if (at < opened.size) state = "overwritten";
+    else if (state === "as it was") state = "longer";
+    isFlushed = false;
+    run();
+  };
+  return {
+    write(data: Uint8Array, at: number) {
+      const there = file.read(held.subarray(0, data.length), at);
+      const part = differingPart(data, there);
+      if (part === undefined) return;
+      const { from, to } = part;
+      change(at + from, () => file.write(data.subarray(from, to), at + from));
+    },
+    truncate: (size: number) => change(size, () => file.truncate(size)),
+    flush() {
+      if (!isFlushed) file.flush();
+      isFlushed = true;
+    },
+    state: () => state,
+  };
+}
+
+/** Make `file` hold `content`. Any error but `SAVE_FAILED` leaves it with what it held. */
 function writeInto(
   file: SyncFile,
-  oldSize: number,
+  opened: FileIdentity,
   content: FileContent,
   target: string,
 ): void {
-  const write = ({ from, to }: Span) =>
-    file.write(content.read(from, to - from), from);
+  const changes = changesOf(file, opened);
+  const oldSize = opened.size;
   const { size } = content;
   try {
+    const ranges = content.ranges();
+    using reader = content.reader(Math.min(CHUNK_SIZE, size));
+    const write = ({ from, to }: Span) =>
+      changes.write(reader.read(from, to - from), from);
     for (const span of forwards(oldSize, size)) write(span);
-    if (size > oldSize) file.flush();
+    changes.flush();
+    const end = Math.min(oldSize, size);
+    for (const span of spansInOrder(ranges, end)) write(span);
+    if (size < oldSize) changes.truncate(size);
+    changes.flush();
   } catch (error) {
+    if (changes.state() === "overwritten") throw stoppedPartway(target, error);
     try {
-      file.truncate(oldSize);
+      if (changes.state() === "longer") file.truncate(oldSize);
     } catch {
       throw stoppedPartway(target, error);
     }
     throw error;
-  }
-  if (oldSize === 0) return;
-  try {
-    const end = Math.min(oldSize, size);
-    for (const span of spansInOrder(content.ranges(), end)) write(span);
-    if (size < oldSize) file.truncate(size);
-    file.flush();
-  } catch (error) {
-    throw stoppedPartway(target, error);
   }
 }
 
@@ -276,17 +335,12 @@ function existingIdentity(
   return identity;
 }
 
-/** What a save that was called just now must find, by how its target was found to be. */
-export function publicationExpectation(
-  relation: TargetRelation,
-  sourceIdentity: FileIdentity | undefined,
-  target: string,
-): PublishExpectation {
-  if (relation.relation === "same" && sourceIdentity !== undefined) {
-    return { kind: "existing", identity: sourceIdentity };
-  }
-  return captureDestinationExpectation(target);
-}
+/** What a save finds out about its target. */
+export type SaveTarget = {
+  readonly expectation: PublishExpectation;
+  /** Called with the version of the file after a save, or after one that left it as it was. */
+  readonly settled?: (identity: FileIdentity) => void;
+};
 
 const destinationChanged = (path: string): TagLibError =>
   fileChanged(path, "It changed before the save was finished", OPERATION);
@@ -329,8 +383,9 @@ function writeAndClose(
 function overwrite(
   fs: SyncFs,
   target: string,
-  content: FileContent,
+  render: () => FileContent,
   expected: FileIdentity,
+  settled: SaveTarget["settled"],
 ): FileIdentity | undefined {
   let file: SyncFile;
   try {
@@ -342,8 +397,14 @@ function overwrite(
     const opened = file.identity();
     if (opened === undefined) throw identityUnavailable(target, OPERATION);
     if (!sameFileVersion(expected, opened)) throw destinationChanged(target);
-    noteWrite(opened);
-    writeInto(file, opened.size, content, target);
+    const content = render();
+    try {
+      writeInto(file, opened, content, target);
+    } catch (error) {
+      const now = identityOf(file);
+      if (!isTagLibError(error, "SAVE_FAILED") && now) settled?.(now);
+      throw error;
+    }
   });
 }
 
@@ -352,16 +413,17 @@ function isAlreadyThere(error: unknown): boolean {
   return code === "EEXIST" || name === "AlreadyExists";
 }
 
-/** Take away a file that could not be finished, unless another is there by now. */
+/** Take away a file that could not be finished, unless `made` tells that it is another. */
 function removeUnfinished(
   fs: SyncFs,
   path: string,
   made: FileIdentity | undefined,
 ): void {
   try {
-    if (sameFileIdentity(made, identityFromStat(fs.stat(path)))) {
-      fs.unlink(path);
-    }
+    const isAnother =
+      made !== undefined &&
+      !sameFileIdentity(made, identityFromStat(fs.stat(path)));
+    if (!isAnother) fs.unlink(path);
   } catch {
     // The error of the write is the one to tell.
   }
@@ -371,7 +433,7 @@ function create(
   fs: SyncFs,
   target: string,
   resolved: string,
-  content: FileContent,
+  render: () => FileContent,
 ): FileIdentity | undefined {
   let file: SyncFile;
   try {
@@ -384,8 +446,9 @@ function create(
     return writeAndClose(file, target, () => {
       made = file.identity();
       if (made === undefined) throw identityUnavailable(target, OPERATION);
+      const content = render();
       try {
-        writeInto(file, 0, content, target);
+        writeInto(file, made, content, target);
       } catch (error) {
         // On FAT, a file gets another identity with its first byte.
         made = identityOf(file) ?? made;
@@ -399,13 +462,14 @@ function create(
 }
 
 /**
- * Write `content` to `target`, which must still be as `expectation` has it. Gives the
- * identity of the file that was written.
+ * Write what `render` gives to `target`, which must still be as `expectation` has it.
+ * Nothing is rendered for a target that cannot be written. Gives the identity of the file
+ * that was written.
  */
 export function commitContent(
   target: string,
-  content: FileContent,
-  expectation: PublishExpectation,
+  render: () => FileContent,
+  { expectation, settled }: SaveTarget,
 ): FileIdentity {
   const fs = syncFs();
   if (fs === undefined) throw noFileSystem(OPERATION, undefined, target);
@@ -413,14 +477,17 @@ export function commitContent(
   try {
     written =
       expectation.kind === "existing"
-        ? overwrite(fs, target, content, expectation.identity)
-        : create(fs, target, expectation.resolved, content);
+        ? overwrite(fs, target, render, expectation.identity, settled)
+        : create(fs, target, expectation.resolved, render);
   } catch (error) {
     throw writeError(error, target);
   }
-  if (written !== undefined) return written;
-  throw savedButUnusable(
-    "the file system does not say which file it is",
-    target,
-  );
+  if (written === undefined) {
+    throw savedButUnusable(
+      "the file system does not say which file it is",
+      target,
+    );
+  }
+  settled?.(written);
+  return written;
 }

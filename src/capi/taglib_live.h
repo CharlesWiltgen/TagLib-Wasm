@@ -73,7 +73,7 @@ public:
     LiveFile& operator=(const LiveFile&) = delete;
 
     bool isValid() const;
-    /** Drop the parsed file: only a failed save settles the handle this way. */
+    /** Drop the parsed file: after an edit or save that may be half done. */
     void invalidate();
     bool isMp4() const;
     /** The native class established at open. */

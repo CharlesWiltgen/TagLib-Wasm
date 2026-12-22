@@ -116,7 +116,7 @@ describe("descriptor identity carried with path bytes", () => {
           await expectRejects(
             () => file.saveToFile(),
             "FILE_CHANGED",
-            "changed since it was opened",
+            "changed before the save was finished",
           );
         } finally {
           file.dispose();

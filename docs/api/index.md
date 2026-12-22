@@ -2397,11 +2397,13 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 An existing file is changed where it is, so it keeps its permissions, dates, links and
 other attributes; a new one gets the permissions of any new file. A save to another path
 leaves the source untouched. A file that was opened in part is read whole, and the
-accepted edits are made again on that.
+accepted edits are made again on that. Only what differs from the file is written, so a save
+without an edit leaves the file and its time alone.
 
 A save returns once the disk has the data, so it does not report success for data that a
 full disk or a network drive refused. Only a file system that cannot tell, such as a WebDAV
-drive in Deno on macOS, is not asked.
+drive in Deno on macOS, is not asked. In Bun on macOS, the data can still be in the memory of
+the drive, which matters only for a power cut right after the save.
 
 What makes the file longer is written first. If the disk is full, the save fails with
 `IO_FAILED` and the file is as it was. After that, a failure of the system throws
@@ -2416,9 +2418,10 @@ the size and the time of the file, so not where another program or thread leaves
 were. A save through another open file of the same thread is always seen. A symbolic
 link is followed; one to a file that does not exist throws `FILE_NOT_FOUND`.
 
-If the save fails while it renders or writes the file, the open file is no longer valid,
-and later saves throw `HANDLE_INVALIDATED` until you reopen it. If it fails before that,
-the open file stays as it was.
+After a code of the category `file`, such as `PERMISSION_DENIED` or `IO_FAILED`, the target
+is as it was and the open file still has your edits: try again, or save to another path. If
+the open file or its file on disk may be half done, `isValid()` is `false`, and later saves
+throw `HANDLE_INVALIDATED` until you reopen it.
 Overlapping `saveToFile()` calls apply in call order, also to one file.
 
 ##### Example
