@@ -8,8 +8,14 @@ export function saveRefused(
   reason: SaveRefusal,
   message: string,
   path?: string,
+  cause?: unknown,
 ): TagLibError {
-  return taglibError("SAVE_REFUSED", message, { reason }, context(path));
+  return taglibError(
+    "SAVE_REFUSED",
+    message,
+    { reason },
+    { ...context(path), cause },
+  );
 }
 
 /**

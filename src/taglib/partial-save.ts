@@ -14,6 +14,7 @@
  */
 import type { WasmFileHandle } from "../wasm.ts";
 import type { SaveOptions } from "../types/save-options.ts";
+import { isTagLibError } from "../errors/base.ts";
 import { fileError, identityUnavailable } from "../errors/file-error.ts";
 import { savedButUnusable, saveRefused } from "../errors/save-error.ts";
 import { readFileData } from "../utils/file.ts";
@@ -98,8 +99,17 @@ function renderReplay(
   try {
     replayEdits(fresh, edits);
     return renderSave(fresh, options, target);
-  } catch (error) {
-    throw fileError(error, { operation: "save", path: target });
+  } catch (cause) {
+    const error = fileError(cause, { operation: "save", path: target });
+    // Only the copy is lost. The open file has its edits, and nothing was written.
+    throw isTagLibError(error, "SAVE_FAILED", "HANDLE_INVALIDATED")
+      ? saveRefused(
+          "unsafe-content",
+          "Its new content could not be made",
+          target,
+          cause,
+        )
+      : error;
   } finally {
     fresh.destroy();
   }

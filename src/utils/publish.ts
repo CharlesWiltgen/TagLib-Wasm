@@ -427,14 +427,12 @@ function overwrite(
     throw isFileNotFound(error) ? destinationChanged(target) : error;
   }
   let left: FileIdentity | undefined;
-  let isRendered = false;
   try {
     return writeAndClose(file, target, () => {
       const opened = file.identity();
       if (opened === undefined) throw identityUnavailable(target, OPERATION);
       if (!sameFileVersion(expected, opened)) throw destinationChanged(target);
       const content = render();
-      isRendered = true;
       try {
         writeInto(file, opened, content, target);
       } finally {
@@ -443,7 +441,7 @@ function overwrite(
     });
   } catch (error) {
     if (left !== undefined) settled?.(left);
-    if (isRendered && isTagLibError(error, "SAVE_FAILED")) spoiled?.();
+    if (isTagLibError(error, "SAVE_FAILED")) spoiled?.();
     throw error;
   }
 }

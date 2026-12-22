@@ -73,7 +73,7 @@ The reasons of `SAVE_REFUSED`:
 | `"partial-load"`     | The file was opened in part. Use `saveToFile()`, or open it with `{ partial: false }`. |
 | `"no-path"`          | The file was opened from data. Give `saveToFile()` a path.                             |
 | `"save-in-progress"` | A `saveToFile()` of this file is not finished. Wait for it first.                      |
-| `"unsafe-content"`   | The file holds something that a save would lose or damage. The message names it.       |
+| `"unsafe-content"`   | A save would lose or damage something, or the new content cannot be made.              |
 
 ### `handle`: open the file again
 

@@ -160,17 +160,23 @@ export function startOfFile(
   });
 }
 
-/** All of the open file, as it was at the last save. */
+/** All of an open file that is not only there in part, as it was at the last save. */
+export function fullFile(
+  handle: WasmFileHandle,
+  backing: FullBacking,
+): Uint8Array {
+  const content = handle.pathContent?.();
+  return content === undefined
+    ? handle.getBuffer()
+    : readPathContent(backing, content);
+}
+
+/** All of the open file, which is read again where it was opened in part. */
 export async function wholeFile(
   handle: WasmFileHandle,
   backing: Backing,
 ): Promise<Uint8Array> {
-  if (backing.kind === "full") {
-    const content = handle.pathContent?.();
-    return content === undefined
-      ? handle.getBuffer()
-      : readPathContent(backing, content);
-  }
+  if (backing.kind === "full") return fullFile(handle, backing);
   // What a file opened in part has in memory is no file.
   const bytes = await readSource(backing, "read");
   if (bytes !== undefined) return bytes;

@@ -25,6 +25,7 @@ import {
   type Persistence,
   readPathContent,
   saveInMemory,
+  fullFile,
   startOfFile,
   wholeFile,
 } from "./persistence.ts";
@@ -163,16 +164,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
         { operation: "getFileBuffer", path: this.sourcePath },
       );
     }
-    const buffer = this.handle.getBuffer();
-    if (buffer.length > 0) return buffer;
-    const content = this.handle.pathContent?.();
-    if (content !== undefined) return readPathContent(this.backing, content);
-    throw taglibError(
-      "INTERNAL",
-      "The open file has neither data in memory nor a path",
-      {},
-      { operation: "getFileBuffer" },
-    );
+    return fullFile(this.handle, this.backing);
   }
 
   mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum> {

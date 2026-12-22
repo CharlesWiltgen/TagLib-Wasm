@@ -210,7 +210,6 @@ export type BatchItem<T, E extends Error = TagLibError> = {
 
 // @public
 export interface BatchOptions {
-    // (undocumented)
     concurrency?: number;
     // (undocumented)
     continueOnError?: boolean;
@@ -936,7 +935,7 @@ export type SaveRefusal =
 | "no-path"
 /** A `saveToFile()` of this file is not finished. */
 | "save-in-progress"
-/** The file holds something that would be lost or damaged by a save. */
+/** A save would lose or damage something, or the new content cannot be made. */
 | "unsafe-content";
 
 // @public
