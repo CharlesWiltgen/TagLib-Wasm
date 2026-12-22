@@ -56,13 +56,16 @@ export type AlbumGroupKey = string & {
 };
 
 // @public
+export interface AppliedTags extends TagWriteResult {
+    bytes: Uint8Array;
+}
+
+// @public
 export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array>;
 
 // @public
 export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array>;
 
-// Warning: (ae-forgotten-export) The symbol "AppliedTags" needs to be exported by the entry point index.d.ts
-//
 // @public
 export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<AppliedTags>;
 

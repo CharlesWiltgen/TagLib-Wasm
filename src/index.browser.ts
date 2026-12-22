@@ -87,6 +87,7 @@ export {
   replacePictureByType,
   setBufferMode,
 } from "./simple/index.ts";
+export type { AppliedTags } from "./simple/index.ts";
 export type {
   ChecksumAlgorithm,
   ChecksumSource,
