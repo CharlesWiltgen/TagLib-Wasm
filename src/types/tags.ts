@@ -370,6 +370,15 @@ export interface PropertyWriteOptions {
   strict?: boolean;
 }
 
+/** What a write of tags to a file reports. */
+export interface TagWriteResult {
+  /**
+   * The fields that no tag of the file can hold in full, named and ordered as in
+   * the call. Empty when everything is stored; a removal is never listed.
+   */
+  notStored: string[];
+}
+
 /**
  * MP4 freeform (`----:mean:name`) data-type names exposed by TagLib-Wasm.
  *

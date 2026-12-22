@@ -21,11 +21,31 @@ const ERROR_CATALOG: Readonly<
 };
 
 /** An error with the catalog's words around the `reason` of the place it is thrown. */
-export function taglibError<C extends CatalogCode>(
+function taglibError<C extends CatalogCode>(
   code: C,
   reason: string,
   details: TagLibErrorDetails[C],
 ): TagLibError {
   const { summary, remedy } = ERROR_CATALOG[code];
   return new TagLibError(code, `${summary}: ${reason}. ${remedy}.`, details);
+}
+
+/** Whether `error` carries `code`, and so that code's details. */
+export function hasCode<C extends CatalogCode>(
+  error: unknown,
+  code: C,
+): error is TagLibError & { code: C; details: TagLibErrorDetails[C] } {
+  return error instanceof TagLibError && error.code === code;
+}
+
+/** The error of a strict write, by the names its caller used. */
+export function propertyNotStored(
+  keys: readonly string[],
+  format: string,
+): TagLibError {
+  return taglibError(
+    "PROPERTY_NOT_STORED",
+    `No tag of this ${format} file holds ${keys.join(", ")}`,
+    { keys, format },
+  );
 }

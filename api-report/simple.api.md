@@ -10,16 +10,21 @@
 export function addPicture(file: AudioFileInput, picture: Picture): Promise<Uint8Array>;
 
 // @public
+export interface AppliedTags extends TagWriteResult {
+    bytes: Uint8Array;
+}
+
+// @public
 export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array>;
 
 // @public
 export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array>;
 
 // @public
-export function applyTags(file: AudioFileInput, tags: Partial<TagInput>): Promise<Uint8Array>;
+export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<AppliedTags>;
 
 // @public
-export function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
+export function applyTagsToFile(file: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
 
 // @public
 export interface AudioProperties {
@@ -217,6 +222,11 @@ export const PICTURE_TYPE_VALUES: Record<PictureType, number>;
 export type PictureType = "Other" | "FileIcon" | "OtherFileIcon" | "FrontCover" | "BackCover" | "LeafletPage" | "Media" | "LeadArtist" | "Artist" | "Conductor" | "Band" | "Composer" | "Lyricist" | "RecordingLocation" | "DuringRecording" | "DuringPerformance" | "MovieScreenCapture" | "ColouredFish" | "Illustration" | "BandLogo" | "PublisherLogo";
 
 // @public
+export interface PropertyWriteOptions {
+    strict?: boolean;
+}
+
+// @public
 export function readCoverArt(file: AudioFileInput): Promise<Uint8Array | undefined>;
 
 // Warning: (ae-forgotten-export) The symbol "FileType" needs to be exported by the entry point simple.d.ts
@@ -369,7 +379,12 @@ export interface TagInput {
 }
 
 // @public
-export function writeTagsBatch(updates: WriteTagUpdate[], options?: BatchOptions): Promise<BatchResult<void>>;
+export interface TagWriteResult {
+    notStored: string[];
+}
+
+// @public
+export function writeTagsBatch(updates: WriteTagUpdate[], options?: BatchOptions & PropertyWriteOptions): Promise<BatchResult<TagWriteResult>>;
 
 // @public
 export interface WriteTagUpdate {

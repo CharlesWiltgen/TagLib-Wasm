@@ -171,10 +171,12 @@ describe("write roundtrip", () => {
   it("should persist tag changes through write/read cycle", async () => {
     const mp3Buffer = await readFile(FIXTURE_PATH.mp3);
 
-    const modified = await applyTags(new Uint8Array(mp3Buffer), {
-      title: "Modified Title",
-      artist: "Modified Artist",
-    });
+    const modified = (
+      await applyTags(new Uint8Array(mp3Buffer), {
+        title: "Modified Title",
+        artist: "Modified Artist",
+      })
+    ).bytes;
 
     const tags = await readTags(new Uint8Array(modified));
     expect(tags.title).toEqual(["Modified Title"]);

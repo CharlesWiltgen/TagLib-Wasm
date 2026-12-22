@@ -122,7 +122,13 @@ that includes typed or binary freeform atoms, such as an integer `BARCODE`.
 function applyTags(
   input: AudioFileInput,
   tags: Partial<TagInput>,
-): Promise<Uint8Array>;
+  options?: PropertyWriteOptions,
+): Promise<AppliedTags>;
+
+interface AppliedTags {
+  bytes: Uint8Array;
+  notStored: string[];
+}
 ```
 
 #### Parameters
@@ -131,10 +137,16 @@ function applyTags(
   data (Uint8Array/ArrayBuffer), browser `File`, or `NamedAudioInput`
 - `tags`: Object containing tags to apply (partial update supported, type
   `Partial<TagInput>`)
+- `options`: `{ strict: true }` throws a `TagLibError` with the code
+  `PROPERTY_NOT_STORED` instead, and writes nothing, when the file cannot store
+  one of the fields
 
 #### Returns
 
-Promise resolving to the modified audio file as Uint8Array.
+Promise resolving to `bytes`, the modified audio file, and `notStored`, the
+fields that the file cannot hold, by the names you used: a MOD file has a title
+but no artist. `notStored` is empty when everything is stored. See
+[`setProperties()`](#setproperties) for what counts.
 
 #### Example
 
@@ -142,7 +154,7 @@ Promise resolving to the modified audio file as Uint8Array.
 import { applyTags } from "taglib-wasm/simple";
 
 // Update specific tags from file path
-const modifiedBuffer = await applyTags("song.mp3", {
+const { bytes: modifiedBuffer } = await applyTags("song.mp3", {
   title: "New Title",
   artist: "New Artist",
   year: 2024,
@@ -151,10 +163,17 @@ const modifiedBuffer = await applyTags("song.mp3", {
 // Write the modified file
 await Deno.writeFile("song-updated.mp3", modifiedBuffer);
 
+// See what a file cannot hold
+const { bytes, notStored } = await applyTags("song.mod", {
+  title: "New Title",
+  artist: "New Artist",
+});
+console.log(bytes.length, notStored); // ..., ["artist"]
+
 // From File object (browsers)
 const file = (document.getElementById("file-input") as HTMLInputElement)
   .files![0];
-const modifiedBufferFromFile = await applyTags(file, {
+const { bytes: modifiedBufferFromFile } = await applyTags(file, {
   title: "New Title",
   artist: "New Artist",
 });
@@ -171,7 +190,15 @@ every property write and clear, and only the exact-item methods
 [TagLib foot-guns](../concepts/taglib-foot-guns.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
 
 ```typescript
-function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
+function applyTagsToFile(
+  file: string,
+  tags: Partial<TagInput>,
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult>;
+
+interface TagWriteResult {
+  notStored: string[];
+}
 ```
 
 #### Parameters
@@ -179,10 +206,15 @@ function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
 - `file`: File path as a string (required for disk operations)
 - `tags`: Object containing tags to update (partial update supported, type
   `Partial<TagInput>`)
+- `options`: `{ strict: true }` throws a `TagLibError` with the code
+  `PROPERTY_NOT_STORED` instead, and writes nothing, when the file cannot store
+  one of the fields
 
 #### Returns
 
-Promise that resolves when the file has been successfully updated on disk.
+Promise that resolves when the file has been successfully updated on disk, with
+`notStored`: the fields that the file cannot hold, as in
+[`applyTags()`](#applytags).
 
 #### Example
 
@@ -822,9 +854,13 @@ function writeTagsBatch(
     tags?: Partial<TagInput>; // typed merge
     properties?: Record<string, string[]>; // raw WIRE-key map ([] removes)
   }>,
-  options?: BatchOptions,
-): Promise<BatchResult<void>>;
+  options?: BatchOptions & PropertyWriteOptions,
+): Promise<BatchResult<TagWriteResult>>;
 ```
+
+Each item with the status `ok` has `data.notStored`: the fields that this file
+cannot hold, typed ones first. With `{ strict: true }`, such a file is left as it
+is, and its item is an error with the code `PROPERTY_NOT_STORED`.
 
 Each update is applied in one save through TagLib's `PropertyMap`
 (`setProperties`), merging the typed `tags` and raw `properties` channels. Raw entries
@@ -859,8 +895,11 @@ const result = await writeTagsBatch(
   { concurrency: 8 },
 );
 
-const updated = result.items.filter((i) => i.status === "ok").length;
-console.log(`Updated ${updated} files`);
+for (const item of result.items) {
+  if (item.status === "error") console.error(item.path, item.error);
+  else if (item.data.notStored.length > 0)
+    console.warn(item.path, "cannot hold", item.data.notStored);
+}
 ```
 
 Mutator-callback variant `editTagsBatch()` — opens each file, applies
@@ -881,12 +920,12 @@ function editTagsBatch(
   was opened from; changes are saved automatically after it returns. The pair is
   a per-invocation contract, so a precomputed per-path plan needs no order
   coupling (a one-argument mutator keeps working)
-- `options`: Same options as `writeTagsBatch()`
+- `options`: `BatchOptions`, as for `readTagsBatch()`
 
 #### Returns
 
-Promise with per-file `ok`/`error` items in input order plus `duration` — the
-same result contract as `writeTagsBatch()`.
+Promise with per-file `ok`/`error` items in input order plus `duration`. What
+[`setProperties()`](#setproperties) could not store is for the mutator to look at.
 
 ### findDuplicates()
 
@@ -1112,13 +1151,22 @@ Update tags in a file and save changes to disk in one operation. This is a
 convenience method that opens, modifies, saves, and closes the file.
 
 ```typescript
-updateFile(path: string, tags: Partial<TagInput>): Promise<void>
+updateFile(
+  path: string,
+  tags: Partial<TagInput>,
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult>
 ```
 
 ##### Parameters
 
 - `path`: File path to update
 - `tags`: Object containing tags to update
+- `options`: `{ strict: true }`, as for [`applyTagsToFile()`](#applytagstofile)
+
+##### Returns
+
+Promise with `notStored`, the fields that the file cannot hold.
 
 ##### Throws
 
@@ -1201,7 +1249,12 @@ Create a copy of a file with updated tags. Reads the source file, applies the
 specified tags, and saves to a new destination path.
 
 ```typescript
-copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>): Promise<void>
+copyWithTags(
+  sourcePath: string,
+  destPath: string,
+  tags: Partial<TagInput>,
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult>
 ```
 
 ##### Parameters
@@ -1209,6 +1262,12 @@ copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>): Pro
 - `sourcePath`: Path to the source audio file
 - `destPath`: Path where the copy will be saved
 - `tags`: Tags to set on the copy (type `Partial<TagInput>`)
+- `options`: `{ strict: true }` throws, and writes no copy, when the copy cannot
+  store one of the fields
+
+##### Returns
+
+Promise with `notStored`, the fields that the copy cannot hold.
 
 ##### Example
 

@@ -48,7 +48,7 @@ function runScenarios() {
     const path = await tempCopy("mp3");
     const before = new Uint8Array(await readFile(path));
 
-    const returned = await applyTags(path, { genre: "Probe Genre" });
+    const returned = (await applyTags(path, { genre: "Probe Genre" })).bytes;
 
     // The defect this pins: the path-mode handle wrote the tagged bytes to the
     // source instead of only returning them.

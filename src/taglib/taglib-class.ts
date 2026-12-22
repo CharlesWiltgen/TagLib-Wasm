@@ -1,5 +1,11 @@
 import type { TagLibModule, WasmModule } from "../wasm.ts";
-import type { AudioFileInput, OpenOptions, TagInput } from "../types.ts";
+import type {
+  AudioFileInput,
+  OpenOptions,
+  PropertyWriteOptions,
+  TagInput,
+  TagWriteResult,
+} from "../types.ts";
 import type { LoadTagLibOptions } from "../runtime/loader-types.ts";
 import {
   isNamedAudioInput,
@@ -259,10 +265,18 @@ export class TagLib {
    * Update tags in a file and save to disk in one operation.
    * @param path - Path to the audio file.
    * @param tags - Tag fields to update (partial update supported).
+   * @param options - `strict`: throw instead, and leave the file, when a field
+   *   cannot be stored.
+   * @returns The fields that the file cannot store.
+   * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode.
    * @throws {InvalidFormatError} If the file is corrupted or unsupported.
    * @throws {FileOperationError} If saving to disk fails.
    */
-  async updateFile(path: string, tags: Partial<TagInput>): Promise<void> {
+  async updateFile(
+    path: string,
+    tags: Partial<TagInput>,
+    options?: PropertyWriteOptions,
+  ): Promise<TagWriteResult> {
     const bound = resolveAbsolutePath(path);
     const destinationExpectation = captureDestinationExpectation(bound);
     const file = await openWithDestinationExpectation(
@@ -271,12 +285,13 @@ export class TagLib {
       destinationExpectation,
     );
     try {
-      mergeTagUpdates(file, tags);
+      const notStored = mergeTagUpdates(file, tags, options);
       await saveToFileWithTargetExpectation(
         file,
         bound,
         destinationExpectation,
       );
+      return { notStored };
     } finally {
       file.dispose();
     }
@@ -287,6 +302,10 @@ export class TagLib {
    * @param sourcePath - Path to the source audio file.
    * @param destPath - Destination path for the tagged copy.
    * @param tags - Tag fields to set on the copy.
+   * @param options - `strict`: throw instead, and write no copy, when a field
+   *   cannot be stored.
+   * @returns The fields that the copy cannot store.
+   * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode.
    * @throws {InvalidFormatError} If the source file is corrupted or unsupported.
    * @throws {FileOperationError} If reading or writing fails.
    */
@@ -294,7 +313,8 @@ export class TagLib {
     sourcePath: string,
     destPath: string,
     tags: Partial<TagInput>,
-  ): Promise<void> {
+    options?: PropertyWriteOptions,
+  ): Promise<TagWriteResult> {
     // Bind BOTH paths before the first await: the destination resolved after
     // the source await would otherwise follow a cwd change to another file.
     const boundSource = resolveAbsolutePath(sourcePath);
@@ -307,12 +327,13 @@ export class TagLib {
     // re-reads the complete source and replays the accepted edits.
     const file = await this.open(boundSource);
     try {
-      mergeTagUpdates(file, tags);
+      const notStored = mergeTagUpdates(file, tags, options);
       await saveToFileWithTargetExpectation(
         file,
         boundDest,
         destinationExpectation,
       );
+      return { notStored };
     } finally {
       file.dispose();
     }

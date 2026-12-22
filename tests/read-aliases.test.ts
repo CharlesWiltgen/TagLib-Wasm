@@ -1029,7 +1029,7 @@ describe("typed round-trip with legacy names (taglib-7ru2)", () => {
     expect(tags.date).toStrictEqual("1986");
 
     const stored = async (edit: typeof tags) => {
-      const back = await applyTags(src, edit);
+      const back = (await applyTags(src, edit)).bytes;
       const text = new TextDecoder().decode(back);
       return [
         text.includes("DATE=19"),
@@ -1063,7 +1063,9 @@ describe("typed round-trip with legacy names (taglib-7ru2)", () => {
       legacyKeys,
     }).toStrictEqual({ track: 7, trackNumber: "7", legacyKeys: [] });
 
-    const text = new TextDecoder().decode(await applyTags(src, { track: 9 }));
+    const text = new TextDecoder().decode(
+      (await applyTags(src, { track: 9 })).bytes,
+    );
     expect({
       number: text.includes("TRACKNUMBER=9"),
       legacy: text.includes("TRACKNUM=7"),

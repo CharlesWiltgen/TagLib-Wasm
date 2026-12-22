@@ -200,10 +200,12 @@ for (const backend of BACKENDS) {
       const tags = await readTags(bytes);
       expectDefined(tags.genre);
       expect(tags.genre).toStrictEqual([STRING_GENRE]);
-      const out = await applyTags(bytes, {
-        genre: tags.genre,
-        composer: "Edited",
-      });
+      const out = (
+        await applyTags(bytes, {
+          genre: tags.genre,
+          composer: "Edited",
+        })
+      ).bytes;
       expect(genreAtoms(out)).toStrictEqual([
         `gnre:0012`,
         `${GEN}:${STRING_GENRE}`,
@@ -216,7 +218,7 @@ for (const backend of BACKENDS) {
       const bytes = new Uint8Array(
         await readFile(GNRE_GENRE_FIXTURES["before"]),
       );
-      const out = await applyTags(bytes, { title: "Genre Precedence" });
+      const out = (await applyTags(bytes, { title: "Genre Precedence" })).bytes;
       expect(genreAtoms(out)).toStrictEqual([
         `gnre:0012`,
         `${GEN}:${STRING_GENRE}`,

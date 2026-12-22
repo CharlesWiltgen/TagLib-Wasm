@@ -40,7 +40,7 @@ async function run() {
     const before = await readTags(fixture);
     check("read fixture title", before.title?.[0] === "Kiss", before.title);
 
-    const tagged = await applyTags(fixture, {
+    const { bytes: tagged } = await applyTags(fixture, {
       title: "Browser Smoke",
       artist: "TagLib-Wasm",
     });

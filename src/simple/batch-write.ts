@@ -4,7 +4,11 @@
  */
 
 import type { AudioFile } from "../taglib.ts";
-import type { TagInput } from "../types.ts";
+import type {
+  PropertyWriteOptions,
+  TagInput,
+  TagWriteResult,
+} from "../types.ts";
 import { bindPathSafely } from "../utils/file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
 import {
@@ -15,7 +19,7 @@ import {
   createSaveDestinations,
   type SaveDestination,
 } from "../utils/save-destinations.ts";
-import { tagInputEdit } from "../utils/tag-mapping.ts";
+import { writeTagUpdate } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -135,11 +139,14 @@ function inOrderPerFile<T extends BoundWriteTarget | FailedWriteTarget>(
  * destination, which is rewritten in place through its verified inode and can
  * expose partial bytes if the write fails partway through.
  */
-async function executeWriteBatch<T extends BoundWriteTarget>(
+async function executeWriteBatch<T extends BoundWriteTarget, D>(
   targets: readonly (T | FailedWriteTarget)[],
   options: BatchOptions,
-  writer: (target: T, expectation: PublishExpectation) => Promise<FileIdentity>,
-): Promise<BatchResult<void>> {
+  writer: (
+    target: T,
+    expectation: PublishExpectation,
+  ) => Promise<{ identity: FileIdentity; data: D }>,
+): Promise<BatchResult<D>> {
   const total = targets.length;
   if (total === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
@@ -153,7 +160,7 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
     onProgress,
     signal,
   } = options;
-  const items: BatchItem<void>[] = [];
+  const items: BatchItem<D>[] = [];
   let processed = 0;
 
   for (let i = 0; i < targets.length; i += concurrency) {
@@ -164,13 +171,12 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
         try {
           if ("error" in target) throw target.error;
           const { destination } = target;
-          destination.committed(
-            await writer(target, destination.expectation()),
-          );
+          const written = await writer(target, destination.expectation());
+          destination.committed(written.identity);
           items[target.slot.index] = {
             status: "ok",
             path: target.slot.displayPath,
-            data: undefined,
+            data: written.data,
           };
         } catch (error) {
           const err = error instanceof Error ? error : new Error(String(error));
@@ -207,53 +213,30 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
  * @param updates - Per-file tag updates. Entries for the same file, however it
  *   is spelled, apply in input order, each on top of the one before.
  * @param options - Batch processing options (concurrency, error handling,
- * progress, abort).
- * @returns A `BatchItem` per update in input order plus total duration in ms.
+ * progress, abort), and `strict`: a file that cannot store a field is left as
+ * it is and becomes that file's error, `PROPERTY_NOT_STORED`.
+ * @returns A `BatchItem` per update in input order, with what that file cannot
+ * store in `data.notStored`, plus total duration in ms.
  * @throws If `continueOnError` is `false` and any file fails to process.
  */
 export async function writeTagsBatch(
   updates: WriteTagUpdate[],
-  options: BatchOptions = {},
-): Promise<BatchResult<void>> {
-  const targets = bindWriteTargets(updates);
+  options: BatchOptions & PropertyWriteOptions = {},
+): Promise<BatchResult<TagWriteResult>> {
   return executeWriteBatch(
-    targets,
+    bindWriteTargets(updates),
     options,
-    ({ boundPath, update }, expectation) =>
-      withAudioFileSaveToFile(
+    async ({ boundPath, update }, expectation) => {
+      let notStored: string[] = [];
+      const identity = await withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
-          const merged: Record<string, string[]> = {};
-          const setMerged = (key: string, values: string[] | undefined) => {
-            if (values === undefined) return;
-            // Deleted first, so a later entry is also later in key order.
-            delete merged[key];
-            Object.defineProperty(merged, key, {
-              value: values,
-              enumerable: true,
-              configurable: true,
-              writable: true,
-            });
-          };
-          if (update.tags !== undefined) {
-            for (const [key, values] of Object.entries(
-              tagInputEdit(update.tags, audioFile.properties()),
-            )) {
-              setMerged(key, values);
-            }
-          }
-          // Raw entries follow in the same map, under the caller's own keys, so
-          // one setProperties call carries every change and settles a field
-          // named twice. An empty array removes the key.
-          if (update.properties !== undefined) {
-            for (const [key, values] of Object.entries(update.properties)) {
-              setMerged(key, values);
-            }
-          }
-          audioFile.setProperties(merged);
+          notStored = writeTagUpdate(audioFile, update, options);
         },
         expectation,
-      ),
+      );
+      return { identity, data: { notStored } };
+    },
   );
 }
 
@@ -284,11 +267,13 @@ export async function editTagsBatch(
   return executeWriteBatch(
     bindEditTargets(files),
     options,
-    (target, expectation) =>
-      withAudioFileSaveToFile(
+    async (target, expectation) => ({
+      identity: await withAudioFileSaveToFile(
         target.boundPath,
         (audioFile) => mutator(audioFile, target.slot.displayPath),
         expectation,
       ),
+      data: undefined,
+    }),
   );
 }

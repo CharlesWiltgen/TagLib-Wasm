@@ -3,13 +3,21 @@
  * (ADR-011, Decision 3): `setProperties()` returns those keys, and with
  * `{ strict: true }` it throws before it writes anything.
  */
-import { readFile } from "node:fs/promises";
-import { resolve } from "node:path";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 import { isTagLibError } from "../src/errors.ts";
+import {
+  applyTags,
+  applyTagsToFile,
+  readTags,
+  writeTagsBatch,
+} from "../src/simple.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { PropertyMap } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { useSimpleBackend } from "./simple-backend.ts";
 
 const taglibData = (name: string) =>
   resolve(import.meta.dirname, "../lib/taglib/tests/data", name);
@@ -207,5 +215,130 @@ for (const backend of ["wasi", "emscripten"] as const) {
       file.dispose();
       expect([seen, title]).toStrictEqual([[], ["T"]]);
     });
+  });
+}
+
+/** What a strict write threw: the names it gives, and the format. */
+const refusal = (write: Promise<unknown>) =>
+  write.then(
+    () => "written",
+    (error: unknown) =>
+      isTagLibError(error) ? [error.code, error.details] : error,
+  );
+
+for (const backend of ["wasi", "emscripten"] as const) {
+  describe(`[${backend}] a tag writer's report`, () => {
+    // Names as the caller gives them, in their order, two for one property too.
+    const tags = {
+      year: 1999,
+      composer: "C",
+      title: "T",
+      track: 3,
+      advisory: "explicit",
+      trackNumber: "3/12",
+      comment: "",
+    } as const;
+    const names = ["year", "composer", "track", "advisory", "trackNumber"];
+    const refused = [
+      "PROPERTY_NOT_STORED",
+      { keys: names, format: "MOD" },
+    ] as const;
+
+    const withFiles = async (
+      sources: string[],
+      run: (paths: string[]) => Promise<void>,
+    ) => {
+      const dir = await mkdtemp(join(tmpdir(), "not-stored-"));
+      try {
+        await useSimpleBackend(backend === "emscripten");
+        const paths = sources.map((source, index) =>
+          join(dir, `${index}${source.slice(source.lastIndexOf("."))}`),
+        );
+        await Promise.all(
+          paths.map(async (path, index) =>
+            writeFile(path, await readFile(sources[index])),
+          ),
+        );
+        await run(paths);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    };
+
+    it("comes with the bytes from applyTags()", () =>
+      withFiles([mod, flac], async ([modPath, flacPath]) => {
+        const written = await applyTags(modPath, tags);
+        expect(written.notStored).toStrictEqual(names);
+        expect((await readTags(written.bytes)).title).toStrictEqual(["T"]);
+        expect((await applyTags(flacPath, tags)).notStored).toStrictEqual([]);
+        expect(
+          await refusal(applyTags(modPath, tags, { strict: true })),
+        ).toStrictEqual(refused);
+      }));
+
+    it("comes from applyTagsToFile(), and a strict one leaves the file", () =>
+      withFiles([mod], async ([path]) => {
+        const before = await readFile(path);
+        expect(
+          await refusal(applyTagsToFile(path, tags, { strict: true })),
+        ).toStrictEqual(refused);
+        expect(Buffer.compare(await readFile(path), before)).toBe(0);
+        expect(await applyTagsToFile(path, tags)).toStrictEqual({
+          notStored: names,
+        });
+        expect((await readTags(path)).title).toStrictEqual(["T"]);
+      }));
+
+    it("comes per file from writeTagsBatch(), typed fields before raw ones", () =>
+      withFiles([mod, flac, mod], async ([first, second, third]) => {
+        const updates = [
+          { path: first, tags, properties: { UPC: ["1"], composer: ["D"] } },
+          { path: second, tags },
+          { path: third, tags: { title: "T" } },
+        ];
+        const { items } = await writeTagsBatch(updates);
+        const typed = names.filter((name) => name !== "composer");
+        expect(items).toStrictEqual([
+          {
+            status: "ok",
+            path: first,
+            data: { notStored: [...typed, "UPC", "composer"] },
+          },
+          { status: "ok", path: second, data: { notStored: [] } },
+          { status: "ok", path: third, data: { notStored: [] } },
+        ]);
+        const strict = await writeTagsBatch(updates, { strict: true });
+        expect(
+          strict.items.map((item) =>
+            item.status === "error" && isTagLibError(item.error)
+              ? [item.error.code, item.error.details]
+              : item.status,
+          ),
+        ).toStrictEqual([
+          [
+            "PROPERTY_NOT_STORED",
+            { keys: [...typed, "UPC", "composer"], format: "MOD" },
+          ],
+          "ok",
+          "ok",
+        ]);
+      }));
+
+    it("comes from updateFile() and copyWithTags()", () =>
+      withFiles([mod], async ([path]) => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const copy = `${path}.copy.mod`;
+        const before = await readFile(path);
+        expect([
+          await refusal(tl.updateFile(path, tags, { strict: true })),
+          await refusal(tl.copyWithTags(path, copy, tags, { strict: true })),
+          await refusal(readFile(copy)).then((error) => (error as Error).name),
+        ]).toStrictEqual([refused, refused, "Error"]);
+        expect(Buffer.compare(await readFile(path), before)).toBe(0);
+        expect([
+          await tl.copyWithTags(path, copy, tags),
+          await tl.updateFile(path, tags),
+        ]).toStrictEqual([{ notStored: names }, { notStored: names }]);
+      }));
   });
 }

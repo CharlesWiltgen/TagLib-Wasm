@@ -4,8 +4,9 @@
  * merge preserves every untouched native spelling.
  */
 
+import { hasCode, propertyNotStored } from "../errors/catalog.ts";
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
-import type { PropertyMap, TagInput } from "../types.ts";
+import type { PropertyMap, PropertyWriteOptions, TagInput } from "../types.ts";
 import { legacyKeyRemoval } from "./basic-tag.ts";
 import { sameValue } from "./same-value.ts";
 import { mapPropertiesToExtendedTag } from "./tag-mapping-read.ts";
@@ -15,11 +16,54 @@ import {
   NUMERIC_FIELDS,
 } from "./tag-mapping-shared.ts";
 
+/** Typed fields, and raw properties that win over them. */
+export interface TagUpdate {
+  readonly tags?: Partial<TagInput>;
+  readonly properties?: Readonly<Record<string, string[]>>;
+}
+
+/**
+ * Write `update` as one property edit. Returns what no tag of the file can hold, by
+ * the names the caller used and in that order; in strict mode it throws with them.
+ */
+export function writeTagUpdate(
+  file: AudioFile,
+  { tags = {}, properties = {} }: TagUpdate,
+  options?: PropertyWriteOptions,
+): string[] {
+  const raw = Object.entries(properties).filter(([, v]) => v !== undefined);
+  const rawKeys = new Set(raw.map(([key]) => key));
+  const typed = Object.entries(tagInputEdit(tags, file.properties())).filter(
+    ([key]) => !rawKeys.has(key),
+  );
+  const asWritten = (keys: readonly string[]) => {
+    const refused = new Set(keys);
+    const fields = Object.entries(tags)
+      .filter(([, value]) => value !== undefined)
+      .map(([field]) => field)
+      .filter((field) => {
+        const key = storedKey(field);
+        return refused.has(key) && !rawKeys.has(key);
+      });
+    return [...fields, ...[...rawKeys].filter((key) => refused.has(key))];
+  };
+  try {
+    // Raw entries go last: the later one counts where two name one property.
+    const edit = Object.fromEntries([...typed, ...raw]);
+    return asWritten(file.setProperties(edit, options));
+  } catch (error) {
+    if (!hasCode(error, "PROPERTY_NOT_STORED")) throw error;
+    const { keys, format } = error.details;
+    throw propertyNotStored(asWritten(keys), format);
+  }
+}
+
 export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
-): void {
-  file.setProperties(tagInputEdit(tags, file.properties()));
+  options?: PropertyWriteOptions,
+): string[] {
+  return writeTagUpdate(file, { tags }, options);
 }
 
 /** The property a typed field is read from, where its name is another. */
@@ -29,13 +73,15 @@ const STORED_KEYS: Readonly<Record<string, string>> = {
   advisory: "itunesAdvisory",
 };
 
+const storedKey = (field: string) => STORED_KEYS[field] ?? field;
+
 /**
  * The property edit `tags` makes over the file's `current` properties. A field
  * that is what readTags() gives for this file goes as it is stored ("01/02", not
  * the 1 it reads as), which the native layer takes for no edit (ADR-012). Where
  * two fields state one property, the one that changed counts.
  */
-export function tagInputEdit(
+function tagInputEdit(
   tags: Partial<TagInput>,
   current: PropertyMap,
 ): PropertyMap {
@@ -48,7 +94,7 @@ export function tagInputEdit(
       changed[field] = value;
       continue;
     }
-    const key = STORED_KEYS[field] ?? field;
+    const key = storedKey(field);
     const stored = current[key];
     if (isWritableTagInputField(field) && stored !== undefined) {
       props[key] = stored;

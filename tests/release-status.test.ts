@@ -108,18 +108,21 @@ describe("RELEASESTATUS round-trip (typed camel key)", () => {
 describe("RELEASESTATUS typed simple-API round-trip", () => {
   it("applyTags(string) -> readTags returns [string]", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(src, { releaseStatus: "Official" });
+    const modified = (await applyTags(src, { releaseStatus: "Official" }))
+      .bytes;
     const tags = await readTags(modified);
     expect(tags.releaseStatus).toStrictEqual(["Official"]);
   });
 
   it("readTags -> applyTags round-trips the value losslessly", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
-    const withStatus = await applyTags(src, {
-      releaseStatus: ["Official", "Promotion"],
-    });
+    const withStatus = (
+      await applyTags(src, {
+        releaseStatus: ["Official", "Promotion"],
+      })
+    ).bytes;
     const tags = await readTags(withStatus);
-    const back = await applyTags(withStatus, tags);
+    const back = (await applyTags(withStatus, tags)).bytes;
     expect((await readTags(back)).releaseStatus).toStrictEqual([
       "Official",
       "Promotion",

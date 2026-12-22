@@ -155,7 +155,7 @@ describe("R128 raw property round-trip (taglib-2ii2)", () => {
 describe("R128 typed simple-API round-trip (taglib-2ii2)", () => {
   it("applyTags(dB number) -> readTags returns the exact decibel value", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.opus));
-    const modified = await applyTags(src, { r128TrackGain: DB_TRACK });
+    const modified = (await applyTags(src, { r128TrackGain: DB_TRACK })).bytes;
     const tags = await readTags(modified);
     expect(tags.r128TrackGain).toStrictEqual(DB_TRACK);
     // The wire value is the exact Q7.8 integer, not a rounded approximation.
@@ -169,10 +169,12 @@ describe("R128 typed simple-API round-trip (taglib-2ii2)", () => {
   it("readTags -> applyTags round-trips the integer losslessly", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.opus));
     const tags = await readTags(src);
-    const withGain = await applyTags(src, {
-      ...tags,
-      r128TrackGain: -573 / 256,
-    });
+    const withGain = (
+      await applyTags(src, {
+        ...tags,
+        r128TrackGain: -573 / 256,
+      })
+    ).bytes;
     const back = await readTags(withGain);
     expect(back.r128TrackGain).toStrictEqual(-573 / 256);
   });

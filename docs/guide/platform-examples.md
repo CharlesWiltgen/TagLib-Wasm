@@ -40,7 +40,7 @@ you handle yourself:
 const tags = await readTags(audioData);
 
 // Write returns a new buffer (buffer in, buffer out)
-const written = await applyTags(audioData, { title: "New Title" });
+const { bytes: written } = await applyTags(audioData, { title: "New Title" });
 
 // edit() with a buffer returns the modified Uint8Array
 const modified = await taglib.edit(audioData, (file) => {
@@ -123,7 +123,7 @@ const audioData = new Uint8Array(await input.files![0].arrayBuffer());
 const tags = await readTags(audioData);
 
 // Write — returns modified buffer (you decide what to do with it)
-const modified = await applyTags(audioData, { title: "New Title" });
+const { bytes: modified } = await applyTags(audioData, { title: "New Title" });
 ```
 
 Use `applyTags` (not `applyTagsToFile`) since there's no file path to write back

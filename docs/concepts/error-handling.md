@@ -94,7 +94,7 @@ try {
 
 // Writing tags
 try {
-  const modified = await applyTags("song.mp3", {
+  const { bytes: modified } = await applyTags("song.mp3", {
     title: "New Title",
     artist: "New Artist",
   });

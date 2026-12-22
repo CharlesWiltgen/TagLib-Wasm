@@ -145,8 +145,8 @@ function writeTagsBatch(
     tags?: Partial<TagInput>; // typed merge
     properties?: Record<string, string[]>; // raw WIRE-key map ([] removes)
   }>,
-  options?: BatchOptions,
-): Promise<BatchResult<void>>;
+  options?: BatchOptions & PropertyWriteOptions,
+): Promise<BatchResult<TagWriteResult>>;
 ```
 
 **Parameters:**
@@ -163,10 +163,13 @@ function writeTagsBatch(
   names; every other field keeps its bytes, MP4 typed or binary freeform atoms
   included
 - `options` - `BatchOptions`: `concurrency`, `continueOnError` (default:
-  `true`), `onProgress(processed, total, file)` (completion order), `signal`
+  `true`), `onProgress(processed, total, file)` (completion order), `signal`.
+  With `strict: true`, a file that cannot hold one of the fields is left as it is,
+  and its item is an error with the code `PROPERTY_NOT_STORED`
 
 **Returns:** Promise with per-file `ok`/`error` items in input order plus
-`duration`. Saves publish atomically (temporary sibling + rename, or no-replace
+`duration`. An `ok` item has `data.notStored`, the fields that this file cannot
+hold. Saves publish atomically (temporary sibling + rename, or no-replace
 hard link for a new destination) except when the destination has hard links:
 that path is rewritten in place through its verified inode, so a failure
 partway through can leave partial bytes visible through every link. Abort is
@@ -212,10 +215,9 @@ function editTagsBatch(
   was opened from; changes are saved automatically after it returns. The pair is
   a per-invocation contract, so a precomputed per-path plan needs no order
   coupling (a one-argument mutator keeps working)
-- `options` - Same options as `writeTagsBatch()`
+- `options` - `BatchOptions`
 
-**Returns:** Same contract as `writeTagsBatch()` — per-file `ok`/`error` items
-in input order plus `duration`. Saves publish atomically except a hard-linked
+**Returns:** Promise with per-file `ok`/`error` items in input order plus `duration`. Saves publish atomically except a hard-linked
 destination, which is rewritten in place through its verified inode and can
 expose partial bytes if the write fails partway through.
 

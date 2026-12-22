@@ -16,7 +16,7 @@ import {
   toTagLibKey,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
-import { taglibError } from "../errors/catalog.ts";
+import { propertyNotStored } from "../errors/catalog.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodePropertyMap } from "../msgpack/encoder.ts";
 import type { PropertyInput, PropertyWriteOptions } from "../types/tags.ts";
@@ -185,12 +185,7 @@ export function runPropertyEdit(
     .filter(([field]) => refused.has(field))
     .map(([, { key }]) => key);
   if (strict && keys.length > 0) {
-    const file = format();
-    throw taglibError(
-      "PROPERTY_NOT_STORED",
-      `No tag of this ${file} file holds ${keys.join(", ")}`,
-      { keys, format: file },
-    );
+    throw propertyNotStored(keys, format());
   }
   return { changed, notStored: keys };
 }

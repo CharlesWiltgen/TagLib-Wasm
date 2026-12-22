@@ -26,7 +26,7 @@
  * const tags = await readTags("song.mp3");
  * console.log(tags.artist);
  *
- * const modified = await applyTags("song.mp3", {
+ * const { bytes: modified } = await applyTags("song.mp3", {
  *   artist: "New Artist",
  *   album: "New Album"
  * });
@@ -196,6 +196,7 @@ export type {
   PictureType,
   PropertyInput,
   PropertyWriteOptions,
+  TagWriteResult,
   PropertyMap,
   SetChaptersOptions,
   SyltType,

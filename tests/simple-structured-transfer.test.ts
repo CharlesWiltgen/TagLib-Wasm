@@ -44,7 +44,7 @@ async function runTransferScenario(): Promise<void> {
   expect(sourceTags.chapters?.length).toStrictEqual(1);
 
   const targetSource = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
-  const transferred = await applyTags(targetSource, sourceTags);
+  const transferred = (await applyTags(targetSource, sourceTags)).bytes;
 
   const target = await taglib.open(transferred);
   let targetBytes: Uint8Array;

@@ -156,7 +156,7 @@ const tags = await readTags("song.mp3");
 console.log(tags.title?.[0], tags.artist?.[0], tags.album?.[0]);
 
 // Apply tags and get modified buffer (in-memory)
-const modifiedBuffer = await applyTags("song.mp3", {
+const { bytes: modifiedBuffer } = await applyTags("song.mp3", {
   title: "New Title",
   artist: "New Artist",
   album: "New Album",

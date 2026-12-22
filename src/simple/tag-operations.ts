@@ -4,7 +4,9 @@ import type {
   ExtendedTag,
   FileType,
   PropertyMap,
+  PropertyWriteOptions,
   TagInput,
+  TagWriteResult,
 } from "../types.ts";
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
 import { FileOperationError, MetadataError } from "../errors.ts";
@@ -39,6 +41,12 @@ export async function readTags(
   );
 }
 
+/** The edited file of {@link applyTags}, and what it could not take. */
+export interface AppliedTags extends TagWriteResult {
+  /** The whole audio file with the updated tags. */
+  bytes: Uint8Array;
+}
+
 /**
  * Applies metadata tag changes to an audio file and returns the modified content as a buffer.
  *
@@ -52,7 +60,9 @@ export async function readTags(
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param tags - Partial tag fields to merge with existing metadata
- * @returns Modified audio file contents with updated tags
+ * @param options - `strict`: throw instead when a field cannot be stored
+ * @returns The modified file, and the fields it cannot store
+ * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
  * @throws {FileOperationError} If saving the modified metadata fails
@@ -60,10 +70,13 @@ export async function readTags(
 export async function applyTags(
   file: AudioFileInput,
   tags: Partial<TagInput>,
-): Promise<Uint8Array> {
-  return withAudioFileSave(bindPath(file), (audioFile) => {
-    mergeTagUpdates(audioFile, tags);
+  options?: PropertyWriteOptions,
+): Promise<AppliedTags> {
+  let notStored: string[] = [];
+  const bytes = await withAudioFileSave(bindPath(file), (audioFile) => {
+    notStored = mergeTagUpdates(audioFile, tags, options);
   });
+  return { bytes, notStored };
 }
 
 /**
@@ -74,7 +87,10 @@ export async function applyTags(
  *
  * @param file - File path string; the file is updated in place
  * @param tags - Partial tag fields to merge with existing metadata
- * @returns Resolves when the file has been written successfully
+ * @param options - `strict`: throw instead, and leave the file, when a field
+ *   cannot be stored
+ * @returns The fields that the file cannot store, once it has been written
+ * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
  * @throws {FileOperationError} If a non-string input is provided, saving fails, or the file write fails
  * @throws {TagLibInitializationError} If the Wasm module fails to initialize
  * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
@@ -83,7 +99,8 @@ export async function applyTags(
 export async function applyTagsToFile(
   file: string,
   tags: Partial<TagInput>,
-): Promise<void> {
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult> {
   if (typeof file !== "string") {
     throw new FileOperationError(
       "save",
@@ -91,9 +108,11 @@ export async function applyTagsToFile(
     );
   }
 
+  let notStored: string[] = [];
   await withAudioFileSaveToFile(resolveAbsolutePath(file), (audioFile) => {
-    mergeTagUpdates(audioFile, tags);
+    notStored = mergeTagUpdates(audioFile, tags, options);
   });
+  return { notStored };
 }
 
 /**

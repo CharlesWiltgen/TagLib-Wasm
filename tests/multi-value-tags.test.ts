@@ -72,7 +72,7 @@ describe("applyTags with TagInput", () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     const input: Partial<TagInput> = { title: "New Title" };
 
-    const modified = await applyTags(new Uint8Array(original), input);
+    const modified = (await applyTags(new Uint8Array(original), input)).bytes;
     expectDefined(modified);
 
     const tags = await readTags(modified);
@@ -85,7 +85,7 @@ describe("applyTags with TagInput", () => {
       artist: ["Artist One", "Artist Two"],
     };
 
-    const modified = await applyTags(new Uint8Array(original), input);
+    const modified = (await applyTags(new Uint8Array(original), input)).bytes;
     expectDefined(modified);
 
     const tags = await readTags(modified);
@@ -94,9 +94,11 @@ describe("applyTags with TagInput", () => {
 
   it("should clear field when writing empty array", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      artist: [],
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        artist: [],
+      })
+    ).bytes;
     const tags = await readTags(modified);
 
     const isEmpty = (val: string[] | undefined) =>
@@ -107,9 +109,11 @@ describe("applyTags with TagInput", () => {
   it("should roundtrip many values in a single field", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
     const artists = Array.from({ length: 20 }, (_, i) => `Artist ${i + 1}`);
-    const modified = await applyTags(new Uint8Array(original), {
-      artist: artists,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        artist: artists,
+      })
+    ).bytes;
     const tags = await readTags(modified);
     expect(tags.artist).toStrictEqual(artists);
   });
@@ -122,7 +126,7 @@ describe("applyTags with TagInput", () => {
       year: 2025,
     };
 
-    const modified = await applyTags(new Uint8Array(original), input);
+    const modified = (await applyTags(new Uint8Array(original), input)).bytes;
     const tags = await readTags(modified);
 
     expect(tags.title).toStrictEqual(["Single Title"]);
@@ -149,11 +153,13 @@ describe("clearTags", () => {
 describe("applyTags with extended fields", () => {
   it("should roundtrip extended string fields via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      albumArtist: "Various Artists",
-      composer: ["Bach", "Handel"],
-      conductor: "Karajan",
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        albumArtist: "Various Artists",
+        composer: ["Bach", "Handel"],
+        conductor: "Karajan",
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -165,13 +171,15 @@ describe("applyTags with extended fields", () => {
 
   it("should roundtrip extended numeric and boolean fields via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      bpm: 128,
-      discNumber: 2,
-      totalTracks: 12,
-      totalDiscs: 3,
-      compilation: true,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        bpm: 128,
+        discNumber: 2,
+        totalTracks: 12,
+        totalDiscs: 3,
+        compilation: true,
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -185,9 +193,11 @@ describe("applyTags with extended fields", () => {
 
   it("should roundtrip compilation false via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      compilation: false,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        compilation: false,
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -197,10 +207,12 @@ describe("applyTags with extended fields", () => {
 
   it("should roundtrip MusicBrainz and ReplayGain fields via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      musicbrainzTrackId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-      replayGainTrackGain: "-6.54 dB",
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        musicbrainzTrackId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        replayGainTrackGain: "-6.54 dB",
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -213,13 +225,15 @@ describe("applyTags with extended fields", () => {
 
   it("should not drop extended fields when mixed with basic fields", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      title: "Test Title",
-      artist: "Test Artist",
-      albumArtist: "Album Artist",
-      bpm: 140,
-      year: 2025,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        title: "Test Title",
+        artist: "Test Artist",
+        albumArtist: "Album Artist",
+        bpm: 140,
+        year: 2025,
+      })
+    ).bytes;
 
     const tags = await readTags(modified);
     expect(tags.title).toStrictEqual(["Test Title"]);

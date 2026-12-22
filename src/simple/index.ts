@@ -9,6 +9,7 @@ export {
   readProperties,
   readTags,
 } from "./tag-operations.ts";
+export type { AppliedTags } from "./tag-operations.ts";
 
 export {
   addPicture,
@@ -51,7 +52,9 @@ export type {
   ExtendedTag,
   Picture,
   PictureType,
+  PropertyWriteOptions,
   Tag,
   TagInput,
+  TagWriteResult,
 } from "../types.ts";
 export { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";

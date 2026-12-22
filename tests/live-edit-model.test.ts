@@ -1731,10 +1731,10 @@ describe("properties() gives every value as text, and nothing else", () => {
         audio,
       );
       setBufferMode(backend === "emscripten");
-      const copied = await applyTags(target, await readTags(source)).finally(
+      const { bytes } = await applyTags(target, await readTags(source)).finally(
         () => setBufferMode(false),
       );
-      const file = await tl.open(copied);
+      const file = await tl.open(bytes);
       try {
         expect(file.properties()).toStrictEqual({
           album: ["New"],

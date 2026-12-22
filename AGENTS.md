@@ -93,7 +93,12 @@ const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
 
 // Write
 await applyTagsToFile("song.mp3", { title: "New" }); // Writes to disk
-const buf = await applyTags("song.mp3", { title: "New" }); // Returns modified buffer
+const { bytes } = await applyTags("song.mp3", { title: "New" }); // The modified file
+// Both also resolve notStored: the fields that no tag of the file can hold, by
+// your names (["artist"] for a MOD file), [] when all is stored. A third argument
+// { strict: true } throws PROPERTY_NOT_STORED instead and writes nothing. So do
+// updateFile() and copyWithTags(); writeTagsBatch() reports data.notStored per
+// file, and with strict that file's item is the error.
 const buf2 = await applyCoverArt("song.mp3", imgData, "image/jpeg");
 
 // Batch (10-20x faster than sequential)

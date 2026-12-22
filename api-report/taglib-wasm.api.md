@@ -61,11 +61,13 @@ export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeT
 // @public
 export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array>;
 
+// Warning: (ae-forgotten-export) The symbol "AppliedTags" needs to be exported by the entry point index.d.ts
+//
 // @public
-export function applyTags(file: AudioFileInput, tags: Partial<TagInput>): Promise<Uint8Array>;
+export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<AppliedTags>;
 
 // @public
-export function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
+export function applyTagsToFile(file: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
 
 // @public
 export type AudioCodec = "AAC" | "ALAC" | "AC-3" | "E-AC-3" | "DTS" | "MP3" | "FLAC" | "Vorbis" | "Opus" | "Speex" | "PCM" | "IEEEFloat" | "G.711" | "AIFF" | "WAV" | "WMA" | "WMALossless" | "APE" | "DSD" | "WavPack" | "MPC" | "TTA" | "Shorten" | "MOD" | "S3M" | "IT" | "XM" | "unknown";
@@ -1127,13 +1129,13 @@ export interface TagInput {
 // @public
 export class TagLib {
     constructor(module: WasmModule);
-    copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>): Promise<void>;
+    copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
     edit(input: string, fn: (file: AudioFile) => void | Promise<void>): Promise<void>;
     // (undocumented)
     edit(input: Uint8Array | ArrayBuffer | File | NamedAudioInput, fn: (file: AudioFile) => void | Promise<void>): Promise<Uint8Array>;
     static initialize(options?: LoadTagLibOptions): Promise<TagLib>;
     open(input: AudioFileInput, options?: OpenOptions): Promise<AudioFile>;
-    updateFile(path: string, tags: Partial<TagInput>): Promise<void>;
+    updateFile(path: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
     version(): string;
 }
 
@@ -1171,6 +1173,11 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
     loadAudioPath?(wasiPath: string, displayPath: string, expectedIdentity?: FileIdentity): Promise<AudioPathOpenResult>;
     setPropertySpellings?(table: Uint8Array): boolean;
     version?(): string;
+}
+
+// @public
+export interface TagWriteResult {
+    notStored: string[];
 }
 
 // @public

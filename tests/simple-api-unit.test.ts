@@ -600,10 +600,12 @@ describe("replacePictureByType", () => {
 describe("applyTags", () => {
   it("should apply tag changes and return modified buffer", async () => {
     const mp3 = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const result = await applyTags(new Uint8Array(mp3), {
-      title: "New Title",
-      artist: "New Artist",
-    });
+    const result = (
+      await applyTags(new Uint8Array(mp3), {
+        title: "New Title",
+        artist: "New Artist",
+      })
+    ).bytes;
     expect(result instanceof Uint8Array).toStrictEqual(true);
 
     const tags = await readTags(result);

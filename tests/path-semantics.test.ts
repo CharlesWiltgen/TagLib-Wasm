@@ -385,7 +385,7 @@ describe.skipIf(process.platform === "win32")(
         process.chdir(oldDir);
         const pendingApply = applyTags("song.mp3", { genre: "Bound Genre" });
         process.chdir(newDir);
-        const modified = await pendingApply;
+        const { bytes: modified } = await pendingApply;
         expect((await readTags(modified)).genre).toStrictEqual(["Bound Genre"]);
         expect((await readTags(modified)).title).toStrictEqual(["Bound Edit"]);
         expect(await titleAt("wasi", oldSong)).toStrictEqual("Bound Edit");

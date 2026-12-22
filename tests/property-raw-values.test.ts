@@ -273,7 +273,7 @@ describe("read-modify-write preserves an untouched raw track total", () => {
       try {
         await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
 
-        const out = await applyTags(path, { title: "Unrelated edit" });
+        const out = (await applyTags(path, { title: "Unrelated edit" })).bytes;
         await writeFile(path, out);
 
         for (const reader of BACKENDS) {
@@ -304,7 +304,7 @@ describe("readTags() preserves the raw track string", () => {
       );
       expect(tags.track, "numeric mirror still narrows").toStrictEqual(3);
 
-      await writeFile(path, await applyTags(path, tags));
+      await writeFile(path, (await applyTags(path, tags)).bytes);
 
       for (const reader of BACKENDS) {
         expect(
@@ -322,7 +322,7 @@ describe("readTags() preserves the raw track string", () => {
     try {
       await writeFile(
         path,
-        await applyTags(path, { track: 9, trackNumber: "3/12" }),
+        (await applyTags(path, { track: 9, trackNumber: "3/12" })).bytes,
       );
       expect(
         await readProperty("emscripten", path, "trackNumber"),
@@ -1062,7 +1062,10 @@ describe("an empty value survives a save on both backends (taglib-yc1x)", () => 
           "seed did not land — the rest of this test would be vacuous",
         ).toStrictEqual(1);
 
-        await writeFile(path, await applyTags(path, await readTags(path)));
+        await writeFile(
+          path,
+          (await applyTags(path, await readTags(path))).bytes,
+        );
 
         expect(
           await tconCount(),
@@ -1916,7 +1919,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
     const path = await tempCopy("mp3");
     try {
       await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
-      await writeFile(path, await applyTags(path, { track: 5 }));
+      await writeFile(path, (await applyTags(path, { track: 5 })).bytes);
       expect(
         await readProperty("emscripten", path, "trackNumber"),
         "applyTags dropped the total that setTrack preserves",
@@ -1940,7 +1943,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
         const path = await tempCopy(format);
         try {
           await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
-          await writeFile(path, await applyTags(path, update));
+          await writeFile(path, (await applyTags(path, update)).bytes);
           results[label] = {
             trackNumber: await readProperty("wasi", path, "trackNumber"),
             totalTracks: (await readTags(path)).totalTracks,
@@ -2029,7 +2032,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
       });
       await writeFile(
         path,
-        await applyTags(path, { trackNumber: "3/12", totalTracks: 12 }),
+        (await applyTags(path, { trackNumber: "3/12", totalTracks: 12 })).bytes,
       );
       const props = await readProperty("wasi", path, "trackNumber");
       expect(props).toStrictEqual(["3/12"]);

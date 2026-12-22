@@ -264,15 +264,17 @@ describe("Simple API", () => {
   });
 
   it("Tag Writing", async () => {
-    const modifiedBuffer = await applyTags(TEST_FILES.mp3, {
-      title: "Simple API Test",
-      artist: "Test Suite",
-      album: "Test Album",
-      year: 2024,
-      track: 5,
-      genre: "Electronic",
-      comment: "Modified by Simple API",
-    });
+    const modifiedBuffer = (
+      await applyTags(TEST_FILES.mp3, {
+        title: "Simple API Test",
+        artist: "Test Suite",
+        album: "Test Album",
+        year: 2024,
+        track: 5,
+        genre: "Electronic",
+        comment: "Modified by Simple API",
+      })
+    ).bytes;
 
     expect(
       modifiedBuffer.length > 0,
@@ -537,7 +539,7 @@ describe("Integration", () => {
       artist: "Test Suite",
       year: 2024,
     };
-    const modifiedBuffer = await applyTags(TEST_FILES.mp3, newTags);
+    const modifiedBuffer = (await applyTags(TEST_FILES.mp3, newTags)).bytes;
 
     expect(modifiedBuffer.length > 0, "Should return a buffer").toBeTruthy();
   });
@@ -554,9 +556,11 @@ describe("Integration", () => {
       expect(props.duration > 0, `${format} should have duration`).toBeTruthy();
 
       try {
-        const modified = await applyTags(path, {
-          title: `${format} Test`,
-        });
+        const modified = (
+          await applyTags(path, {
+            title: `${format} Test`,
+          })
+        ).bytes;
         expect(
           modified.length > 0,
           `${format} should support writing`,
@@ -589,7 +593,7 @@ describe("Integration", () => {
           track: index + 1,
         };
 
-        const tagged = await applyTags(buffer, trackTags);
+        const tagged = (await applyTags(buffer, trackTags)).bytes;
 
         if (index === 0) {
           return await applyCoverArt(tagged, RED_PNG, "image/png");
@@ -623,8 +627,8 @@ describe("Integration", () => {
       files.map((buffer) => applyTags(buffer, updates)),
     );
 
-    for (const buffer of updatedFiles) {
-      const tags = await readTags(buffer);
+    for (const { bytes } of updatedFiles) {
+      const tags = await readTags(bytes);
       expect(tags.genre).toStrictEqual([updates.genre]);
       expect(tags.year).toStrictEqual(updates.year);
       expect(tags.comment).toStrictEqual([updates.comment]);
@@ -637,11 +641,12 @@ describe("Integration", () => {
     const { TEST_TAGS } = await import("./test-utils.ts");
 
     const sourceBuffer = await readFileData(TEST_FILES.mp3);
-    const sourceWithTags = await applyTags(sourceBuffer, TEST_TAGS.basic);
+    const sourceWithTags = (await applyTags(sourceBuffer, TEST_TAGS.basic))
+      .bytes;
     const sourceTags = await readTags(sourceWithTags);
 
     const targetBuffer = await readFileData(TEST_FILES.flac);
-    const targetWithTags = await applyTags(targetBuffer, sourceTags);
+    const targetWithTags = (await applyTags(targetBuffer, sourceTags)).bytes;
 
     const targetTags = await readTags(targetWithTags);
     expect(targetTags.title).toStrictEqual(sourceTags.title);

@@ -113,7 +113,7 @@ function runScenarios(): void {
     const tags = await readTags(seeded, {
       includeProperties: ["CATALOGNUMBER", "WEIRDK3Y"],
     });
-    const out = await applyTags(seeded, tags);
+    const out = (await applyTags(seeded, tags)).bytes;
     const again = await readTags(out);
     expect(again.extraProperties).toStrictEqual(undefined);
     // The wire must not carry a synthetic key.

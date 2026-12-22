@@ -64,7 +64,7 @@ async function demonstrateSimpleAPI() {
   console.log("\n✏️ Example 6: Applying tags");
   console.log("Note: Changes are in-memory only");
 
-  const modifiedBuffer = await applyTags(testFile, {
+  const { bytes: modifiedBuffer } = await applyTags(testFile, {
     title: "Simple API Demo",
     artist: "TagLib-Wasm",
     album: "Examples Album",
@@ -189,7 +189,7 @@ async function demonstrateRealWorldUsage() {
       // applyTags() returns the updated bytes; it never writes the file it
       // reads. Write the buffer yourself, or call applyTagsToFile() when the
       // file itself should be updated in place.
-      const updated = await applyTags(file, {
+      const { bytes: updated } = await applyTags(file, {
         album: "Bulk Update Album",
         year: 2025,
         genre: "Updated",

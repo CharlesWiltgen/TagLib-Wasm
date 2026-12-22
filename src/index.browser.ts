@@ -179,6 +179,7 @@ export type {
   PictureType,
   PropertyInput,
   PropertyWriteOptions,
+  TagWriteResult,
   PropertyMap,
   SetChaptersOptions,
   SyltType,
