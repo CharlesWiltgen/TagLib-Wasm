@@ -2702,8 +2702,9 @@ describe("stacked ID3v2 tags fold into the first", () => {
 
     it(`[${backend}] a later tag the fold cannot read leaves those behind it readable`, async () => {
       const tl = await init();
-      const odd = id3v2([text("TCON", "Jazz")]);
-      odd[5] = 0x01;
+      // An ID3v2.2 tag that states it is compressed: no program can read one.
+      const odd = id3v2([latin1("TCO", "Jazz")], 0, 2);
+      odd[5] = 0x40;
       const file = await tl.open(
         cat(
           id3v2(FIRST),
@@ -2712,9 +2713,9 @@ describe("stacked ID3v2 tags fold into the first", () => {
           await audioOf("mp3"),
         ),
       );
-      const composer = file.getProperty("composer");
+      const read = [file.getProperty("genre"), file.getProperty("composer")];
       file.dispose();
-      expect(composer).toStrictEqual(["Composer"]);
+      expect(read).toStrictEqual([undefined, ["Composer"]]);
     });
 
     it(`[${backend}] a frame too short for the length it states hides no later frame`, async () => {
@@ -2767,6 +2768,56 @@ describe("stacked ID3v2 tags fold into the first", () => {
           { listed, kept, tags: tagsOf(bytes).length },
           name,
         ).toStrictEqual({ listed: ["ab", "cd"], kept: [true, true], tags: 1 });
+      }
+    });
+
+    it(`[${backend}] a later tag of which no frame can be read stays whole`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      // An extended header whose size cannot fit (taglib-mfmy.95).
+      const body = cat(
+        syncsafe(0x0fffffff),
+        Uint8Array.of(1, 0),
+        id3v2([text("TALB", "Album2")]).subarray(10),
+      );
+      const later = cat(
+        enc.encode("ID3"),
+        Uint8Array.of(4, 0, 0x40),
+        syncsafe(body.length),
+        body,
+      );
+      const bytes = await edited(tl, cat(id3v2(FIRST), later, audio), (f) =>
+        f.setProperty("artist", "New"),
+      );
+      expect(has(bytes, cat(later, audio))).toBe(true);
+    });
+
+    it(`[${backend}] a frame a later tag held is listed as the first tag's are`, async () => {
+      // ID3v2.3 text is listed as UTF-16, ID3v2.4 text as UTF-8 (taglib-mfmy.95).
+      const tl = await init();
+      const file = await tl.open(
+        cat(
+          id3v2([text("TIT2", "First")]),
+          id3v2(
+            [text("TALB", "\u00c4lbum"), chapter("c", text("TIT2", "\u00c4"))],
+            0,
+            3,
+          ),
+          await audioOf("mp3"),
+        ),
+      );
+      const list = () =>
+        file
+          .getId3v2Frames()
+          .filter((f) => f.id !== "TPE1")
+          .map((f) => `${f.id}:${Buffer.from(f.data).toString("hex")}`);
+      try {
+        const before = list();
+        file.setProperty("artist", "New");
+        file.save();
+        expect(before).toStrictEqual(list());
+      } finally {
+        file.dispose();
       }
     });
 

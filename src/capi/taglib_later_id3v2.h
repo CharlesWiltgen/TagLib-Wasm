@@ -593,6 +593,8 @@ inline void fold(TagLib::File* file, Tag* first, const LaterTags& later,
         const size_t copy = copy_of(owner, each.frame);
         if (owner == first || !ownsPairs(owner, each.frame)) continue;
         owner->removeFrame(each.frame, false);
+        // It is rendered, and listed, as a frame of the tag it is in.
+        each.frame->header()->setVersion(first->header()->majorVersion());
         target.move(each.frame, copy);
     }
     for (size_t i = 1; i < tags.size(); ++i) {

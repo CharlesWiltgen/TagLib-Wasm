@@ -317,7 +317,7 @@ inline std::optional<PlainTag> plain_form(const ByteVector& raw) {
  * of one that divides into frames and padding, and its footer; of a
  * damaged one, the frames up to the damage, as TagLib reads them, which takes the
  * frame in front of the damage where it fits. Nothing when that cannot be told
- * in \a raw (a damaged tag unsynchronised as a whole), or the tag is not read.
+ * in \a raw (a damaged tag unsynchronised as a whole), or no frame is read.
  */
 inline std::optional<unsigned int> read_size(const ByteVector& raw) {
     using TagLib::ID3v2::Header;
@@ -339,6 +339,7 @@ inline std::optional<unsigned int> read_size(const ByteVector& raw) {
         }
         at = *end;
     }
+    if (at == 0) return std::nullopt;
     return Header::size() + Header(raw).tagSize() - area.size() + at;
 }
 
