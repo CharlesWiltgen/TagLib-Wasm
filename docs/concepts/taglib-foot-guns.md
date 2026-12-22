@@ -433,7 +433,7 @@ as `ALBUM ARTIST` and `ALBUMARTIST`, count as one key here.
 TagLib gives no text for some values that have a text form. An iTunes podcast flag
 (`PCST`) reads as an empty list, which in a write means remove, so a map written
 back as it was read would have deleted the flag. A genre number outside the ID3v1
-genre list (such as `200`) reads as an empty genre, and an ID3v1 year such as
+genre list (such as `200`) reads as an empty genre, also in an MP4 file, and an ID3v1 year such as
 `????` as no year. One such as `199?` reads as the year 199. TagLib-Wasm reads the flag as `"1"`, as TagLib does in MP4, and
 the others as they are stored; the numeric `tag().year` is then 0. A field
 without any text is left out, so a map copied to another file clears nothing there.

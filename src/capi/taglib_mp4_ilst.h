@@ -7,12 +7,14 @@
  * front, the text of the ©gen was not shown, and lost on a save. Here the first
  * ©gen that TagLib reads counts; a gnre does only without one. Whether an atom
  * can be read is asked of TagLib's own parseItem(): it takes text of one type
- * only, and a raw scan would bring back values it deliberately drops.
+ * only, and a raw scan would bring back values it deliberately drops. A gnre number
+ * the ID3v1 list has no name for reads as empty in TagLib; here as its number in
+ * that list, one less than the atom's, as an MP3 shows it (taglib-mfmy.52).
  *
  * A SAVE (taglib-mfmy.52). TagLib writes the whole ilst anew from what it has
  * read, so it loses what it did not read (an atom of another type, a second one
- * of a name, a gnre number without a name) and changes the rest (its order, the
- * width of a number, a data atom's language). hold_mp4_atoms() compares the tag
+ * of a name) and changes the rest (a gnre becomes text, the order, the width of a
+ * number, a data atom's language). hold_mp4_atoms() compares the tag
  * with the file. An atom that was not edited keeps its bytes and its place; one
  * that was is written behind them. TagLib still writes the list, and with it
  * every size and position in the file: it is given the list as a single item,
@@ -39,10 +41,14 @@
 #include <algorithm>
 #include <memory>
 #include <set>
+#include <utility>
 
 namespace taglib_wasm {
 
-/** TagLib's factory, which also writes a list of atoms that is ready. */
+/**
+ * TagLib's factory, which also gives a genre number without a name as the number, and
+ * writes a list of atoms that is ready.
+ */
 class Mp4ItemFactory final : public TagLib::MP4::ItemFactory {
 public:
     /** The item that holds the list. No atom has a name this long. */
@@ -52,6 +58,18 @@ public:
     static Mp4ItemFactory* instance() {
         static Mp4ItemFactory factory;
         return &factory;
+    }
+    std::pair<TagLib::String, TagLib::MP4::Item> parseItem(
+        const TagLib::MP4::Atom* atom, const TagLib::ByteVector& data) const override {
+        auto parsed = ItemFactory::parseItem(atom, data);
+        if (atom->name() != "gnre" ||
+            !parsed.second.toStringList().toString().isEmpty())
+            return parsed;
+        const TagLib::ByteVectorList values = parseData(atom, data);
+        const unsigned int number = values.isEmpty() ? 0 : values.front().toUShort();
+        if (number > 0)
+            parsed.second = TagLib::StringList(TagLib::String::number(static_cast<int>(number) - 1));
+        return parsed;
     }
     TagLib::ByteVector renderItem(const TagLib::String& name,
                                   const TagLib::MP4::Item& item) const override {

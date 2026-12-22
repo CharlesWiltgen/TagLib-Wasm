@@ -272,6 +272,62 @@ for (const backend of BACKENDS) {
       });
     });
 
+    // gnre counts from 1, the ID3v1 list from 0, and the read gives the number of
+    // the list, as it does for an MP3 (taglib-mfmy.52).
+    it("shows a gnre number without a name, and keeps it until the genre is edited", async () => {
+      const only = new Uint8Array(await readFile(GNRE_GENRE_FIXTURES["only"]));
+      const at = ilstAtom(only)!;
+      const gnre = childAtoms(only, at.start + 8, at.end).find(
+        (a) => a.name === GNRE,
+      );
+      expectDefined(gnre);
+      const withNumber = (number: number) => {
+        const bytes = only.slice();
+        new DataView(bytes.buffer).setUint16(
+          gnre.start + GENRE_PAYLOAD_OFFSET,
+          number,
+        );
+        return bytes;
+      };
+      const shown = async (bytes: Uint8Array) =>
+        await withFile(backend, bytes.slice(), (file) => [
+          file.tag().genre,
+          file.properties().genre,
+        ]);
+      const bytes = withNumber(200);
+      const read = await shown(bytes);
+      const unrelated = await savedBytes(backend, bytes.slice());
+      const echoed = await savedBytes(backend, bytes.slice(), (file) => {
+        file.tag().setGenre(file.tag().genre);
+        file.setProperties(file.properties());
+      });
+      const edited = await savedBytes(backend, bytes.slice(), (file) =>
+        file.setProperty("genre", "Polka"),
+      );
+      const cleared = await savedBytes(backend, bytes.slice(), (file) =>
+        file.setProperty("genre", ""),
+      );
+      expect({
+        read,
+        largest: await shown(withNumber(65535)),
+        last: await shown(withNumber(192)),
+        none: await shown(withNumber(0)),
+        unrelated: genreAtoms(unrelated),
+        echoed: genreAtoms(echoed),
+        edited: genreAtoms(edited),
+        cleared: genreAtoms(cleared),
+      }).toStrictEqual({
+        read: ["199", ["199"]],
+        largest: ["65534", ["65534"]],
+        last: ["Psybient", ["Psybient"]],
+        none: ["", undefined],
+        unrelated: ["gnre:00c8"],
+        echoed: ["gnre:00c8"],
+        edited: [`${GEN}:Polka`],
+        cleared: [],
+      });
+    });
+
     it("does not resurrect a ©gen TagLib dropped", async () => {
       // TagLib accepts a text atom only when its data box type word is 1
       // (parseText's expectedFlags); anything else is discarded at parse, and
