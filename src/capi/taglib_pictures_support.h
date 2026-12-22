@@ -75,20 +75,12 @@
 
 namespace taglib_wasm {
 
-/** Create the modern tag a picture can live in, for the tag-union formats.
- * The tag union's accessor inserts the new tag into the union, so a following
- * `File::setComplexProperties` reaches it. */
-inline void ensure_picture_tag(TagLib::File* file) {
-    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file);
-        wv && !wv->hasAPETag()) {
-        wv->APETag(true);
-    } else if (auto* ape = dynamic_cast<TagLib::APE::File*>(file);
-               ape && !ape->hasAPETag()) {
-        ape->APETag(true);
-    } else if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file);
-               mpc && !mpc->hasAPETag()) {
-        mpc->APETag(true);
-    }
+/** The APEv2 tag of a format whose own pictures it holds, made if told to \a create. */
+inline TagLib::APE::Tag* own_ape_tag(TagLib::File* file, bool create) {
+    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) return wv->APETag(create);
+    if (auto* ape = dynamic_cast<TagLib::APE::File*>(file)) return ape->APETag(create);
+    if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file)) return mpc->APETag(create);
+    return nullptr;
 }
 
 namespace picture_append_detail {
@@ -146,13 +138,30 @@ inline void set_ape_cover(TagLib::APE::Tag* tag, const TagLib::String& key,
 }
 
 /**
+ * Replace the covers of \a tag. TagLib removes the old ones before it makes the new,
+ * and where the memory runs out both are gone, so it makes them in a tag of their own.
+ */
+inline void set_ape_covers(TagLib::APE::Tag* tag,
+                           const TagLib::List<TagLib::VariantMap>& pictures) {
+    TagLib::APE::Tag made;
+    made.setComplexProperties("PICTURE", pictures);
+    const auto& items = made.itemListMap();
+    for (const TagLib::String key : {"COVER ART (FRONT)", "COVER ART (BACK)"}) {
+        if (items.contains(key)) {
+            tag->setItem(key, items[key]);
+        } else {
+            tag->removeItem(key);
+        }
+    }
+}
+
+/**
  * Put \a picture in one of the two slots APEv2 has. A front cover replaces the one
  * there, and so does a back cover if told to \a replace. A picture of another type
  * takes the front slot when that is free.
  */
-inline bool set_ape_tag_picture(TagLib::APE::Tag* tag,
+inline void set_ape_tag_picture(TagLib::APE::Tag* tag,
                                 const TagLib::VariantMap& picture, bool replace) {
-    if (tag == nullptr) return false;
     const TagLib::String type = variant_string(picture, "pictureType");
     const bool back = type == "Back Cover";
     const TagLib::String key = back ? "COVER ART (BACK)" : "COVER ART (FRONT)";
@@ -160,7 +169,6 @@ inline bool set_ape_tag_picture(TagLib::APE::Tag* tag,
     if (overwrite || !tag->itemListMap().contains(key)) {
         set_ape_cover(tag, key, picture);
     }
-    return true;
 }
 
 inline bool append_mp4_tag_picture(TagLib::MP4::Tag* tag,
@@ -507,7 +515,10 @@ inline bool set_own_pictures(TagLib::File* file,
         return true;
     }
 
-    if (!pictures.isEmpty()) ensure_picture_tag(file);
+    if (auto* ape = own_ape_tag(file, !pictures.isEmpty())) {
+        picture_append_detail::set_ape_covers(ape, pictures);
+        return true;
+    }
     return file->setComplexProperties("PICTURE", pictures) || pictures.isEmpty();
 }
 
@@ -643,12 +654,10 @@ inline bool add_own_picture(TagLib::File* file, const TagLib::VariantMap& pictur
         append_asf_picture(asf->tag(), picture);
         return true;
     }
-    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file))
-        return set_ape_tag_picture(wv->APETag(true), picture, false);
-    if (auto* ape = dynamic_cast<TagLib::APE::File*>(file))
-        return set_ape_tag_picture(ape->APETag(true), picture, false);
-    if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file))
-        return set_ape_tag_picture(mpc->APETag(true), picture, false);
+    if (auto* ape = own_ape_tag(file, true)) {
+        set_ape_tag_picture(ape, picture, false);
+        return true;
+    }
 
     if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag())) {
         xiph->addPicture(flac_picture_from_variant(picture));
@@ -713,14 +722,9 @@ inline bool replace_own_picture(TagLib::File* file, const TagLib::VariantMap& pi
     if (auto* asf = dynamic_cast<TagLib::ASF::File*>(file)) {
         return replace_asf_picture(asf->tag(), picture);
     }
-    if (auto* wv = dynamic_cast<TagLib::WavPack::File*>(file)) {
-        return set_ape_tag_picture(wv->APETag(true), picture, true);
-    }
-    if (auto* ape = dynamic_cast<TagLib::APE::File*>(file)) {
-        return set_ape_tag_picture(ape->APETag(true), picture, true);
-    }
-    if (auto* mpc = dynamic_cast<TagLib::MPC::File*>(file)) {
-        return set_ape_tag_picture(mpc->APETag(true), picture, true);
+    if (auto* ape = own_ape_tag(file, true)) {
+        set_ape_tag_picture(ape, picture, true);
+        return true;
     }
 
     if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(file->tag())) {
