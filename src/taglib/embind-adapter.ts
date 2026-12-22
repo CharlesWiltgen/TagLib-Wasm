@@ -36,7 +36,11 @@ import type {
 } from "../types.ts";
 import { type TagLibError, taglibError } from "../errors/base.ts";
 import { unexpectedError } from "../errors/unexpected-error.ts";
-import { type NativeCall, nativeError } from "../runtime/native-error.ts";
+import {
+  mayBeHalfDone,
+  type NativeCall,
+  nativeError,
+} from "../runtime/native-error.ts";
 import { isBitrateMode } from "../utils/bitrate-mode.ts";
 
 /**
@@ -97,6 +101,8 @@ export interface EmbindFileHandle {
   delete(): void;
   /** Releases the parsed file and stream (the object stays until delete). */
   destroy(): void;
+  /** Drops the parsed file, as a failed save does. */
+  invalidate(): void;
   loadFromBuffer(buffer: Uint8Array): boolean;
   loadFromBufferNamed?(buffer: Uint8Array, filenameHint: string): boolean;
   /** Load a partial handle's header/footer windows and real file length. */
@@ -449,7 +455,9 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
         try {
           result = call(...args);
         } catch (error) {
-          throw publicError(error, nativeCall(prop, args));
+          const failure = publicError(error, nativeCall(prop, args));
+          if (mutates && mayBeHalfDone(failure)) raw.invalidate();
+          throw failure;
         }
         if (mutates) edited ||= !unchanged;
         return result;

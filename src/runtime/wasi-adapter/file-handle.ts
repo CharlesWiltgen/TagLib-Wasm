@@ -19,7 +19,8 @@ import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { FileIdentity } from "../../utils/file-identity.ts";
 import type { FileContent } from "../../utils/publish.ts";
 import type { WasiModule } from "./types.ts";
-import { taglibError } from "../../errors/base.ts";
+import { isTagLibError, taglibError } from "../../errors/base.ts";
+import { mayBeHalfDone } from "../native-error.ts";
 import {
   type HandleMutations,
   refusableArgument,
@@ -210,7 +211,8 @@ export class WasiFileHandle implements FileHandle {
       properties,
       options,
       () => this.getFormat(),
-      (patch) => setLiveProperties(this.state.wasi, this.live, patch),
+      (patch) =>
+        this.edit(() => setLiveProperties(this.state.wasi, this.live, patch)),
     );
     if (changed) markEdited(this.state);
     return notStored;
@@ -278,7 +280,10 @@ export class WasiFileHandle implements FileHandle {
     this.checkNotDestroyed();
     invalidate(this.state);
     // The C++ tells whether the pictures changed (taglib-mfmy.80).
-    if (setLivePictures(this.state.wasi, this.live, pictures)) {
+    const changed = this.edit(() =>
+      setLivePictures(this.state.wasi, this.live, pictures),
+    );
+    if (changed) {
       markEdited(this.state);
     }
     return true;
@@ -376,7 +381,7 @@ export class WasiFileHandle implements FileHandle {
     this.checkNotDestroyed();
     const changed = runTagRemoval(
       () => this.getFormat(),
-      () => stripLiveId3Tags(this.state.wasi, this.live, opts),
+      () => this.edit(() => stripLiveId3Tags(this.state.wasi, this.live, opts)),
     );
     if (changed) markEdited(this.state);
     return true;
@@ -444,16 +449,30 @@ export class WasiFileHandle implements FileHandle {
     this.destroyed = true;
   }
 
+  /** Run an edit of the live file. One that breaks off leaves it invalid. */
+  private edit<T>(run: () => T): T {
+    try {
+      return run();
+    } catch (error) {
+      if (isTagLibError(error) && mayBeHalfDone(error)) {
+        invalidateHandle(this.state);
+      }
+      throw error;
+    }
+  }
+
   /** Apply a structured channel and invalidate the read cache. */
   private applyStructured(
     method: keyof HandleMutations,
     data: Record<string, unknown>,
   ): boolean {
-    applyLiveStructuredWrite(
-      this.state.wasi,
-      this.live,
-      data,
-      refusableArgument(method),
+    this.edit(() =>
+      applyLiveStructuredWrite(
+        this.state.wasi,
+        this.live,
+        data,
+        refusableArgument(method),
+      ),
     );
     markEdited(this.state);
     return true;

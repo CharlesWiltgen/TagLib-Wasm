@@ -361,7 +361,7 @@ export function assertSavableHandle(
   if (handle.isValid()) return;
   throw taglibError(
     "HANDLE_INVALIDATED",
-    "An earlier save failed",
+    "An earlier edit or save failed",
     {},
     { operation: "save", path: target },
   );

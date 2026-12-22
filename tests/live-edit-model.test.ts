@@ -4285,3 +4285,83 @@ describe("an edit that differs little from what was read is made", () => {
     });
   }
 });
+
+/** The raw call of each kind of edit, for both bindings. */
+const RAW_EDITS = {
+  pictures: ["tl_live_set_pictures", "setPictures"],
+  properties: ["tl_live_set_properties", "setProperties"],
+  ratings: ["tl_live_apply_write", "setRatings"],
+} as const;
+
+describe("an edit that breaks off", () => {
+  const OUT_OF_MEMORY = -3;
+
+  /** Run `run` where the raw call `edit` runs out of memory. */
+  function withoutMemory(
+    taglib: TagLib,
+    edit: keyof typeof RAW_EDITS,
+    run: () => void,
+  ): void {
+    const { module } = taglib as unknown as { module: TagLibModule };
+    const [wasiName, embindName] = RAW_EDITS[edit];
+    const handle = module.createFileHandle() as unknown as {
+      state?: { wasi: Record<string, unknown> };
+      destroy(): void;
+    };
+    const wasi = handle.state?.wasi;
+    const target = wasi ?? (Object.getPrototypeOf(handle) as typeof wasi);
+    if (target === undefined) throw new Error("no binding");
+    const name = wasi === undefined ? embindName : wasiName;
+    const { [name]: real, tl_get_last_error_code: code } = target;
+    target[name] = () => {
+      if (wasi !== undefined) return edit === "properties" ? 0 : -1;
+      throw Object.assign(new Error(""), { nativeCode: OUT_OF_MEMORY });
+    };
+    if (wasi !== undefined) wasi.tl_get_last_error_code = () => OUT_OF_MEMORY;
+    try {
+      run();
+    } finally {
+      target[name] = real;
+      if (wasi !== undefined) wasi.tl_get_last_error_code = code;
+      handle.destroy();
+    }
+  }
+
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] cannot be saved, for it may be half done`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const seed = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const edits: Record<keyof typeof RAW_EDITS, (file: AudioFile) => void> = {
+        pictures: (file) =>
+          file.setPictures([
+            {
+              mimeType: "image/png",
+              data: new Uint8Array(9),
+              type: "FrontCover",
+            },
+          ]),
+        properties: (file) => file.setProperties({ title: ["New"] }),
+        ratings: (file) => file.setRating(1),
+      };
+      for (const kind of ["pictures", "properties", "ratings"] as const) {
+        using file = await taglib.open(seed.slice());
+        withoutMemory(taglib, kind, () => {
+          expectThrows(() => edits[kind](file), "OUT_OF_MEMORY");
+        });
+        expect(file.isValid(), kind).toBe(false);
+        expectThrows(() => file.save(), "HANDLE_INVALIDATED");
+      }
+    });
+
+    it(`[${backend}] is not one that was refused`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      using file = await taglib.open("lib/taglib/tests/data/test.mod");
+      expectThrows(
+        () => file.setProperties({ artist: ["A"] }, { strict: true }),
+        "PROPERTY_NOT_STORED",
+      );
+      expectThrows(() => file.setRating(Number.NaN), "INVALID_ARGUMENT");
+      expect(file.isValid()).toBe(true);
+    });
+  }
+});

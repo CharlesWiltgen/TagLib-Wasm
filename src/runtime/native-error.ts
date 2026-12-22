@@ -75,8 +75,21 @@ export const NATIVE_ERRORS: Readonly<Record<number, Raise>> = {
   [-9]: (message, context) =>
     taglibError("SAVE_REFUSED", message, { reason: "unsafe-content" }, context),
   [DEAD_HANDLE]: (_, context) =>
-    taglibError("HANDLE_INVALIDATED", "An earlier save failed", {}, context),
+    taglibError(
+      "HANDLE_INVALIDATED",
+      "An earlier edit or save failed",
+      {},
+      context,
+    ),
 };
+
+/**
+ * Whether an edit that failed with `error` may be half done. A refusal comes before the
+ * first change; what else fails, as where the memory runs out, can come at any point.
+ */
+export function mayBeHalfDone(error: TagLibError): boolean {
+  return !["argument", "input", "handle"].includes(error.category);
+}
 
 /** The public error of a failed native call; `message` is what the C++ code says. */
 export function nativeError(

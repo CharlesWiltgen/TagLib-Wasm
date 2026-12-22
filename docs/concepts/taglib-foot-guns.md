@@ -617,7 +617,7 @@ picture for audio.
 
 **TagLib-Wasm.** Such a save throws, and changes nothing.
 
-**Tests.** `tests/capi_id3v2_edit.test.cpp`.
+**Tests.** `tests/capi_id3v2_size.test.cpp`.
 
 ## MP4: an edit rewrites every other atom
 

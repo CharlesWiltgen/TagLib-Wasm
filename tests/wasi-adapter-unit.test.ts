@@ -245,9 +245,8 @@ describe("WasiFileHandle", () => {
   });
 
   // A native apply can fail part way (an exception after some tags took the
-  // edit), so a rejected write must not leave the cached projection
-  // describing the file as it was before it.
-  it("refreshes the read projection after a rejected property write", () => {
+  // edit), so the file cannot be used after it, not even by its cached projection.
+  it("cannot be read after a property write that broke off", () => {
     const mock = createMockWasiModule();
     seedLiveSnapshot(mock);
     const apply = mock.tl_live_set_properties.bind(mock);
@@ -269,7 +268,8 @@ describe("WasiFileHandle", () => {
     expect(() => fh.setProperty("myKey", "partly applied")).toThrow(
       /INTERNAL|Unexpected failure/,
     );
-    expect(fh.getProperty("myKey")).toStrictEqual("partly applied");
+    expect(fh.isValid()).toBe(false);
+    expect(() => fh.getProperty("myKey")).toThrow();
   });
 
   it("should convert numeric fields in setProperty()", () => {
@@ -950,6 +950,7 @@ function createMockWasiModule(): WasiModule {
     },
     tl_live_open_path: () => 0,
     tl_live_is_valid: (handle: number) => (handles.has(handle) ? 1 : 0),
+    tl_live_invalidate: (handle: number) => void handles.delete(handle),
     tl_live_is_mp4: (handle: number) => {
       const entry = handles.get(handle);
       if (entry?.snapshot.containerFormat === "MP4") return 1;

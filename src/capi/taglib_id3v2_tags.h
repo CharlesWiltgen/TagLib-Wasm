@@ -322,17 +322,14 @@ inline FramesByField frames_by_field(const Tag* tag) {
  */
 inline void write_field(Tag* tag, const ByteVector& id, const std::string& field,
                         const std::vector<Frame*>& fresh) {
-    // Made first: when the memory runs out here, the tag still has its frames.
-    std::vector<std::unique_ptr<Frame>> clones;
-    for (Frame* frame : fresh) clones.emplace_back(clone_frame(frame));
     const FramesByField own = frames_by_field(tag);
     if (const auto held = own.find(field); held != own.end()) {
         for (Frame* frame : held->second) {
             if (frame->frameID() == id) tag->removeFrame(frame);
         }
     }
-    for (auto& clone : clones) {
-        if (clone != nullptr) tag->addFrame(clone.release());
+    for (Frame* frame : fresh) {
+        if (Frame* clone = clone_frame(frame)) tag->addFrame(clone);
     }
 }
 
@@ -369,26 +366,22 @@ using OwnedId3v2Frames = std::vector<std::unique_ptr<TagLib::ID3v2::Frame>>;
 
 /**
  * Make \a fresh the frames with \a id of \a file's ID3v2 tag, in this order. One
- * that is there already, with the same \a bytes, stays itself. All frames are
- * rendered before the first is removed: that is what can run out of memory.
+ * that is there already, with the same \a bytes, stays itself.
  */
 inline void set_id3v2_frames(
     TagLib::File* file, const TagLib::ByteVector& id, OwnedId3v2Frames fresh,
     id3v2_tags_detail::FrameBytes bytes = id3v2_tags_detail::stated_bytes) {
     using namespace id3v2_tags_detail;
-    const std::vector<Frame*> shown = shown_id3v2_frames(file, id);
-    std::multimap<ByteVector, Frame*> old;
-    for (Frame* frame : shown) old.emplace(bytes(frame), frame);
-    std::vector<Frame*> kept;
-    for (const auto& frame : fresh) {
-        const auto held = old.extract(bytes(frame.get()));
-        kept.push_back(held ? held.mapped() : nullptr);
-    }
     Tag* tag = file_id3v2_tag(file, !fresh.empty());
     if (tag == nullptr) return;
-    for (Frame* frame : shown) tag->removeFrame(frame, false);
-    for (size_t i = 0; i < fresh.size(); ++i) {
-        tag->addFrame(kept[i] != nullptr ? kept[i] : fresh[i].release());
+    std::multimap<ByteVector, Frame*> old;
+    for (Frame* frame : shown_id3v2_frames(file, id)) {
+        tag->removeFrame(frame, false);
+        old.emplace(bytes(frame), frame);
+    }
+    for (auto& frame : fresh) {
+        const auto held = old.extract(bytes(frame.get()));
+        tag->addFrame(held ? held.mapped() : frame.release());
     }
     for (const auto& [_, frame] : old) delete frame;
 }

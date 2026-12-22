@@ -77,10 +77,10 @@ The reasons of `SAVE_REFUSED`:
 
 ### `handle`: open the file again
 
-| Code                 | When                                                                                                                |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `HANDLE_DISPOSED`    | You called `dispose()`, or its `using` block ended.                                                                 |
-| `HANDLE_INVALIDATED` | An earlier save of this file failed, or this one wrote the file but could not keep it open. The message says which. |
+| Code                 | When                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `HANDLE_DISPOSED`    | You called `dispose()`, or its `using` block ended.                                                                            |
+| `HANDLE_INVALIDATED` | An earlier edit or save of this file broke off, or this one wrote the file but could not keep it open. The message says which. |
 
 ### `argument`: the calling code is wrong
 
@@ -90,11 +90,11 @@ The reasons of `SAVE_REFUSED`:
 
 ### `runtime`: this environment cannot do it
 
-| Code             | When                                                                    |
-| ---------------- | ----------------------------------------------------------------------- |
-| `INITIALIZATION` | The Wasm module could not be loaded or started. `cause` has the reason. |
-| `ENVIRONMENT`    | The environment lacks something, such as a file system in a browser.    |
-| `OUT_OF_MEMORY`  | Dispose of files you no longer need, or open large ones by path.        |
+| Code             | When                                                                                                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INITIALIZATION` | The Wasm module could not be loaded or started. `cause` has the reason.                                                                            |
+| `ENVIRONMENT`    | The environment lacks something, such as a file system in a browser.                                                                               |
+| `OUT_OF_MEMORY`  | Dispose of files you no longer need, or open large ones by path. After an edit, reopen the file: the edit may be half done, so it cannot be saved. |
 
 ### `internal`: a defect in TagLib-Wasm
 

@@ -120,7 +120,7 @@ run_taglib_test() {
 run_taglib_test capi_property_fanout "TagLib's File::setProperties fan-out changed"
 run_taglib_test capi_taglib_guards "a guard's TagLib behavior changed; delete that guard"
 run_taglib_test capi_overlay_stream "it does not hold what VectorStream holds"
-run_taglib_test capi_large_edits "an edit that runs out of memory loses pictures, or a tag gets too large"
+run_taglib_test capi_id3v2_size "a tag larger than its size field can state is written"
 
 echo ""
 echo -e "${GREEN}✅ All C++ unit tests passed!${NC}"

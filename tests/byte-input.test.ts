@@ -153,12 +153,11 @@ describe("bytes of a wrong type", () => {
     );
   });
 
-  it("[wasi] the C++ code applies a picture list whole or not at all", async () => {
+  it("[wasi] a picture list that the C++ code cannot read leaves nothing to save", async () => {
     const tl = await TagLib.initialize({ forceWasmType: "wasi" });
     using file = await tl.open(
       new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
     );
-    file.setPictures([picture(OLD)]);
     const { handle } = file as unknown as {
       handle: { setPictures(pictures: unknown[]): void };
     };
@@ -167,6 +166,7 @@ describe("bytes of a wrong type", () => {
       () => handle.setPictures([raw(new Uint8Array(5)), raw("text")]),
       "INTERNAL",
     );
-    expect(covers(file)).toStrictEqual([OLD]);
+    expect(file.isValid()).toBe(false);
+    expectThrows(() => file.save(), "HANDLE_INVALIDATED");
   });
 });
