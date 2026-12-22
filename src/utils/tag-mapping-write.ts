@@ -5,6 +5,7 @@
  */
 
 import { isTagLibError, propertyNotStored } from "../errors/base.ts";
+import type { UnsyncedLyrics } from "../constants/complex-properties.ts";
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, PropertyWriteOptions, TagInput } from "../types.ts";
 import { legacyKeyRemoval } from "./basic-tag.ts";
@@ -13,7 +14,7 @@ import { mapPropertiesToExtendedTag } from "./tag-mapping-read.ts";
 import {
   BASIC_FIELDS,
   isTagField,
-  isWritableTagInputField,
+  isTextField,
   NUMERIC_FIELDS,
 } from "./tag-mapping-shared.ts";
 
@@ -121,7 +122,7 @@ function tagInputEdit(
     }
     const key = storedKey(field);
     const stored = current[key];
-    if (isWritableTagInputField(field) && stored !== undefined) {
+    if (isTextField(field) && stored !== undefined) {
       props[key] = stored;
     }
   }
@@ -194,10 +195,13 @@ function applyExtendedField(
     props[field] = Array.isArray(val)
       ? (val as string[])
       : [String(Math.round((val as number) * 256))];
-  } else if (typeof val === "string") {
-    props[field] = [val];
-  } else if (Array.isArray(val)) {
-    props[field] = val as string[];
+  } else if (field === "lyrics" && Array.isArray(val)) {
+    props[field] = val.map((lyric: string | UnsyncedLyrics) =>
+      typeof lyric === "string" ? lyric : lyric.text,
+    );
+  } else {
+    // setProperties() refuses what is no text.
+    props[field] = typeof val === "string" ? [val] : (val as string[]);
   }
 }
 
@@ -208,7 +212,7 @@ function applyExtendedInput(
 ): void {
   for (const [field, val] of Object.entries(input)) {
     if (Object.hasOwn(BASIC_FIELDS, field) || val === undefined) continue;
-    if (!isWritableTagInputField(field)) continue;
+    if (!isTextField(field)) continue;
     applyExtendedField(field, val, props);
   }
 }

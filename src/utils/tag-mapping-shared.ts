@@ -5,6 +5,12 @@
  * which are numeric; keeping the tables here makes that one definition.
  */
 
+import {
+  asciiUpper,
+  fromTagLibKey,
+  PROPERTIES,
+  type PropertyKey,
+} from "../constants/properties.ts";
 import type { ExtendedTag, TagInput } from "../types.ts";
 
 export const BASIC_PROPERTY_KEYS: Record<string, string> = {
@@ -38,67 +44,25 @@ export const NUMERIC_FIELDS: Record<string, true> = {
   bpm: true,
 };
 
-/**
- * The complete writable TagInput surface. Structured read fields (pictures,
- * ratings, lyrics, chapters, bext/bextData, ixml) and extraProperties have
- * their own channels and must never be normalized into text properties.
- */
-const WRITABLE_TAG_INPUT: { readonly [K in keyof TagInput]-?: true } = {
-  title: true,
-  artist: true,
-  album: true,
-  comment: true,
-  genre: true,
-  year: true,
-  date: true,
-  track: true,
-  trackNumber: true,
-  appleSoundCheck: true,
-  appleGaplessInfo: true,
-  albumArtist: true,
-  composer: true,
-  conductor: true,
-  copyright: true,
-  encodedBy: true,
-  isrc: true,
-  lyricist: true,
-  titleSort: true,
-  artistSort: true,
-  albumSort: true,
-  albumArtistSort: true,
-  composerSort: true,
-  label: true,
-  subtitle: true,
-  producer: true,
-  originalArtist: true,
-  originalAlbum: true,
-  originalDate: true,
-  acoustidFingerprint: true,
-  acoustidId: true,
-  musicbrainzTrackId: true,
-  musicbrainzReleaseId: true,
-  musicbrainzArtistId: true,
-  musicbrainzReleaseGroupId: true,
-  releaseType: true,
-  releaseCountry: true,
-  releaseStatus: true,
-  itunesAdvisory: true,
-  advisory: true,
-  replayGainTrackGain: true,
-  replayGainTrackPeak: true,
-  replayGainAlbumGain: true,
-  replayGainAlbumPeak: true,
-  r128TrackGain: true,
-  r128AlbumGain: true,
-  discNumber: true,
-  totalTracks: true,
-  totalDiscs: true,
-  bpm: true,
-  compilation: true,
-};
+/** The fields of TagInput that are another form of a property, and not one themselves. */
+const FORMS: { readonly [K in Exclude<keyof TagInput, PropertyKey>]-?: true } =
+  {
+    year: true,
+    track: true,
+    advisory: true,
+  };
 
-export function isWritableTagInputField(field: string): boolean {
-  return Object.hasOwn(WRITABLE_TAG_INPUT, field);
+/**
+ * Whether `field` is written as text: a property of PROPERTIES, another form of one, or
+ * a name of its own as a file stores it ("MYCUSTOM"). These are the text fields that
+ * readTags() gives. Another spelling of a property ("ALBUM") is none, and neither is a
+ * name in small letters that is no property, which is likely misspelled.
+ */
+export function isTextField(field: string): boolean {
+  if (Object.hasOwn(PROPERTIES, field) || Object.hasOwn(FORMS, field)) {
+    return true;
+  }
+  return asciiUpper(field) === field && fromTagLibKey(field) === field;
 }
 
 /** What readTags() gives beside the TagInput fields: each has methods of its own. */
@@ -107,7 +71,6 @@ const STRUCTURED_FIELDS: {
 } = {
   pictures: true,
   ratings: true,
-  lyrics: true,
   chapters: true,
   bext: true,
   bextData: true,
@@ -117,7 +80,5 @@ const STRUCTURED_FIELDS: {
 
 /** Whether `field` is a name of a tag field at all. */
 export function isTagField(field: string): boolean {
-  return (
-    isWritableTagInputField(field) || Object.hasOwn(STRUCTURED_FIELDS, field)
-  );
+  return isTextField(field) || Object.hasOwn(STRUCTURED_FIELDS, field);
 }

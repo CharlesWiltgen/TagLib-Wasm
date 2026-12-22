@@ -229,7 +229,7 @@ describe(normalizeTagInput.name, () => {
     expect(result.totalTracks).toStrictEqual(["15"]);
   });
 
-  it("ignores structured ExtendedTag fields", () => {
+  it("ignores structured ExtendedTag fields, but not lyrics, which are text", () => {
     const result = normalizeTagInput({
       title: "T",
       pictures: [{ mimeType: "image/png", data: new Uint8Array([1]) }],
@@ -241,6 +241,6 @@ describe(normalizeTagInput.name, () => {
       ixml: "<BWFXML/>",
       extraProperties: { CUSTOM: ["x"] },
     } as unknown as Parameters<typeof normalizeTagInput>[0]);
-    expect(result).toStrictEqual({ title: ["T"] });
+    expect(result).toStrictEqual({ title: ["T"], lyrics: ["la"] });
   });
 });

@@ -98,8 +98,10 @@ export function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 // @public
 export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => void, options?: BatchOptions): Promise<BatchResult<void, Error>>;
 
+// Warning: (ae-forgotten-export) The symbol "OtherTextField" needs to be exported by the entry point simple.d.ts
+//
 // @public
-export interface ExtendedTag extends Tag {
+export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField, string[]>>> {
     readonly acoustidFingerprint?: string[];
     readonly acoustidId?: string[];
     readonly advisory?: "explicit" | "clean" | "unspecified";
@@ -313,7 +315,7 @@ export interface Tag {
 }
 
 // @public
-export interface TagInput {
+export interface TagInput extends Readonly<Partial<Record<OtherTextField, string | string[]>>> {
     // (undocumented)
     readonly acoustidFingerprint?: string | string[];
     // (undocumented)
@@ -358,6 +360,7 @@ export interface TagInput {
     readonly label?: string | string[];
     // (undocumented)
     readonly lyricist?: string | string[];
+    readonly lyrics?: string | string[] | UnsyncedLyrics[];
     // (undocumented)
     readonly musicbrainzArtistId?: string | string[];
     // (undocumented)

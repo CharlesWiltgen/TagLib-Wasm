@@ -50,6 +50,28 @@ export interface BasicTagData {
   track: number;
 }
 
+/** The text fields that {@link TagInput} and {@link ExtendedTag} have beside those they list. */
+export type OtherTextField =
+  | "remixedBy"
+  | "language"
+  | "publisher"
+  | "mood"
+  | "media"
+  | "grouping"
+  | "work"
+  | "catalogNumber"
+  | "barcode"
+  | "musicbrainzReleaseArtistId"
+  | "musicbrainzWorkId"
+  | "musicbrainzReleaseTrackId"
+  | "podcastId"
+  | "podcastUrl"
+  | "radioStationOwner"
+  | "asin"
+  | "script"
+  | "involvedPeople"
+  | "encoding";
+
 /**
  * Input type for writing tags. Accepts both single strings and arrays.
  *
@@ -62,7 +84,14 @@ export interface BasicTagData {
  * });
  * ```
  */
-export interface TagInput {
+export interface TagInput extends Readonly<
+  Partial<Record<OtherTextField, string | string[]>>
+> {
+  /** Unsynchronized lyrics; of the entries that readTags() gives, the text. */
+  readonly lyrics?:
+    | string
+    | string[]
+    | import("../constants/complex-properties.ts").UnsyncedLyrics[];
   /** Track title */
   readonly title?: string | string[];
   /** Artist name */
@@ -172,7 +201,8 @@ export interface TagInput {
  * };
  * ```
  */
-export interface ExtendedTag extends Tag {
+export interface ExtendedTag
+  extends Tag, Readonly<Partial<Record<OtherTextField, string[]>>> {
   /**
    * Full release date as stored in the DATE tag (e.g. "1975-10-31" or "1975").
    * Preserves day/month precision that the numeric {@link Tag.year} cannot.

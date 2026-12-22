@@ -387,8 +387,10 @@ export function exportFolderMetadata(folderPath: string, outputPath: string, opt
 // @public
 export function exportPictureByType(audioPath: string, imagePath: string, type: PictureType): Promise<ExportedPicture | undefined>;
 
+// Warning: (ae-forgotten-export) The symbol "OtherTextField" needs to be exported by the entry point index.d.ts
+//
 // @public
-export interface ExtendedTag extends Tag {
+export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField, string[]>>> {
     readonly acoustidFingerprint?: string[];
     readonly acoustidId?: string[];
     readonly advisory?: "explicit" | "clean" | "unspecified";
@@ -1023,7 +1025,7 @@ export interface Tag {
 export type TagFormat = "ID3v2" | "MP4" | "Vorbis" | "WAV";
 
 // @public
-export interface TagInput {
+export interface TagInput extends Readonly<Partial<Record<OtherTextField, string | string[]>>> {
     // (undocumented)
     readonly acoustidFingerprint?: string | string[];
     // (undocumented)
@@ -1068,6 +1070,7 @@ export interface TagInput {
     readonly label?: string | string[];
     // (undocumented)
     readonly lyricist?: string | string[];
+    readonly lyrics?: string | string[] | UnsyncedLyrics[];
     // (undocumented)
     readonly musicbrainzArtistId?: string | string[];
     // (undocumented)

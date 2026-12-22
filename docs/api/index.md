@@ -148,6 +148,10 @@ fields that the file cannot hold, by the names you used: a MOD file has a title
 but no artist. `notStored` is empty when everything is stored. See
 [`setProperties()`](#setproperties) for what counts.
 
+The result of `readTags()` can be given as it is. Its text fields, custom names and
+lyrics are written; pictures, ratings and chapters have methods of their own
+(`setPictures()`, `setRatings()`, `setChapters()`).
+
 #### Example
 
 ```typescript

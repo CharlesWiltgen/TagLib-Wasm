@@ -670,6 +670,8 @@ for (const item of result.items) {
 import { applyTagsToFile, readTags } from "taglib-wasm/simple";
 const tags = await readTags("song.mp3");
 await applyTagsToFile("song.flac", tags); // Format mapping is automatic
+// Every text field, custom names ("MYCUSTOM") and lyrics go along. Pictures, ratings
+// and chapters do not: write them with setPictures(), setRatings(), setChapters().
 ```
 
 ### Cloudflare Worker

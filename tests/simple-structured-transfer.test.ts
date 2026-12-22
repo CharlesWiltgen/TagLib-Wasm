@@ -1,8 +1,8 @@
 /**
  * Thin-4: the Simple API's typed TagInput normalization only writes TagInput
- * fields. Structured metadata read by readTags() (pictures/ratings/lyrics/
- * chapters) is ignored by applyTags() and must travel through the dedicated
- * AudioFile APIs instead of being cast into text properties.
+ * fields. Lyrics are text, and one of them. Pictures, ratings and chapters are
+ * ignored by applyTags() and must travel through the dedicated AudioFile APIs
+ * instead of being cast into text properties.
  */
 
 import { beforeAll, describe, expect, it } from "vite-plus/test";
@@ -60,7 +60,7 @@ async function runTransferScenario(): Promise<void> {
     }
     expect(target.getPictures()).toStrictEqual([]);
     expect(target.getRatings()).toStrictEqual([]);
-    expect(target.getLyrics()).toStrictEqual([]);
+    expect(target.getLyrics()).toStrictEqual([{ text: "line one" }]);
     expect(target.getChapters()).toStrictEqual([]);
 
     target.setPictures(sourceTags.pictures ?? []);
