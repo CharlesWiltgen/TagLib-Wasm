@@ -1,5 +1,6 @@
 import type { Picture, PictureType } from "../types.ts";
 import { withAudioFileSaveToFile } from "../simple/with-audio-file.ts";
+import { noteDestination } from "../utils/save-destinations.ts";
 import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import {
   readFileData,
@@ -56,7 +57,7 @@ export async function importCoverArt(
         },
       ]);
     },
-    { kind: "existing", identity },
+    noteDestination({ kind: "existing", identity }),
   );
 }
 
@@ -116,7 +117,7 @@ export async function importPictureWithType(
       // lossy public picture projection.
       replaceAudioFilePictureByType(audioFile, picture);
     },
-    { kind: "existing", identity },
+    noteDestination({ kind: "existing", identity }),
   );
 }
 

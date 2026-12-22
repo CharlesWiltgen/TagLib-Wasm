@@ -61,10 +61,10 @@ After `isTagLibError(error, "SAVE_REFUSED")`, TypeScript knows the `details` of 
 
 ### `save`: the save was not completed
 
-| Code           | When                                                                                                 |
-| -------------- | ---------------------------------------------------------------------------------------------------- |
-| `SAVE_REFUSED` | Nothing was written, and the open file is still usable. `details.reason` says why.                   |
-| `SAVE_FAILED`  | The save stopped. Part of the file may have been written, and the open file is not usable: check it. |
+| Code           | When                                                                                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SAVE_REFUSED` | Nothing was written, and the open file is still usable. `details.reason` says why.                                                                       |
+| `SAVE_FAILED`  | The save stopped, and its target may be half written: check it. `isValid()` says whether the open file is still usable. It is not after a save in place. |
 
 The reasons of `SAVE_REFUSED`:
 
@@ -133,7 +133,8 @@ try {
 
 After any other code of the category `file`, such as `PERMISSION_DENIED` or a full disk, the
 target is as it was and the open file still has your edits. Try again, or save to another
-path. After `SAVE_FAILED` or `OUT_OF_MEMORY`, open the file again.
+path. After `SAVE_FAILED`, check the file that you saved to. After `SAVE_FAILED` in place or
+`OUT_OF_MEMORY`, open the file again.
 
 ## Many files
 

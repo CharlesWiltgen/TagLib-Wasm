@@ -28,22 +28,17 @@ import {
   savedElsewhere,
   saveInMemory,
 } from "./persistence.ts";
-import {
-  captureDestinationExpectation,
-  type PublishExpectation,
-} from "../utils/publish.ts";
-import type { FileIdentity } from "../utils/file-identity.ts";
+import { captureDestinationExpectation } from "../utils/publish.ts";
 import {
   createSaveDestinations,
   type SaveDestination,
 } from "../utils/save-destinations.ts";
 import { createFullBufferHandle } from "./open-handle.ts";
 
-type ExpectationTargetSaver = (
+type DestinationSaver = (
   targetPath: string,
-  options: SaveOptions | undefined,
-  expectation: PublishExpectation,
-) => Promise<FileIdentity>;
+  destination: SaveDestination,
+) => Promise<void>;
 
 /** One public saveToFile call queued on this handle. */
 type QueuedSave = {
@@ -53,18 +48,15 @@ type QueuedSave = {
   readonly destination: SaveDestination;
 };
 
-const expectationSavers = new WeakMap<AudioFile, ExpectationTargetSaver>();
+const destinationSavers = new WeakMap<AudioFile, DestinationSaver>();
 
-/**
- * @internal Save to an explicit target with a captured destination expectation.
- * Resolves to the identity of the file it left there.
- */
-export function saveToFileWithTargetExpectation(
+/** @internal Save to a target that was noted when the public operation was called. */
+export function saveToDestination(
   file: AudioFile,
   targetPath: string,
-  expectation: PublishExpectation,
-): Promise<FileIdentity> {
-  const saver = expectationSavers.get(file);
+  destination: SaveDestination,
+): Promise<void> {
+  const saver = destinationSavers.get(file);
   if (saver === undefined) {
     return Promise.reject(
       taglibError(
@@ -78,7 +70,7 @@ export function saveToFileWithTargetExpectation(
       ),
     );
   }
-  return saver(targetPath, undefined, expectation);
+  return saver(targetPath, destination);
 }
 
 /**
@@ -90,7 +82,7 @@ export function saveToFileWithTargetExpectation(
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private backing: Backing;
   private readonly persistence: Persistence;
-  private saveTail: Promise<FileIdentity> | null = null;
+  private saveTail: Promise<void> | null = null;
   private readonly destinationOf = createSaveDestinations();
   private pendingSaves = 0;
 
@@ -108,8 +100,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       () => this.backing,
       (bytes) => this.replayHandle(bytes),
     );
-    expectationSavers.set(this, (targetPath, options, expectation) =>
-      this.enqueueSave(targetPath, options, expectation),
+    destinationSavers.set(this, (targetPath, destination) =>
+      this.enqueueSave(targetPath, undefined, destination),
     );
   }
 
@@ -220,27 +212,24 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  private async performSaveToFile(entry: QueuedSave): Promise<FileIdentity> {
-    const outcome = await this.persistence.saveToFile(
+  private async performSaveToFile(entry: QueuedSave): Promise<void> {
+    this.backing = await this.persistence.saveToFile(
       entry.targetPath,
       entry.options,
       entry.destination,
     );
-    this.backing = outcome.backing;
-    return outcome.committedIdentity;
   }
 
   private async enqueueSave(
     targetPath: string,
     options: SaveOptions | undefined,
-    expectation?: PublishExpectation,
-  ): Promise<FileIdentity> {
+    noted?: SaveDestination,
+  ): Promise<void> {
     if (this.fileHandle !== null) {
       assertSavableHandle(this.fileHandle, targetPath);
     }
-    const destination = this.destinationOf(
-      expectation ?? captureDestinationExpectation(targetPath),
-    );
+    const destination =
+      noted ?? this.destinationOf(captureDestinationExpectation(targetPath));
     const entry: QueuedSave = { targetPath, options, destination };
     this.pendingSaves++;
     const run = () => this.performSaveToFile(entry);
@@ -248,7 +237,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     const current = previous === null ? run() : previous.then(run, run);
     this.saveTail = current;
     try {
-      return await current;
+      await current;
     } finally {
       this.pendingSaves--;
       if (this.saveTail === current) this.saveTail = null;

@@ -12,8 +12,8 @@ export type OpenedFileIdentity = {
   readonly path: string;
   /** Descriptor generation sampled when the host opened it. */
   readonly identity?: FileIdentity;
-  /** Descriptor generation sampled again after native load + projection. */
-  readonly afterIdentity?: FileIdentity;
+  /** Descriptor generation now; undefined once it is closed. */
+  readonly currentIdentity: () => FileIdentity | undefined;
 };
 
 export type WasiFileHandle = {

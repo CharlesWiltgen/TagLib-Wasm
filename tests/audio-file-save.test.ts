@@ -191,12 +191,9 @@ describe("AudioFileImpl.getFileBuffer()", () => {
     }
   });
 
-  // Regression: taglib-0sv — WASI path-mode swallowed disk-read failures
-  // (ENOENT after the source vanished) into an EMPTY buffer, which docs tell
-  // consumers to write back to disk — truncating their file. Read failures
-  // must throw; Emscripten holds the bytes in memory, so deletion of the
-  // source is irrelevant there. Same scenario on both backends (parity).
-  it("surfaces disk-read failures instead of returning an empty buffer (taglib-0sv)", async () => {
+  // An empty buffer, written back to disk, would truncate the file (taglib-0sv). The WASI
+  // backend reads the file where it is, and has it open, as Emscripten has its bytes.
+  it("gives the bytes of a file whose path is gone", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     for (const backend of ["wasi", "emscripten"] as const) {
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -206,15 +203,7 @@ describe("AudioFileImpl.getFileBuffer()", () => {
         const file = await tl.open(srcPath);
         try {
           await rm(srcPath); // source vanishes after open
-          if (backend === "wasi") {
-            expectThrows(() => file.getFileBuffer(), "FILE_CHANGED", srcPath);
-          } else {
-            const buf = file.getFileBuffer();
-            expect(
-              buf.length > 0,
-              "emscripten must serve in-memory bytes",
-            ).toBeTruthy();
-          }
+          expect(Buffer.compare(file.getFileBuffer(), original)).toBe(0);
         } finally {
           file.dispose();
         }

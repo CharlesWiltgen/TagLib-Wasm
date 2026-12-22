@@ -280,6 +280,8 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
 export type AudioPathOpenResult = {
   readonly handle: WasmFileHandle;
   readonly identity?: FileIdentity;
+  /** The generation of the descriptor now, whatever has become of the path. */
+  readonly currentIdentity: () => FileIdentity | undefined;
 };
 
 export interface WasmModule extends EmscriptenModule {

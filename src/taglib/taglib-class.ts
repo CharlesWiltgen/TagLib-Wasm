@@ -22,11 +22,12 @@ import {
   openWasiPath,
 } from "./open-audio-file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
+import { noteDestination } from "../utils/save-destinations.ts";
 import {
   captureDestinationExpectation,
   type PublishExpectation,
 } from "../utils/publish.ts";
-import { saveToFileWithTargetExpectation } from "./audio-file-impl.ts";
+import { saveToDestination } from "./audio-file-impl.ts";
 import { VERSION } from "../version.ts";
 
 const tagLibModules = new WeakMap<TagLib, TagLibModule>();
@@ -230,19 +231,15 @@ export class TagLib {
       // Bind the destination generation (or absence) before the first await
       // and carry it through acquisition and publication: a retarget during
       // the callback must not redirect the edit.
-      const destinationExpectation = captureDestinationExpectation(bound);
+      const destination = noteDestination(captureDestinationExpectation(bound));
       const file = await openWithDestinationExpectation(
         this,
         bound,
-        destinationExpectation,
+        destination.expectation(),
       );
       try {
         await fn(file);
-        await saveToFileWithTargetExpectation(
-          file,
-          bound,
-          destinationExpectation,
-        );
+        await saveToDestination(file, bound, destination);
       } finally {
         file.dispose();
       }
@@ -275,19 +272,15 @@ export class TagLib {
     options?: PropertyWriteOptions,
   ): Promise<TagWriteResult> {
     const bound = resolveAbsolutePath(path);
-    const destinationExpectation = captureDestinationExpectation(bound);
+    const destination = noteDestination(captureDestinationExpectation(bound));
     const file = await openWithDestinationExpectation(
       this,
       bound,
-      destinationExpectation,
+      destination.expectation(),
     );
     try {
       const notStored = mergeTagUpdates(file, tags, options);
-      await saveToFileWithTargetExpectation(
-        file,
-        bound,
-        destinationExpectation,
-      );
+      await saveToDestination(file, bound, destination);
       return { notStored };
     } finally {
       file.dispose();
@@ -319,17 +312,15 @@ export class TagLib {
     // Capture the destination's generation (or absence + parent identity)
     // before the first await: a destination created or retargeted while the
     // source opens must be refused by publication, not overwritten.
-    const destinationExpectation = captureDestinationExpectation(boundDest);
+    const destination = noteDestination(
+      captureDestinationExpectation(boundDest),
+    );
     // A partial source can save-as to a different destination: saveToFile
     // re-reads the complete source and replays the accepted edits.
     const file = await this.open(boundSource);
     try {
       const notStored = mergeTagUpdates(file, tags, options);
-      await saveToFileWithTargetExpectation(
-        file,
-        boundDest,
-        destinationExpectation,
-      );
+      await saveToDestination(file, boundDest, destination);
       return { notStored };
     } finally {
       file.dispose();

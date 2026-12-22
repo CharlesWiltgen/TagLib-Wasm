@@ -42,7 +42,10 @@ public:
             std::min<TagLib::offset_t>(static_cast<TagLib::offset_t>(length),
                                        length_ - position_));
         TagLib::ByteVector data(wanted, '\0');
-        if (!copy(position_, data.data(), wanted)) return {};
+        if (!copy(position_, data.data(), wanted)) {
+            failed_ = true;
+            return {};
+        }
         position_ += wanted;
         return data;
     }
@@ -112,7 +115,7 @@ public:
     TagLib::offset_t tell() const override { return position_; }
     TagLib::offset_t length() override { return length_; }
 
-    /** Whether the source once did not give what it held when it was opened. */
+    /** Whether a read() failed. TagLib takes that for the end of the file. */
     bool failed() const { return failed_; }
 
     /** A range of the content, and where the source has it: -1 for what was written. */
@@ -179,7 +182,6 @@ private:
         if (source_ == nullptr ||
             (sourceAt_ != at && fseeko(source_.get(), at, SEEK_SET) != 0) ||
             std::fread(to, 1, size, source_.get()) != size) {
-            failed_ = true;
             sourceAt_ = -1;
             return false;
         }

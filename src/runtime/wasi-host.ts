@@ -314,14 +314,11 @@ export function createWasiImports(
       openedFiles.length = 0;
     },
     takeOpenedFileIdentities: () => {
-      const entries = openedFiles.map((entry) => {
-        const afterIdentity = liveIdentity(entry.file);
-        return {
-          path: entry.path,
-          ...(entry.identity !== undefined ? { identity: entry.identity } : {}),
-          ...(afterIdentity !== undefined ? { afterIdentity } : {}),
-        };
-      });
+      const entries = openedFiles.map(({ path, file, identity }) => ({
+        path,
+        ...(identity !== undefined ? { identity } : {}),
+        currentIdentity: () => liveIdentity(file),
+      }));
       openedFiles.length = 0;
       return entries;
     },

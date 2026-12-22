@@ -109,7 +109,11 @@ export async function openWasiPath(
   if (needsHostPathResolution(bound)) return undefined;
   const captured = expectedIdentity ?? resolveFileIdentity(bound);
   const opened = await module.loadAudioPath(toWasiPath(bound), input, captured);
-  const backing = createWasiPathBacking(bound, opened.identity);
+  const backing = createWasiPathBacking(
+    bound,
+    opened.currentIdentity,
+    opened.identity,
+  );
   return new AudioFileImpl(module, opened.handle, bound, input, backing);
 }
 

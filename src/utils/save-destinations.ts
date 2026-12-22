@@ -5,28 +5,28 @@
  * expects what that save left, so all of them apply in order. A change by
  * anybody else still makes the save fail.
  */
-import type { FileIdentity } from "./file-identity.ts";
+import { type FileIdentity, fileKey } from "./file-identity.ts";
 import type { PublishExpectation } from "./publish.ts";
 
-/** One save's file, as noted when the save was called. */
+/** A save's file, as noted when the save was called. */
 export type SaveDestination = {
   /** The same for every name of one file. */
   readonly key: string;
   /** What the file must still be when this save commits. */
   expectation(): PublishExpectation;
   /**
-   * Records what this save left. Called right after the write, before anything else
-   * can run: a save noted later must not take this one for a later one.
+   * Records what this save left, also one that failed. Called right after the write, before
+   * anything else can run: a save noted later must not take this one for a later one.
    */
   committed(identity: FileIdentity): void;
 };
 
 /** A save writes into the file, so the file stays the same one under all its names. */
-const fileKey = ({ dev, ino }: FileIdentity) => `inode:${dev}:${ino}`;
+const inodeKey = (identity: FileIdentity) => `inode:${fileKey(identity)}`;
 
 const destinationKey = (captured: PublishExpectation) =>
   captured.kind === "existing"
-    ? fileKey(captured.identity)
+    ? inodeKey(captured.identity)
     : `path:${captured.resolved}`;
 
 /** Starts a queue. Returns the function that notes the file of its next save. */
@@ -48,8 +48,12 @@ export function createSaveDestinations(): (
       committed(identity) {
         left.set(key, identity);
         // A save noted from now on finds the file that this one made.
-        left.set(fileKey(identity), identity);
+        left.set(inodeKey(identity), identity);
       },
     };
   };
 }
+
+/** Notes the file of a save that belongs to no queue. */
+export const noteDestination = (captured: PublishExpectation) =>
+  createSaveDestinations()(captured);

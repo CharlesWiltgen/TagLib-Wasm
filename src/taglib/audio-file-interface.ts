@@ -164,7 +164,7 @@ export interface AudioFile {
    * @returns Always `true`: a save that did not happen throws.
    * @throws {TagLibError} `SAVE_REFUSED` or a code of the category `file` when nothing
    *   was changed and the open file has its edits, and `SAVE_FAILED` when it must be
-   *   reopened.
+   *   reopened: the file may be half written, or could not be read for the save.
    */
   save(options?: SaveOptions): true;
 

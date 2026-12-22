@@ -55,7 +55,8 @@ async function runPartialRender(save: () => void) {
           options: undefined,
           createHandle: () => fresh.handle,
         }),
-      "IO_FAILED",
+      "SAVE_FAILED",
+      "nothing was written",
     );
     return {
       sourceBytes: new Uint8Array(await readFile(source)),

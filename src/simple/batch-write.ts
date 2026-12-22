@@ -12,7 +12,6 @@ import type {
 import type { TagLibError } from "../errors/base.ts";
 import { unexpectedError } from "../errors/unexpected-error.ts";
 import { bindPathSafely } from "../utils/file.ts";
-import type { FileIdentity } from "../utils/file-identity.ts";
 import {
   captureDestinationExpectation,
   type PublishExpectation,
@@ -144,10 +143,7 @@ async function executeWriteBatch<
 >(
   targets: readonly (T | FailedWriteTarget)[],
   options: BatchOptions,
-  writer: (
-    target: T,
-    expectation: PublishExpectation,
-  ) => Promise<{ identity: FileIdentity; data: D }>,
+  writer: (target: T) => Promise<D>,
   errorOf: (error: unknown) => TagLibError | E,
 ): Promise<BatchResult<D, TagLibError | E>> {
   const total = targets.length;
@@ -173,13 +169,11 @@ async function executeWriteBatch<
       inOrderPerFile(chunk, async (target) => {
         try {
           if ("error" in target) throw target.error;
-          const { destination } = target;
-          const written = await writer(target, destination.expectation());
-          destination.committed(written.identity);
+          const data = await writer(target);
           items[target.slot.index] = {
             status: "ok",
             path: target.slot.displayPath,
-            data: written.data,
+            data,
           };
         } catch (error) {
           const err = errorOf(error);
@@ -228,16 +222,16 @@ export async function writeTagsBatch(
   return executeWriteBatch(
     bindWriteTargets(updates),
     options,
-    async ({ boundPath, update }, expectation) => {
+    async ({ boundPath, update, destination }) => {
       let notStored: string[] = [];
-      const identity = await withAudioFileSaveToFile(
+      await withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
           notStored = writeTagUpdate(audioFile, update, options);
         },
-        expectation,
+        destination,
       );
-      return { identity, data: { notStored } };
+      return { notStored };
     },
     (error): TagLibError => unexpectedError(error, "write"),
   );
@@ -270,14 +264,12 @@ export async function editTagsBatch(
   return executeWriteBatch(
     bindEditTargets(files),
     options,
-    async (target, expectation) => ({
-      identity: await withAudioFileSaveToFile(
-        target.boundPath,
-        (audioFile) => mutator(audioFile, target.slot.displayPath),
-        expectation,
+    ({ boundPath, slot, destination }) =>
+      withAudioFileSaveToFile(
+        boundPath,
+        (audioFile) => mutator(audioFile, slot.displayPath),
+        destination,
       ),
-      data: undefined,
-    }),
     // What the mutator throws is the caller's own.
     (error) => (error instanceof Error ? error : new Error(String(error))),
   );

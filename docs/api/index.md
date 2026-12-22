@@ -108,6 +108,10 @@ const file = (document.getElementById("file-input") as HTMLInputElement)
 const tagsFromFile = await readTags(file);
 ```
 
+A field that is typed as a number or a boolean is left out where its text is none, such as a
+disc number of `A1` or a compilation flag of `maybe`.
+[`properties()`](#properties) gives the text of every field.
+
 ### applyTags()
 
 Apply metadata tags to an audio file and return the modified buffer. The input
@@ -2379,9 +2383,8 @@ save(options?: SaveOptions): true
 
 Returns `true`, or throws: `SAVE_REFUSED` when nothing was written and the file can
 still be used, as for a partially loaded handle (open with `{ partial: false }` or use
-`saveToFile()`), `SAVE_FAILED` when the save stopped partway, and the codes of the
-category `file`. Once rendering starts, any save failure invalidates the
-handle, and every later `save()` or `saveToFile()` rejects until the file is
+`saveToFile()`), a code of the category `file` when the file is as it was and the open file
+still has your edits, and `SAVE_FAILED` when the save stopped partway and the file must be
 reopened. Calling `save()` while any `saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
@@ -2484,8 +2487,8 @@ or `mediaChecksum()`.
   open with `{ partial: false }`. A WASI path open in seek-based path mode is
   never partial and reads the file's bytes from disk.
 - A code of the category `file`: If the file was opened from a path on the WASI backend
-  (path mode) and the data cannot be read back from disk — for example, the
-  source file was moved or deleted after opening, changed while being read, or
+  (path mode) and the data cannot be read back from disk — for example, another
+  program changed the file after opening or while it was being read, or
   its identity cannot be established. The buffer is never silently empty on
   failure. Note that when combined with `save()`, the save has already written
   to disk before this read-back — a caught error does not mean the file is
@@ -2591,10 +2594,10 @@ interface TagInput {
   readonly comment?: string | string[];
   readonly genre?: string | string[];
   readonly year?: number;
-  readonly date?: string | string[]; // wins over `year` when both set
-  readonly track?: number;
-  // Raw track field ("03", "3/12"); wins over `track` when both set, because it
-  // preserves padding and the "/total" suffix a number cannot represent
+  readonly date?: string | string[]; // the full date, such as "1999-05-06"
+  readonly track?: number; // 0 removes the track number, and `year: 0` the date
+  // Raw track field ("03", "3/12"), which keeps the padding and the "/total" that a
+  // number cannot have
   readonly trackNumber?: string | string[];
 
   // Extended string fields (abbreviated)
@@ -2616,13 +2619,16 @@ interface TagInput {
 }
 ```
 
+`year` and `date` share a property, and so do `track` and `trackNumber`:
+[`applyTags()`](#applytags) says which one counts.
+
 `totalTracks` and `totalDiscs` write the `TRACKTOTAL` and `DISCTOTAL`
 properties, which are paired with the number: on ID3v2 and MP4 the total lands
 in `TRCK`/`TPOS` or `trkn`/`disk`, and on Vorbis and APEv2 a slash-form number
 is updated to match. When one update gives `trackNumber: "3/12"` and a
 different `totalTracks`, the one that differs from the file wins (the total if
-both do), so a `readTags()` result with one field changed writes back as
-intended. See
+both do, and `trackNumber` is then in `notStored`), so a `readTags()` result with one field
+changed writes back as intended. See
 [TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
 
 #### PictureType

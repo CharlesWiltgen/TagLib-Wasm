@@ -11,11 +11,12 @@ import {
   openWithDestinationExpectation,
   openWithExpectedIdentity,
 } from "../taglib/taglib-class.ts";
-import { saveToFileWithTargetExpectation } from "../taglib/audio-file-impl.ts";
+import { saveToDestination } from "../taglib/audio-file-impl.ts";
+import { captureDestinationExpectation } from "../utils/publish.ts";
 import {
-  captureDestinationExpectation,
-  type PublishExpectation,
-} from "../utils/publish.ts";
+  noteDestination,
+  type SaveDestination,
+} from "../utils/save-destinations.ts";
 import { getTagLib } from "./config.ts";
 
 async function usingAudioFile<T>(
@@ -100,29 +101,25 @@ export async function withAudioFileSave(
   );
 }
 
-/** Edits a file in place. Resolves to the identity of the file it left there. */
+/** Edits a file in place. */
 export async function withAudioFileSaveToFile(
   file: string,
   fn: (audioFile: AudioFile) => unknown,
-  expectation?: PublishExpectation,
-): Promise<FileIdentity> {
+  noted?: SaveDestination,
+): Promise<void> {
   const bound = resolveAbsolutePath(file);
   // Bind the destination generation (or absence) before the first await: the
   // open and the publication both verify against this binding.
-  const destinationExpectation =
-    expectation ?? captureDestinationExpectation(bound);
+  const destination =
+    noted ?? noteDestination(captureDestinationExpectation(bound));
   const taglib = await getTagLib();
   const audioFile = await openWithDestinationExpectation(
     taglib,
     bound,
-    destinationExpectation,
+    destination.expectation(),
   );
   return usingAudioFile(audioFile, async (audioFile) => {
     await fn(audioFile);
-    return saveToFileWithTargetExpectation(
-      audioFile,
-      bound,
-      destinationExpectation,
-    );
+    await saveToDestination(audioFile, bound, destination);
   });
 }

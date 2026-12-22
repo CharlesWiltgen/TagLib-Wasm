@@ -4,6 +4,7 @@
  * hard links, permissions), and a save-as resets the live baseline.
  */
 import { afterAll, describe, expect, it } from "vite-plus/test";
+import { syncBuiltinESMExports } from "node:module";
 import {
   chmodSync,
   linkSync,
@@ -346,6 +347,8 @@ describe("publication failure and retry", () => {
 type NodeCalls = {
   openSync: (path: string, flags: string) => number;
   closeSync: (fd: number) => void;
+  fstatSync: (fd: number, options?: { bigint: true }) => unknown;
+  ftruncateSync: (fd: number, size: number) => void;
   readSync: (...args: [number, Uint8Array, number, number, number]) => number;
   writeSync: (...args: [number, Uint8Array, number, number, number]) => number;
 };
@@ -357,12 +360,25 @@ async function withCalls(
 ): Promise<void> {
   const fs = getNodeFsSync() as unknown as NodeCalls;
   const { openSync, closeSync, readSync, writeSync } = fs;
-  const real = { openSync, closeSync, readSync, writeSync };
-  Object.assign(fs, replace(real));
+  const { fstatSync, ftruncateSync } = fs;
+  const real = {
+    openSync,
+    closeSync,
+    readSync,
+    writeSync,
+    fstatSync,
+    ftruncateSync,
+  };
+  // The files of the C++ code come from an import, which has to see it as well.
+  const use = (calls: Partial<NodeCalls>) => {
+    Object.assign(fs, calls);
+    syncBuiltinESMExports();
+  };
+  use(replace(real));
   try {
     await run();
   } finally {
-    Object.assign(fs, real);
+    use(real);
   }
 }
 
@@ -432,6 +448,45 @@ describe("a file system that does a part, or fails late", () => {
         expect(file.isValid()).toBe(false);
       }));
 
+    it(`[${backend}] closes its files after an error, and says where one could not be cut back`, () =>
+      inFolder(async (_dir, src, tl) => {
+        const original = await bytesAt(src);
+        for (const canCut of [true, false]) {
+          using file = await tl.open(src, { partial: false });
+          file.tag().setTitle("Long ".repeat(100_000));
+          const opened = new Set<number>();
+          await withCalls(
+            ({ openSync, closeSync, writeSync, ftruncateSync }) => ({
+              openSync(path, flags) {
+                const fd = openSync(path, flags);
+                opened.add(fd);
+                return fd;
+              },
+              closeSync(fd) {
+                opened.delete(fd);
+                closeSync(fd);
+              },
+              writeSync(fd, data, offset, length, at) {
+                if (at > original.length) throw new Error("ENOSPC");
+                return writeSync(fd, data, offset, Math.min(length, 1000), at);
+              },
+              ftruncateSync(fd, size) {
+                if (!canCut) throw new Error("EIO: i/o error, ftruncate");
+                ftruncateSync(fd, size);
+              },
+            }),
+            () =>
+              expectRejects(
+                () => file.saveToFile(),
+                canCut ? "IO_FAILED" : "SAVE_FAILED",
+              ),
+          );
+          expect([...opened]).toStrictEqual([]);
+          expect(file.isValid()).toBe(canCut);
+          if (canCut) expect(await bytesAt(src)).toStrictEqual(original);
+        }
+      }));
+
     it(`[${backend}] refuses a folder before the save starts, also where it opens like a file`, () =>
       inFolder(async (dir, src, tl) => {
         using file = await tl.open(src, { partial: false });
@@ -452,6 +507,73 @@ describe("a file system that does a part, or fails late", () => {
         await file.saveToFile(copy);
         const id3v1 = (await bytesAt(copy)).subarray(-128, -125);
         expect(new TextDecoder().decode(id3v1)).toBe("TAG");
+      }));
+
+    it(`[${backend}] leaves no new file where the system does not describe it`, () =>
+      inFolder(async (dir, src, tl) => {
+        using file = await tl.open(src, { partial: false });
+        const target = join(dir, "new.mp3");
+        for (const failing of [1, 2]) {
+          await withCalls(
+            ({ openSync, fstatSync }) => {
+              let made: number | undefined;
+              let calls = 0;
+              return {
+                openSync(path, flags) {
+                  const fd = openSync(path, flags);
+                  if (flags === "wx+") made = fd;
+                  return fd;
+                },
+                fstatSync(fd, options) {
+                  if (fd === made && ++calls === failing) {
+                    throw new Error("EIO: i/o error, fstat");
+                  }
+                  return fstatSync(fd, options);
+                },
+              };
+            },
+            // Once it is written, the identity of the new file is not needed.
+            () => file.saveToFile(target).catch(() => {}),
+          );
+          const isThere = await stat(target).then(
+            () => true,
+            () => false,
+          );
+          expect([failing, isThere]).toStrictEqual([failing, failing === 2]);
+        }
+        expect(file.isValid()).toBe(true);
+      }));
+
+    it(`[${backend}] takes away an unfinished file that got another number with its first byte, as on FAT`, () =>
+      inFolder(async (dir, src, tl) => {
+        using file = await tl.open(src, { partial: false });
+        const target = join(dir, "new.mp3");
+        await withCalls(
+          ({ openSync, fstatSync, writeSync }) => {
+            let made: number | undefined;
+            let isEmpty = true;
+            return {
+              openSync(path, flags) {
+                const fd = openSync(path, flags);
+                if (flags === "wx+") made = fd;
+                return fd;
+              },
+              fstatSync(fd, options) {
+                const info = fstatSync(fd, options) as { ino: bigint };
+                return fd === made && isEmpty
+                  ? Object.assign(info, { ino: info.ino + 1_000_000n })
+                  : info;
+              },
+              writeSync(fd, data, offset, _length, at) {
+                if (!isEmpty) throw new Error("ENOSPC");
+                isEmpty = false;
+                return writeSync(fd, data, offset, 1000, at);
+              },
+            };
+          },
+          () => expectRejects(() => file.saveToFile(target), "IO_FAILED"),
+        );
+        await expectRejects(() => stat(target), Error);
       }));
 
     // Windows does not let a file take the place of an open one.
@@ -494,28 +616,203 @@ describe("a file system that does a part, or fails late", () => {
     expect(Buffer.compare(await readFile(path), wanted)).toBe(0);
   });
 
-  it("[wasi] says when the source changed while it was copied", async () => {
-    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
-    const src = await createTempFile(".mp3");
-    const target = await createTempFile(".mp3");
-    const original = await bytesAt(MP3);
-    await writeFile(src, original);
-    using file = await tl.open(src, { partial: false });
-    file.tag().setTitle("Mixed");
-    let changed = false;
-    await withCalls(
-      ({ writeSync }) => ({
-        writeSync(...args) {
-          const isFirst = !changed;
-          changed = true;
-          if (isFirst) writeFileSync(src, original.subarray(0, 100_000));
-          return writeSync(...args);
-        },
-      }),
+  describe("[wasi] a file that is read where it is", () => {
+    const inFolder = async (
+      run: (
+        dir: string,
+        src: string,
+        open: () => ReturnType<TagLib["open"]>,
+      ) => Promise<void>,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+      const dir = await mkdtemp(join(tmpdir(), "taglib-source-"));
+      const src = join(dir, "src.mp3");
+      await writeFile(src, await bytesAt(MP3));
+      try {
+        await run(dir, src, () => tl.open(src, { partial: false }));
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    };
+    const readError = () =>
+      Object.assign(new Error("EIO: i/o error, read"), { code: "EIO" });
+
+    it("gives no copy where it changed while it was copied", () =>
+      inFolder(async (dir, src, open) => {
+        const original = await bytesAt(src);
+        const target = join(dir, "copy.mp3");
+        for (const [before, code] of [
+          [undefined, "FILE_CHANGED"],
+          [new Uint8Array(0), "FILE_CHANGED"],
+          [new Uint8Array(1000), "SAVE_FAILED"],
+        ] as const) {
+          await writeFile(src, original);
+          if (before === undefined) await rm(target, { force: true });
+          else await writeFile(target, before);
+          using file = await open();
+          file.tag().setTitle("Mixed");
+          let changed = false;
+          await withCalls(
+            ({ writeSync }) => ({
+              writeSync(...args) {
+                const isFirst = !changed;
+                changed = true;
+                if (isFirst) writeFileSync(src, original.subarray(0, 50_000));
+                return writeSync(...args);
+              },
+            }),
+            () => expectRejects(() => file.saveToFile(target), code),
+          );
+          expect(changed).toBe(true);
+          const now = await bytesAt(target).catch(() => undefined);
+          if (code === "FILE_CHANGED") expect(now).toStrictEqual(before);
+        }
+      }));
+
+    it("keeps its edits where it was cut short before a copy", () =>
+      inFolder(async (dir, src, open) => {
+        const original = await bytesAt(src);
+        using file = await open();
+        file.tag().setTitle("Edited");
+        await writeFile(src, original.subarray(0, 1000));
+        await expectRejects(
+          () => file.saveToFile(join(dir, "copy.mp3")),
+          "FILE_CHANGED",
+        );
+        expect(file.isValid()).toBe(true);
+      }));
+
+    it("can be saved after a read for a copy has failed", () =>
+      inFolder(async (dir, src, open) => {
+        // Longer than one part, so that a part is written before the read fails.
+        await writeFile(src, cat(await bytesAt(src), new Uint8Array(3e6)));
+        using file = await open();
+        file.tag().setTitle("After the error");
+        const [bad, good] = [join(dir, "bad.mp3"), join(dir, "good.mp3")];
+        await withCalls(
+          ({ readSync, writeSync }) => {
+            let isCopying = false;
+            return {
+              writeSync(...args) {
+                isCopying = true;
+                return writeSync(...args);
+              },
+              readSync(...args) {
+                if (isCopying) throw readError();
+                return readSync(...args);
+              },
+            };
+          },
+          () => expectRejects(() => file.saveToFile(bad), "IO_FAILED"),
+        );
+        await expectRejects(() => stat(bad), Error);
+        file.tag().setArtist("One more edit");
+        await file.saveToFile(good);
+        await file.saveToFile();
+        for (const path of [good, src]) {
+          expect(await titleAt("wasi", path)).toBe("After the error");
+        }
+      }));
+
+    it("is not usable after a read for the save itself has failed", () =>
+      inFolder(async (_dir, src, open) => {
+        const original = await bytesAt(src);
+        using file = await open();
+        file.tag().setTitle("Unread");
+        await withCalls(
+          () => ({
+            readSync() {
+              throw readError();
+            },
+          }),
+          () => expectRejects(() => file.saveToFile(), "SAVE_FAILED"),
+        );
+        expect(file.isValid()).toBe(false);
+        expect(await bytesAt(src)).toStrictEqual(original);
+      }));
+
+    // Windows does not let go of an open file.
+    it.skipIf(process.platform === "win32")(
+      "can be saved elsewhere once its path is gone or leads to another file",
       () =>
-        expectRejects(() => file.saveToFile(target), "SAVE_FAILED", "copied"),
+        inFolder(async (dir, src, open) => {
+          const other = await bytesAt(FLAC);
+          for (const next of [undefined, other]) {
+            await rm(src);
+            await writeFile(src, await bytesAt(MP3));
+            using file = await open();
+            file.tag().setTitle("Still there");
+            await rm(src);
+            if (next !== undefined) await writeFile(src, next);
+            const target = join(dir, "copy.mp3");
+            await file.saveToFile(target);
+            expect(await titleAt("wasi", target)).toBe("Still there");
+            await expectRejects(() => file.saveToFile(), "FILE_CHANGED");
+            await writeFile(src, other);
+          }
+        }),
     );
-    expect(changed).toBe(true);
+
+    it("is copied whole over a file that is there", () =>
+      inFolder(async (dir, src, open) => {
+        const [fresh, there] = [join(dir, "new.mp3"), join(dir, "old.mp3")];
+        await writeFile(there, new Uint8Array((await bytesAt(src)).length));
+        using file = await open();
+        await file.saveToFile(there);
+        await file.saveToFile(fresh);
+        expect(await bytesAt(there)).toStrictEqual(await bytesAt(src));
+        expect(await bytesAt(fresh)).toStrictEqual(await bytesAt(src));
+      }));
+
+    it("gives no bytes where it changed while they were read", () =>
+      inFolder(async (_dir, src, open) => {
+        const original = await bytesAt(src);
+        using file = await open();
+        let changed = false;
+        await withCalls(
+          ({ readSync }) => ({
+            readSync(...args) {
+              const isFirst = !changed;
+              changed = true;
+              if (isFirst) writeFileSync(src, new Uint8Array(original.length));
+              return readSync(...args);
+            },
+          }),
+          async () =>
+            void expectThrows(() => file.getFileBuffer(), "FILE_CHANGED"),
+        );
+        expect(changed).toBe(true);
+        expectThrows(() => file.getFileBuffer(), "FILE_CHANGED");
+      }));
+
+    it("says that it was saved where the open file cannot go on", () =>
+      inFolder(async (_dir, src, open) => {
+        using file = await open();
+        file.tag().setTitle("Saved all the same");
+        await withCalls(
+          ({ closeSync, fstatSync }) => {
+            let closed = false;
+            return {
+              closeSync(fd) {
+                closeSync(fd);
+                closed = true;
+              },
+              fstatSync(fd, options) {
+                if (closed) throw new Error("EIO: i/o error, fstat");
+                return fstatSync(fd, options);
+              },
+            };
+          },
+          () =>
+            expectRejects(
+              () => file.saveToFile(),
+              "HANDLE_INVALIDATED",
+              "The file was saved",
+            ),
+        );
+        expect(file.isValid()).toBe(false);
+        expect(await titleAt("wasi", src)).toBe("Saved all the same");
+      }));
   });
 });
 

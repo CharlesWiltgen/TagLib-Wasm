@@ -4,6 +4,7 @@ import {
   withAudioFileSaveToFile,
   withAudioFileWithIdentity,
 } from "../simple/with-audio-file.ts";
+import { noteDestination } from "../utils/save-destinations.ts";
 import {
   readFileData,
   requireFileIdentity,
@@ -60,7 +61,7 @@ export async function copyCoverArt(
       audioFile.setPictures(copied);
       held = audioFile.getPictures().length;
     },
-    { kind: "existing", identity },
+    noteDestination({ kind: "existing", identity }),
   );
   return held;
 }

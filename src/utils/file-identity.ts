@@ -22,8 +22,11 @@ export type FileIdentity = {
 
 const writes = new Map<string, number>();
 
-const fileKey = ({ dev, ino }: Pick<FileIdentity, "dev" | "ino">): string =>
-  `${dev}:${ino}`;
+/** The same for all versions of one file. */
+export const fileKey = ({
+  dev,
+  ino,
+}: Pick<FileIdentity, "dev" | "ino">): string => `${dev}:${ino}`;
 
 /**
  * Count a write into `file`, before its first byte. Size and time need not show it to

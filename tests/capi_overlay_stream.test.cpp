@@ -130,8 +130,11 @@ int main() {
         overlay.insert(ByteVector("abc"), 10);
         write_file(path, std::vector<char>(100));
         std::vector<char> bytes(5003);
-        check(!overlay.copy(0, bytes.data(), bytes.size()) && overlay.failed(),
-              "a source that got shorter is a failure, not missing bytes");
+        check(!overlay.copy(0, bytes.data(), bytes.size()) && !overlay.failed(),
+              "a source that got shorter is a failure that copy() tells itself");
+        overlay.seek(0);
+        check(overlay.readBlock(5003).isEmpty() && overlay.failed(),
+              "a read() that gives nothing for it is remembered");
         check(!overlay.settle(), "a source of another length does not settle");
         check(!OverlayStream((path + "-missing").c_str()).isOpen(),
               "a missing source is not open");

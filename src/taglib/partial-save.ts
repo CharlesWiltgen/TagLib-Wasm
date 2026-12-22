@@ -25,7 +25,7 @@ import {
   partialGeometryAvailable,
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
-import type { Backing, SaveOutcome, WindowLayout } from "./persistence.ts";
+import type { Backing, WindowLayout } from "./persistence.ts";
 import { renderSave, runSave, saveTarget } from "./persistence.ts";
 import {
   type RecordedEdit,
@@ -174,7 +174,6 @@ function settleAfterPublish(
   retireRecording(handle());
   return {
     kind: "full",
-    pathBacked: false,
     ...(origin !== undefined ? { originPath: origin } : {}),
     ...(identity !== undefined ? { identity } : {}),
   };
@@ -182,7 +181,7 @@ function settleAfterPublish(
 
 export async function savePartial(
   context: PartialSaveContext,
-): Promise<SaveOutcome> {
+): Promise<Backing> {
   const { backing, target } = context;
   const { inPlace, ...saved } = saveTarget(
     backing,
@@ -205,8 +204,8 @@ export async function savePartial(
       );
       return bytesContent(rendered);
     };
-    const committedIdentity = commitContent(target, render, saved);
-    const settled = settleAfterPublish(context, {
+    commitContent(target, render, saved);
+    return settleAfterPublish(context, {
       windows: inPlace
         ? windowsOf(rendered, backing.maxHeaderSize, backing.maxFooterSize)
         : undefined,
@@ -214,6 +213,5 @@ export async function savePartial(
       batchLength: batch.length,
       rendered,
     });
-    return { backing: settled, committedIdentity };
   });
 }

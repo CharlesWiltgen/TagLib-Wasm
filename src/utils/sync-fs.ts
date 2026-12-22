@@ -129,8 +129,7 @@ function hasNodeSyncFs(fs: NodeFsLike | null): fs is NodeFs {
   return NODE_METHODS.every((name) => typeof methods[name] === "function");
 }
 
-function openNodeFile(fs: NodeFs, path: string, flags: string): SyncFile {
-  const fd = openNodeFd(fs, path, flags);
+function nodeFile(fs: NodeFs, fd: number): SyncFile {
   return {
     identity: () => identityFromStat(fs.fstatSync(fd, { bigint: true })),
     read: (held, at) =>
@@ -162,8 +161,8 @@ function nodeSyncFs(): SyncFs | undefined {
     },
     stat: (path) => fs.statSync(path, { bigint: true }) as FileStatSnapshot,
     isSymbolicLink: (path) => fs.lstatSync(path).isSymbolicLink(),
-    open: (path) => openNodeFile(fs, path, "r+"),
-    create: (path) => openNodeFile(fs, path, "wx+"),
+    open: (path) => nodeFile(fs, openNodeFd(fs, path, "r+")),
+    create: (path) => nodeFile(fs, fs.openSync(path, "wx+")),
     unlink: (path) => fs.unlinkSync(path),
   };
 }

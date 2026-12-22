@@ -61,18 +61,14 @@ export async function openAudioPath(
   const handle = backend.createFileHandle() as WasmFileHandle;
   try {
     handle.loadFromPath!(wasiPath, size);
-    const opened = wasi.takeOpenedFileIdentities();
-    const descriptorIdentity = verifyOpenedIdentity(
-      displayPath,
-      hostPath,
-      opened,
-      expectedIdentity,
-    );
     return {
       handle,
-      ...(descriptorIdentity !== undefined
-        ? { identity: descriptorIdentity }
-        : {}),
+      ...verifiedSource(
+        displayPath,
+        hostPath,
+        wasi.takeOpenedFileIdentities(),
+        expectedIdentity,
+      ),
     };
   } catch (error) {
     handle.destroy();
@@ -82,35 +78,25 @@ export async function openAudioPath(
   }
 }
 
-function verifyOpenedIdentity(
+/** The descriptor that the handle reads from, and the generation that it was loaded in. */
+function verifiedSource(
   displayPath: string,
   hostPath: string,
   opened: readonly OpenedFileIdentity[],
   expectedIdentity: FileIdentity | undefined,
-): FileIdentity | undefined {
+): Omit<AudioPathOpenResult, "handle"> {
   const matched = opened.filter((entry) => entry.path === hostPath);
   const entries = matched.length > 0 ? matched : opened;
-  if (expectedIdentity === undefined) {
-    if (entries.length !== 1) return undefined;
-    const entry = entries[0];
-    if (
-      entry.identity !== undefined &&
-      entry.afterIdentity !== undefined &&
-      !sameFileVersion(entry.identity, entry.afterIdentity)
-    ) {
-      throw changedWhileRead(displayPath);
-    }
-    return entry.afterIdentity ?? entry.identity;
-  }
-  const matches = entries.every(
+  const source = entries.at(-1);
+  if (source === undefined) throw changedWhileRead(displayPath);
+  const { currentIdentity } = source;
+  const identity = expectedIdentity ?? source.identity;
+  if (identity === undefined) return { currentIdentity };
+  const isUnchanged = entries.every(
     (entry) =>
-      entry.identity !== undefined &&
-      entry.afterIdentity !== undefined &&
-      sameFileVersion(expectedIdentity, entry.identity) &&
-      sameFileVersion(expectedIdentity, entry.afterIdentity),
+      sameFileVersion(identity, entry.identity) &&
+      sameFileVersion(identity, entry.currentIdentity()),
   );
-  if (entries.length === 0 || !matches) {
-    throw changedWhileRead(displayPath);
-  }
-  return entries[0].afterIdentity ?? expectedIdentity;
+  if (!isUnchanged) throw changedWhileRead(displayPath);
+  return { identity: currentIdentity() ?? identity, currentIdentity };
 }

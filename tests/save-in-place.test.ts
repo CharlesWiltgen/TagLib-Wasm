@@ -32,8 +32,10 @@ import {
   type FileContent,
 } from "../src/utils/publish.ts";
 import { TagLibError } from "../src/errors.ts";
+import { writeTagsBatch } from "../src/simple.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { useSimpleBackend } from "./simple-backend.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 const { mp3: MP3 } = FIXTURE_PATH;
@@ -455,6 +457,51 @@ for (const backend of BACKENDS) {
           expect(await save(path, "Short", full)).toBe("SAVE_FAILED");
         }));
 
+      // The system shows what was written, and calls it clean, though the disk has it not.
+      it("and writes all of a file again that the disk did not take", () =>
+        inFolder(async (dir) => {
+          const path = join(dir, "song.mp3");
+          await writeFile(path, await withRoom());
+          const attempt = async (flush: () => void) => {
+            const calls: [number, number][] = [];
+            let flushes = 0;
+            const file = await open(path);
+            file.tag().setTitle("Again");
+            await watchingWrites(
+              (at, length) => void calls.push([at, at + length]),
+              () =>
+                withFlush(
+                  () => {
+                    flushes++;
+                    flush();
+                  },
+                  async () => {
+                    await file.saveToFile().catch(() => calls.push([-1, -1]));
+                  },
+                ),
+            );
+            file.dispose();
+            return { calls, flushes };
+          };
+          const failed = await attempt(() => {
+            throw diskFull();
+          });
+          expect(failed.calls.at(-1)).toStrictEqual([-1, -1]);
+          const { size } = await stat(path);
+          const { calls } = await attempt(() => {});
+          let end = 0;
+          for (const [from, to] of calls.sort(([a], [b]) => a - b)) {
+            expect(from).toBeLessThanOrEqual(end);
+            end = Math.max(end, to);
+          }
+          expect(end).toBe(size);
+          expect(await attempt(() => {})).toStrictEqual({
+            calls: [],
+            flushes: 1,
+          });
+          expect(await titleAt(path)).toBe("Again");
+        }));
+
       it("and saves where the file system cannot tell", () =>
         inFolder(async (dir) => {
           const path = join(dir, "song.mp3");
@@ -546,19 +593,107 @@ for (const backend of BACKENDS) {
       inFolder(async (dir) => {
         const [old, fresh] = [join(dir, "old.mp3"), join(dir, "new.mp3")];
         await writeFile(old, await bytesAt(MP3));
-        for (const path of [old, fresh]) {
-          const file = await open(old);
-          file.tag().setTitle(path);
-          await withoutIdentityAfterWrites(async () => {
-            const error = await expectRejects(
-              () => file.saveToFile(path),
-              "HANDLE_INVALIDATED",
-            );
-            expect(error.message).toContain("The file was saved");
-          });
+        const file = await open(old);
+        file.tag().setTitle("Copied");
+        await withoutIdentityAfterWrites(() => file.saveToFile(fresh));
+        file.tag().setTitle("In its place");
+        await withoutIdentityAfterWrites(async () => {
+          const error = await expectRejects(
+            () => file.saveToFile(),
+            "HANDLE_INVALIDATED",
+          );
+          expect(error.message).toContain("The file was saved");
+        });
+        expect(file.isValid()).toBe(false);
+        file.dispose();
+        expect(await titleAt(fresh)).toBe("Copied");
+        expect(await titleAt(old)).toBe("In its place");
+      }));
+
+    it("goes on after a save to another file that stopped partway", () =>
+      inFolder(async (dir) => {
+        const [path, other] = [join(dir, "song.mp3"), join(dir, "other.mp3")];
+        for (const partial of [false, true]) {
+          await writeFile(path, await bytesAt(MP3));
+          // Longer than the copy, so that the first write is one over what it has.
+          await writeFile(other, new Uint8Array(3 * (await stat(path)).size));
+          const file = await open(path, partial);
+          file.tag().setTitle("Second try");
+          // The first save runs at once, so the other two note their target together.
+          let starts = 0;
+          await watchingWrites(
+            (position) => {
+              if (position === 0 && ++starts === 2) throw diskFull();
+            },
+            async () => {
+              const [first, second, third] = [
+                join(dir, `${partial}.mp3`),
+                other,
+                other,
+              ].map((target) => file.saveToFile(target));
+              await first;
+              await expectRejects(second, "SAVE_FAILED");
+              await third;
+            },
+          );
+          expect(file.isValid()).toBe(true);
           file.dispose();
-          expect(await titleAt(path)).toBe(path);
+          expect(await titleAt(other)).toBe("Second try");
         }
+      }));
+
+    it("saves to a new file again that a queued save was just writing", () =>
+      inFolder(async (dir) => {
+        const [path, fresh] = [join(dir, "song.mp3"), join(dir, "new.mp3")];
+        await writeFile(path, await bytesAt(MP3));
+        const file = await open(path);
+        file.tag().setTitle("Queued");
+        const saves: Promise<void>[] = [];
+        let writes = 0;
+        await watchingWrites(
+          () => {
+            // The third is of the second save to the new file, which exists by now.
+            if (++writes === 3) saves.push(file.saveToFile(fresh));
+          },
+          async () => {
+            saves.push(
+              file.saveToFile(join(dir, "first.mp3")),
+              file.saveToFile(fresh, { id3v1: "remove" }),
+              file.saveToFile(fresh, { id3v1: "write" }),
+            );
+            await Promise.all(saves);
+            await saves.at(-1);
+          },
+        );
+        expect(saves.length).toBe(4);
+        file.dispose();
+        expect(await titleAt(fresh)).toBe("Queued");
+      }));
+
+    it("goes on with the next entry of a file whose save in a batch stopped partway", () =>
+      inFolder(async (dir) => {
+        await useSimpleBackend(backend === "emscripten");
+        const path = join(dir, "song.mp3");
+        await writeFile(path, await withRoom());
+        let isFirst = true;
+        await watchingWrites(
+          () => {
+            if (isFirst) {
+              isFirst = false;
+              throw diskFull();
+            }
+          },
+          async () => {
+            const { items } = await writeTagsBatch([
+              { path, tags: { title: "One" } },
+              { path, tags: { title: "Two" } },
+            ]);
+            expect(
+              items.map((i) => (i.status === "ok" ? "ok" : i.error.code)),
+            ).toStrictEqual(["SAVE_FAILED", "ok"]);
+          },
+        );
+        expect(await titleAt(path)).toBe("Two");
       }));
 
     it("saves many times through one open file", () =>
@@ -583,22 +718,27 @@ for (const backend of BACKENDS) {
       inFolder(async (dir) => {
         const path = join(dir, "song.mp3");
         const { length } = await bytesAt(MP3);
-        await writeFile(path, await bytesAt(MP3));
-        const file = await open(path);
         const full = diskFull();
-        file.tag().setTitle("Stopped ".repeat(500));
-        await watchingWrites(
-          (position) => {
-            if (position < length) throw full;
-          },
-          async () => {
-            const error = expectThrows(() => file.save(), "SAVE_FAILED");
-            expect(error.cause).toBe(full);
-            expect(error.message).not.toContain("Nothing was written");
-            expect(file.isValid()).toBe(false);
-          },
-        );
-        file.dispose();
+        for (const partial of [false, true]) {
+          await writeFile(path, await bytesAt(MP3));
+          const file = await open(path, partial);
+          file.tag().setTitle("Stopped ".repeat(500));
+          await watchingWrites(
+            (position) => {
+              if (position < length) throw full;
+            },
+            async () => {
+              const error = await expectRejects(
+                () => file.saveToFile(),
+                "SAVE_FAILED",
+              );
+              expect(error.cause).toBe(full);
+              expect(error.message).not.toContain("Nothing was written");
+              expect(file.isValid()).toBe(false);
+            },
+          );
+          file.dispose();
+        }
       }));
   });
 }
