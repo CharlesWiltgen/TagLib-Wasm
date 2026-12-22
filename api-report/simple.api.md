@@ -329,8 +329,6 @@ export interface TagInput extends Readonly<Partial<Record<OtherTextField, string
     // (undocumented)
     readonly albumSort?: string | string[];
     // (undocumented)
-    readonly appleGaplessInfo?: string | string[];
-    // (undocumented)
     readonly appleSoundCheck?: string | string[];
     readonly artist?: string | string[];
     // (undocumented)

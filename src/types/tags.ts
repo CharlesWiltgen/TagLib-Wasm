@@ -120,7 +120,6 @@ export interface TagInput extends Readonly<
 
   // Extended string fields
   readonly appleSoundCheck?: string | string[];
-  readonly appleGaplessInfo?: string | string[];
   readonly albumArtist?: string | string[];
   readonly composer?: string | string[];
   readonly conductor?: string | string[];

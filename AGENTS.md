@@ -561,8 +561,7 @@ Another tag's total beside a different number (`7/98`, or `7` with
 **Content advisory**: typed `advisory: "explicit" | "clean" | "unspecified"`
 on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". Stored
 as the `ITUNESADVISORY` property on every format (TagLib maps it per format;
-MP4 uses a freeform atom); `"unspecified"` clears that property. MP4's native
-`rtng` atom is an exact item, not bridged to the property.
+MP4 uses its native `rtng` atom); `"unspecified"` clears that property.
 `DATE` is canonical on the typed surface; a `YEAR`-only file populates
 `year`/`date` on read (`properties()` keeps the raw `YEAR` key). Canonical
 spelling wins when a file carries both; writes through setProperties resolve
@@ -668,6 +667,7 @@ const tags = await readTags("song.mp3");
 await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 // Every text field, custom names ("MYCUSTOM") and lyrics go along. Pictures, ratings
 // and chapters do not: write them with setPictures(), setRatings(), setChapters().
+// What belongs to the audio stays with it: gapless info and a FLAC's speaker layout.
 ```
 
 ### Cloudflare Worker

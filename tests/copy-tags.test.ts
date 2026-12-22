@@ -39,7 +39,9 @@ for (const backend of ["wasi", "emscripten"] as const) {
     const sourceBytes = async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       using file = await tl.open(new Uint8Array(await readFile(flac)));
-      const fields = Object.keys(PROPERTIES).filter((key) => key !== "lyrics");
+      const fields = Object.keys(PROPERTIES).filter(
+        (key) => key !== "lyrics" && key !== "appleGaplessInfo",
+      );
       const values: PropertyMap = { MYCUSTOM: ["mine", "too"] };
       for (const key of fields) values[key] = [VALUES[key] ?? `a ${key}`];
       file.setProperties(values, { strict: true });
@@ -97,13 +99,95 @@ for (const backend of ["wasi", "emscripten"] as const) {
       ]);
     });
 
+    // Owner decision, 2026-12-20: what the audio needs to play as it should is a property
+    // of the audio. A rating and chapters have methods of their own.
+    it("leave the target's own audio data, rating and chapters alone", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const names = [
+        "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
+        "appleGaplessInfo",
+        "CHAPTER001",
+        "CHAPTER001NAME",
+        "composer",
+      ];
+      const own = async (path: string, name: string, rating: number) => {
+        using file = await tl.open(new Uint8Array(await readFile(path)));
+        file.setProperties(
+          Object.fromEntries(names.map((key) => [key, [name]])),
+        );
+        file.setRating(rating);
+        file.save();
+        return file.getFileBuffer();
+      };
+      const tags = await readTags(await own(flac, "source", 0.4));
+      for (const target of [flac, ogg, m4a, mp3]) {
+        const before = await own(target, "target", 1);
+        const { bytes, notStored } = await applyTags(before, tags, {
+          strict: true,
+        });
+        using file = await tl.open(bytes);
+        const values = names.map((key) => file.getProperty(key)?.[0]);
+        expect([notStored, file.getRating(), values]).toStrictEqual([
+          [],
+          1,
+          ["target", "target", "target", "target", "source"],
+        ]);
+      }
+    });
+
+    it("name a field that Matroska reads as another", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const mka = FIXTURE_PATH.mka;
+      const { bytes, notStored } = await applyTags(mka, {
+        ENCODER: ["Lavf"],
+        title: "T",
+      } as object);
+      const { title, encodedBy } = await readTags(bytes);
+      const before = await readTags(mka);
+      expect([notStored, title, encodedBy]).toStrictEqual([
+        ["ENCODER"],
+        ["T"],
+        before.encodedBy,
+      ]);
+    });
+
     it("refuse a value of a wrong type instead of leaving it out", async () => {
       await useSimpleBackend(backend === "emscripten");
-      for (const tags of [{ composer: 5 }, { MYCUSTOM: 5 }]) {
-        await expect(applyTags(mp3, tags as object)).rejects.toMatchObject({
-          code: "INVALID_ARGUMENT",
-        });
+      const wrong: Record<string, unknown>[] = [
+        { composer: 5 },
+        { MYCUSTOM: 5 },
+        ...["year", "track", "discNumber", "totalTracks", "bpm"].flatMap(
+          (field) =>
+            [null, Number.NaN, {}].map((value) => ({ [field]: value })),
+        ),
+        { bpm: "fast" },
+        { r128TrackGain: null },
+        { r128AlbumGain: "loud" },
+        { compilation: "no" },
+        { compilation: null },
+        { advisory: "bogus" },
+        { lyrics: [null] },
+      ];
+      const seen = [];
+      for (const tags of wrong) {
+        const error = await applyTags(mp3, tags as object).catch(
+          (thrown: unknown) => thrown,
+        );
+        seen.push([tags, (error as { code?: string }).code]);
       }
+      expect(seen).toStrictEqual(
+        wrong.map((tags) => [tags, "INVALID_ARGUMENT"]),
+      );
+    });
+
+    it("say no to YEAR, another spelling of the date", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const { notStored } = await applyTags(flac, {
+        YEAR: "1999",
+        TRACKNUM: "7",
+      } as object);
+      expect(notStored).toStrictEqual(["YEAR", "TRACKNUM"]);
     });
   });
 }

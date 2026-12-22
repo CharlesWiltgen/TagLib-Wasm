@@ -4,7 +4,12 @@
  * merge preserves every untouched native spelling.
  */
 
-import { isTagLibError, propertyNotStored } from "../errors/base.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import {
+  isTagLibError,
+  propertyNotStored,
+  type TagLibError,
+} from "../errors/base.ts";
 import type { UnsyncedLyrics } from "../constants/complex-properties.ts";
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, PropertyWriteOptions, TagInput } from "../types.ts";
@@ -129,6 +134,46 @@ function tagInputEdit(
   return { ...props, ...normalizeTagInput(changed) };
 }
 
+const wrongType = (field: string, expected: string): TagLibError =>
+  invalidArgument(field, `The field ${field} is ${expected}`, {
+    operation: "write",
+  });
+
+/** A field that is a number, as text. Its text is taken as well. */
+function numberText(field: string, value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Number.isFinite(value)) return String(value);
+  throw wrongType(field, "a number");
+}
+
+/** Decibels as the number that RFC 7845 stores. */
+function r128Text(field: string, value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw wrongType(field, "a number of decibels, or a list of raw values");
+  }
+  return String(Math.round(value * 256));
+}
+
+function bpmText(value: unknown): string {
+  const bpm = Math.trunc(Number(numberText("bpm", value)));
+  if (!Number.isFinite(bpm)) throw wrongType("bpm", "a number");
+  return String(bpm);
+}
+
+const ADVISORIES: Readonly<Record<string, string[]>> = {
+  explicit: ["1"],
+  clean: ["2"],
+  unspecified: [],
+};
+
+function lyricText(lyric: string | UnsyncedLyrics | null): string {
+  const text = typeof lyric === "string" ? lyric : lyric?.text;
+  if (typeof text !== "string") {
+    throw wrongType("lyrics", "a text, or a list of texts or lyrics");
+  }
+  return text;
+}
+
 /** Apply the basic text fields. */
 function applyBasicInput(
   input: Partial<TagInput>,
@@ -156,14 +201,14 @@ function applyDateAndTrack(
   props: Record<string, string[]>,
 ): void {
   if (input.year !== undefined) {
-    props.date = [String(input.year)];
+    props.date = [numberText("year", input.year)];
   }
   if (input.date !== undefined) {
     props.date = Array.isArray(input.date) ? input.date : [input.date];
   }
   if (props.date !== undefined) Object.assign(props, legacyKeyRemoval("year"));
   if (input.track !== undefined) {
-    props.trackNumber = [String(input.track)];
+    props.trackNumber = [numberText("track", input.track)];
   }
   if (input.trackNumber !== undefined) {
     props.trackNumber = Array.isArray(input.trackNumber)
@@ -182,23 +227,23 @@ function applyExtendedField(
   props: Record<string, string[]>,
 ): void {
   if (field === "compilation") {
+    if (typeof val !== "boolean") throw wrongType(field, "true or false");
     props[field] = [val ? "1" : "0"];
   } else if (field === "advisory") {
-    if (val === "explicit") props.itunesAdvisory = ["1"];
-    else if (val === "clean") props.itunesAdvisory = ["2"];
-    else if (val === "unspecified") props.itunesAdvisory = [];
+    if (typeof val !== "string" || !Object.hasOwn(ADVISORIES, val)) {
+      throw wrongType(field, "explicit, clean or unspecified");
+    }
+    props.itunesAdvisory = ADVISORIES[val];
   } else if (field === "bpm") {
-    props[field] = [String(Math.trunc(val as number))];
+    props[field] = [bpmText(val)];
   } else if (Object.hasOwn(NUMERIC_FIELDS, field)) {
-    props[field] = [String(val)];
+    props[field] = [numberText(field, val)];
   } else if (field === "r128TrackGain" || field === "r128AlbumGain") {
     props[field] = Array.isArray(val)
       ? (val as string[])
-      : [String(Math.round((val as number) * 256))];
+      : [r128Text(field, val)];
   } else if (field === "lyrics" && Array.isArray(val)) {
-    props[field] = val.map((lyric: string | UnsyncedLyrics) =>
-      typeof lyric === "string" ? lyric : lyric.text,
-    );
+    props[field] = val.map(lyricText);
   } else {
     // setProperties() refuses what is no text.
     props[field] = typeof val === "string" ? [val] : (val as string[]);

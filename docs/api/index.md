@@ -150,7 +150,9 @@ but no artist. `notStored` is empty when everything is stored. See
 
 The result of `readTags()` can be given as it is. Its text fields, custom names and
 lyrics are written; pictures, ratings and chapters have methods of their own
-(`setPictures()`, `setRatings()`, `setChapters()`).
+(`setPictures()`, `setRatings()`, `setChapters()`). What belongs to the audio of the file it
+was read from is not written either: Apple's gapless information (`iTunSMPB`) and a FLAC's
+speaker layout. To write such a value yourself, use `setProperty()`.
 
 #### Example
 
@@ -2563,7 +2565,6 @@ interface TagInput {
   readonly musicbrainzTrackId?: string | string[];
   readonly replayGainTrackGain?: string | string[];
   readonly appleSoundCheck?: string | string[]; // iTunNORM
-  readonly appleGaplessInfo?: string | string[]; // iTunSMPB
   // ...plus sort fields and further MusicBrainz/AcoustID/ReplayGain IDs
 
   // Extended numeric / boolean fields

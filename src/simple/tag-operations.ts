@@ -15,6 +15,7 @@ import { taglibError } from "../errors/base.ts";
 import { BaseAudioFileImpl } from "../taglib/audio-file-base.ts";
 import { carriesId3v2 } from "../taglib/id3v2-frames.ts";
 import { mergeTagUpdates, readExtendedTag } from "../utils/tag-mapping.ts";
+import { INTRINSIC_PROPERTIES } from "../utils/tag-mapping-shared.ts";
 import { bindPath, resolveAbsolutePath } from "../utils/file.ts";
 import { getTagLib } from "./config.ts";
 import {
@@ -185,18 +186,6 @@ export async function readFormat(
     audioFile.dispose();
   }
 }
-
-/**
- * Data that the audio needs to play as it should is a property of the audio, not
- * metadata (owner decision, 2026-12-20): the silence to skip for gapless playback,
- * which Apple stores as text or in an ID3v2 comment, and the speaker layout that the
- * FLAC tools store.
- */
-const INTRINSIC_PROPERTIES: readonly string[] = [
-  "ITUNSMPB",
-  "COMMENT:ITUNSMPB",
-  "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
-];
 
 /** A text frame with the name of Apple's gapless information, also in UTF-16. */
 const ITUNSMPB = /^.(?:ÿþ|þÿ)?\0?i\0?T\0?u\0?n\0?S\0?M\0?P\0?B/is;
