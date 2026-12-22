@@ -98,7 +98,9 @@ shown as one more date and converted with the others. A `TDAT`, `TIME`, `TORY` o
 Its owner is `taglib-wasm:` and the old name, such as `taglib-wasm:TDAT`, and
 `getId3v2Frames("PRIV")` returns it. This includes one written with
 `setId3v2Frames()`: set the `date` or `originalDate` property instead. An edit of
-the date deletes an old `TDAT` and `TIME`, which are parts of it.
+the date deletes an old `TDAT` and `TIME`, which are parts of it. A year that
+`save({ id3v1: "remove" })` moves from ID3v1 to ID3v2 is no edit: a `TDAT` and `TIME`
+without a year move to a `PRIV` then.
 
 **Tests.** `tests/live-edit-model.test.ts` ("a save as ID3v2.3 reads as before,
 whatever older fields the tag holds").

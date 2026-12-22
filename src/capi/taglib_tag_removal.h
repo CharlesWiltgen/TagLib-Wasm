@@ -16,6 +16,7 @@
 #define TAGLIB_TAG_REMOVAL_H
 
 #include "taglib_id3v1_render.h"
+#include "taglib_id3v23_text.h"
 #include "taglib_id3v2_tags.h"
 #include "taglib_pair_totals.h"
 #include "taglib_pictures_support.h"
@@ -167,7 +168,13 @@ inline std::string id3v1_only_conflict(TagLib::MPEG::File* mpeg, const Id3v1Only
 /** Give \a mpeg's first ID3v2 tag the fields of \a only. \returns whether it has any. */
 inline bool give_id3v1_only_fields(TagLib::MPEG::File* mpeg, const Id3v1OnlyFields& only) {
     if (only.fields.isEmpty()) return false;
-    tag_removal_detail::give_fields(mpeg->ID3v2Tag(true), only.fields, only.before);
+    TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(true);
+    if (only.fields.contains("DATE")) {
+        // A day and time without a year: the date given is no edit of them, and
+        // does not take them in either, as the read did not.
+        id3v23_text_detail::set_older_fields_apart(v2, {"TDAT", "TIME"});
+    }
+    tag_removal_detail::give_fields(v2, only.fields, only.before);
     return true;
 }
 

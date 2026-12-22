@@ -48,6 +48,7 @@
 
 #include <algorithm>
 #include <array>
+#include <initializer_list>
 #include <vector>
 
 namespace taglib_wasm {
@@ -212,9 +213,10 @@ inline void join_years(TagLib::ID3v2::Tag* tag) {
     }
 }
 
-/** Keep the older fields TagLib makes itself in PRIV frames. */
-inline void set_older_fields_apart(TagLib::ID3v2::Tag* tag) {
-    for (const char* id : {"TDAT", "TIME", "TORY", "IPLS"}) {
+/** Keep the older fields \a ids of \a tag in PRIV frames. */
+inline void set_older_fields_apart(TagLib::ID3v2::Tag* tag,
+                                   std::initializer_list<const char*> ids) {
+    for (const char* id : ids) {
         for (auto* frame : tag->frameList(id)) {
             // TagLib does not write a part that the date took in.
             if (frame->header()->tagAlterPreservation()) continue;
@@ -240,7 +242,8 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
     join_credits(tag, "TMCL");
     join_credits(tag, "TIPL");
     join_years(tag);
-    set_older_fields_apart(tag);
+    // TagLib makes these itself.
+    set_older_fields_apart(tag, {"TDAT", "TIME", "TORY", "IPLS"});
     for (const KeptFrame& kept : kKeptFrames) {
         StringList values = text_of(tag, kept.id);
         if (!has_text(values)) continue;

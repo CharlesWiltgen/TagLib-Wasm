@@ -1959,6 +1959,43 @@ describe("a save writes only what was asked for", () => {
       ]).toStrictEqual([true, true]);
     });
 
+    it(`[${backend}] a day and time without a year stay when the ID3v1 year moves to ID3v2`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const v1 = new Uint8Array(128);
+      v1.set(enc.encode("TAG"));
+      v1.set(enc.encode("2001"), 93);
+      v1[127] = 255;
+      const held = id3v2Tag([
+        textFrame("TDAT", "3112"),
+        textFrame("TIME", "1530"),
+      ]);
+      for (const tag of [held, asVersion(held, 3)]) {
+        for (const as of [
+          {},
+          { id3v2Version: 3 },
+          { id3v2Version: 4 },
+        ] as const) {
+          const file = await tl.open(
+            await saved(cat(tag, await audio(), v1), () => {}, {
+              id3v1: "remove",
+              ...as,
+            }),
+          );
+          const kept = file.getId3v2Frames("PRIV").map(({ data }) => {
+            const [owner, body] = Buffer.from(data).toString().split("\0");
+            return [owner, body.slice(1)];
+          });
+          const about = [file.getProperty("date"), ...kept];
+          file.dispose();
+          expect(about, `v2.${tag[3]} as ${JSON.stringify(as)}`).toStrictEqual([
+            ["2001"],
+            ["taglib-wasm:TDAT", "3112"],
+            ["taglib-wasm:TIME", "1530"],
+          ]);
+        }
+      }
+    });
+
     it(`[${backend}] a save as ID3v2.3 reads as before, whatever older fields the tag holds`, async () => {
       type Body = string | Uint8Array;
       type Fields = [string, Body][];
