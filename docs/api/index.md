@@ -916,8 +916,8 @@ count as the later ones when both name a field (see
 file may appear more than once, also under several names: its entries apply in
 input order, each on top of the one before, whatever the `concurrency`. If
 another program changes the file in between, the next entry fails and that change
-is kept. With `continueOnError: false`, the entries behind a failed one for the
-same file are not applied. Results are in input order; `onProgress` is called as
+is kept. With `continueOnError: false`, no entry starts after a failure, and the
+call rejects once those that had started have ended. Results are in input order; `onProgress` is called as
 each input completes (completion order).
 On MP4 a tag update changes only the atoms of the fields it names: a typed or
 binary freeform atom (for example an Apple-mean integer `BARCODE`) survives

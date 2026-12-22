@@ -65,8 +65,6 @@ type BoundWriteTarget = {
   edit: FileEdit;
 };
 
-type TagUpdateTarget = BoundWriteTarget & { update: WriteTagUpdate };
-
 /** A path binding that failed before any await; carried as a per-input error. */
 type FailedWriteTarget = {
   readonly slot: WriteSlot;
@@ -96,41 +94,27 @@ function bindTarget(
   }
 }
 
-function bindWriteTargets(
-  updates: WriteTagUpdate[],
-): (TagUpdateTarget | FailedWriteTarget)[] {
-  return updates.map((update, index) => {
-    const target = bindTarget(noteEdit, index, update.path);
-    return "error" in target ? target : { ...target, update };
-  });
-}
-
-function bindEditTargets(
-  files: string[],
-): (BoundWriteTarget | FailedWriteTarget)[] {
-  // The mutator is the caller's code, so these take turns among themselves only.
-  const note = createEditQueue();
-  return files.map((displayPath, index) =>
-    bindTarget(note, index, displayPath),
-  );
-}
+/** Noting an entry cannot fail as a whole, or those noted before it would hold up others. */
+const bindTargets = (
+  note: (captured: PublishExpectation) => FileEdit,
+  paths: readonly string[],
+) => paths.map((path, index) => bindTarget(note, index, path));
 
 /**
  * shared batch-write driver: the read-side executeBatch contract applied to
  * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
  * chunks (never mid-save), progress per input slot in completion order, and
  * results in input order. Entries for one file take turns, in input order; with
- * `continueOnError: false`, none starts once another has failed. Each save changes the file
- * where it is, as saveToFile() does.
+ * `continueOnError: false`, none starts once another has failed, and the batch rejects when
+ * those under way have ended. Each save changes the file where it is, as saveToFile() does.
  */
-async function executeWriteBatch<
-  T extends BoundWriteTarget,
-  D,
-  E extends Error,
->(
-  targets: readonly (T | FailedWriteTarget)[],
+async function executeWriteBatch<D, E extends Error>(
+  targets: readonly (BoundWriteTarget | FailedWriteTarget)[],
   options: BatchOptions,
-  writer: (target: T, destination: SaveDestination) => Promise<D>,
+  writer: (
+    target: BoundWriteTarget,
+    destination: SaveDestination,
+  ) => Promise<D>,
   errorOf: (error: unknown) => TagLibError | E,
 ): Promise<BatchResult<D, TagLibError | E>> {
   // An abort or a failure leaves entries that never get their turn.
@@ -161,17 +145,20 @@ async function executeWriteBatch<
   for (let i = 0; i < targets.length; i += concurrency) {
     signal?.throwIfAborted();
     const chunk = targets.slice(i, i + concurrency);
-    await Promise.all(
+    const ended = await Promise.allSettled(
       chunk.map(async (target) => {
         try {
-          if ("error" in target) throw target.error;
+          if ("error" in target) {
+            if (!continueOnError) stoppedBy ??= { error: target.error };
+            throw target.error;
+          }
           const [destination] = target.edit.destinations;
           const data = await target.edit.inTurn(async () => {
             if (stoppedBy !== undefined) throw stoppedBy.error;
             try {
               return await writer(target, destination);
             } catch (error) {
-              if (!continueOnError) stoppedBy = { error };
+              if (!continueOnError) stoppedBy ??= { error: errorOf(error) };
               throw error;
             }
           });
@@ -193,6 +180,11 @@ async function executeWriteBatch<
         onProgress?.(processed, total, target.slot.displayPath);
       }),
     );
+    // Nothing of the batch is under way any more when the caller learns that it failed.
+    if (stoppedBy !== undefined) throw stoppedBy.error;
+    for (const entry of ended) {
+      if (entry.status === "rejected") throw entry.reason;
+    }
   }
   return { items, duration: Date.now() - startTime };
 }
@@ -224,15 +216,19 @@ export async function writeTagsBatch(
   updates: WriteTagUpdate[],
   options: BatchOptions & PropertyWriteOptions = {},
 ): Promise<BatchResult<TagWriteResult>> {
+  const given = [...updates];
   return executeWriteBatch(
-    bindWriteTargets(updates),
+    bindTargets(
+      noteEdit,
+      given.map(({ path }) => path),
+    ),
     options,
-    async ({ boundPath, update }, destination) => {
+    async ({ boundPath, slot }, destination) => {
       let notStored: string[] = [];
       await withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
-          notStored = writeTagUpdate(audioFile, update, options);
+          notStored = writeTagUpdate(audioFile, given[slot.index], options);
         },
         destination,
       );
@@ -267,7 +263,8 @@ export async function editTagsBatch(
   options: BatchOptions = {},
 ): Promise<BatchResult<void, Error>> {
   return executeWriteBatch(
-    bindEditTargets(files),
+    // The mutator is the caller's code, so these take turns among themselves only.
+    bindTargets(createEditQueue(), files),
     options,
     ({ boundPath, slot }, destination) =>
       withAudioFileSaveToFile(

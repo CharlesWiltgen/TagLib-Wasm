@@ -41,6 +41,7 @@ import {
   applyPictures,
   applyTagsToFile,
   clearTags,
+  editTagsBatch,
   writeTagsBatch,
 } from "../src/simple.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
@@ -793,6 +794,67 @@ for (const backend of BACKENDS) {
               copyCoverArt(song, song),
             ]),
           ).toStrictEqual([1, 1, 1]);
+        }));
+
+      it("a batch that is refused as a whole holds up nothing", () =>
+        inFolder(async (dir) => {
+          const [song] = await start(dir);
+          await expect(
+            writeTagsBatch([{ path: song }, undefined as never]),
+          ).rejects.toThrow(TypeError);
+          await applyTagsToFile(song, { title: "T" });
+          expect(await shown(song)).toStrictEqual(["title"]);
+        }));
+
+      it("a batch that fails has ended for all its files", () =>
+        inFolder(async (dir) => {
+          const [song, , art] = await start(dir);
+          await importCoverArt(song, art);
+          await expectRejects(
+            () =>
+              writeTagsBatch(
+                [
+                  { path: join(dir, "none.mp3"), tags: { title: "x" } },
+                  { path: song, tags: { album: "A" } },
+                ],
+                { continueOnError: false },
+              ),
+            TagLibError,
+          );
+          expect(await shown(song)).toStrictEqual(["album", "FrontCover"]);
+        }));
+
+      it("a callback of a batch can edit its own file, which its save then sees", () =>
+        inFolder(async (dir) => {
+          const [song] = await start(dir);
+          const { items } = await editTagsBatch([song], async (file, path) => {
+            file.tag().setAlbum("A");
+            await applyTagsToFile(path, { title: "T" });
+          });
+          expect([
+            items.map((item) => item.status === "error" && item.error),
+            await shown(song),
+          ]).toStrictEqual([
+            [expect.objectContaining({ code: "FILE_CHANGED" })],
+            ["title"],
+          ]);
+        }));
+
+      it("a callback batch sees a change made between its call and the turn of a file", () =>
+        inFolder(async (dir) => {
+          const [song, other] = await start(dir);
+          const { items } = await editTagsBatch(
+            [other, song],
+            async (file, path) => {
+              if (path === other) await appendFile(song, "changed");
+              file.tag().setAlbum("A");
+            },
+            { concurrency: 1 },
+          );
+          expect(items.map(({ status }) => status)).toStrictEqual([
+            "ok",
+            "error",
+          ]);
         }));
 
       it("one that fails before its turn does not hold up the next", () =>

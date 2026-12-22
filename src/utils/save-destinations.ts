@@ -71,6 +71,8 @@ export type FileEdit = Disposable & {
 
 /** The edits of one file, from the first that is noted until the last has ended. */
 type Line = {
+  /** All that lead to it. A file that an edit made is also known by its inode from then on. */
+  readonly keys: Set<string>;
   open: number;
   last: Promise<void>;
   readonly destinationOf: ReturnType<typeof createSaveDestinations>;
@@ -82,6 +84,7 @@ export function createEditQueue(
 ): (...captured: readonly PublishExpectation[]) => FileEdit {
   const lineOf = (key: string) => {
     const line = lines.get(key) ?? {
+      keys: new Set([key]),
       open: 0,
       last: Promise.resolve(),
       destinationOf: createSaveDestinations(),
@@ -89,33 +92,46 @@ export function createEditQueue(
     lines.set(key, line);
     return line;
   };
+  const noted = (line: Line, captured: PublishExpectation): SaveDestination => {
+    const destination = line.destinationOf(captured);
+    return {
+      expectation: () => destination.expectation(),
+      committed(identity) {
+        destination.committed(identity);
+        const key = inodeKey(identity);
+        if (lines.has(key)) return;
+        lines.set(key, line);
+        line.keys.add(key);
+      },
+    };
+  };
   return (...captured) => {
-    const keys = [...new Set(captured.map(destinationKey))];
-    const before = keys.map((key) => lineOf(key).last);
+    const held = captured.map((file) => lineOf(destinationKey(file)));
+    const own = new Set(held);
+    const before = [...own].map(({ last }) => last);
     let release = () => {};
-    const ended = new Promise<void>((resolve) => {
+    const isDone = new Promise<void>((resolve) => {
       release = resolve;
     });
-    for (const key of keys) {
-      const line = lineOf(key);
-      line.last = ended;
+    // One that is given up early still has those before it in front of the next one.
+    const last = Promise.all([isDone, ...before]).then(() => undefined);
+    for (const line of own) {
+      line.last = last;
       line.open++;
     }
     let isOpen = true;
     const end = () => {
       if (!isOpen) return;
       isOpen = false;
-      for (const key of keys) {
-        const line = lineOf(key);
+      for (const line of own) {
         line.open--;
-        if (line.open === 0) lines.delete(key);
+        if (line.open > 0) continue;
+        for (const key of line.keys) lines.delete(key);
       }
       release();
     };
     return {
-      destinations: captured.map((file) =>
-        lineOf(destinationKey(file)).destinationOf(file),
-      ),
+      destinations: captured.map((file, i) => noted(held[i], file)),
       async inTurn(edit) {
         try {
           await Promise.all(before);
@@ -143,8 +159,8 @@ export async function editInTurn<const P extends readonly string[], T>(
   paths: P,
   edit: (...destinations: { [K in keyof P]: SaveDestination }) => Promise<T>,
 ): Promise<T> {
-  using noted = noteEdit(...paths.map(captureDestinationExpectation));
-  return await noted.inTurn(() =>
+  const noted = noteEdit(...paths.map(captureDestinationExpectation));
+  return noted.inTurn(() =>
     edit(...(noted.destinations as { [K in keyof P]: SaveDestination })),
   );
 }
