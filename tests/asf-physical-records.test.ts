@@ -160,6 +160,8 @@ function rebuildWma(
   opts: {
     ecdo?: Uint8Array;
     extension?: Uint8Array;
+    /** A second Header Extension, right behind the first. */
+    extension2?: Uint8Array;
     ecdoFirst?: boolean;
     ecdoMissing?: boolean;
   } = {},
@@ -185,6 +187,13 @@ function rebuildWma(
     objects.splice(
       objects.findIndex((obj) => obj.guid === GUID.ecdo),
       1,
+    );
+  }
+  if (opts.extension2 !== undefined) {
+    objects.splice(
+      objects.findIndex((obj) => obj.guid === GUID.extension) + 1,
+      0,
+      { guid: GUID.extension, bytes: opts.extension2 },
     );
   }
   const headerSize =
@@ -418,6 +427,8 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
       const layout = fc.record({
         ecdo: fc.constantFrom("first", "last", "missing"),
         metadata: fc.constantFrom("before", "after", "missing"),
+        // The specification has one Header Extension; TagLib reads several.
+        extensions: fc.constantFrom("one", "one", "split", "empty"),
       });
       const stored = (bytes: Uint8Array) =>
         physicalValues(bytes, "X-ORDER").map((value) =>
@@ -427,7 +438,7 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
         fc.asyncProperty(
           fc.array(kind, { minLength: 2, maxLength: 5 }),
           layout,
-          async (values, { ecdo, metadata }) => {
+          async (values, { ecdo, metadata, extensions }) => {
             const library = objectBlock(
               LIBRARY_GUID,
               cat(
@@ -442,16 +453,21 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
               ),
             );
             const own = objectBlock(METADATA_GUID, u16(0));
+            const objects = {
+              before: [own, library],
+              after: [library, own],
+              missing: [library],
+            }[metadata];
+            const split = extensions === "split";
             const seed = rebuildWma(base, {
               ecdoFirst: ecdo === "first",
               ecdoMissing: ecdo === "missing",
-              extension: extensionObject(
-                {
-                  before: [own, library],
-                  after: [library, own],
-                  missing: [library],
-                }[metadata],
-              ),
+              extension: extensionObject(split ? objects.slice(0, 1) : objects),
+              ...(extensions === "one"
+                ? {}
+                : {
+                    extension2: extensionObject(split ? objects.slice(1) : []),
+                  }),
             });
             const file = await tl.open(seed);
             try {
@@ -476,7 +492,7 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
             }
           },
         ),
-        { numRuns: 150 }, // Each run is two saves; 9 layouts by the order of kinds.
+        { numRuns: 300 }, // Each run is two saves; 27 layouts by the order of kinds.
       );
     });
 

@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <limits>
 #include <vector>
 
 namespace taglib_wasm {
@@ -50,32 +51,7 @@ inline const ByteVector kMetadataLibrary(
 /** Where TagLib writes a value. */
 enum class Home { ExtendedContent, Metadata, Library };
 
-/** Where the objects start that hold values, or -1. */
-struct Layout {
-    offset_t extendedContent = -1;
-    offset_t headerExtension = -1;
-    offset_t metadata = -1;
-    offset_t library = -1;
-
-    /**
-     * The objects in the order a read of the saved file comes to them. TagLib adds
-     * the missing ones behind the others, in the order of Home.
-     */
-    std::array<Home, 3> read_order() const {
-        const auto before = [](offset_t one, offset_t other) {
-            return one >= 0 && (other < 0 || one < other);
-        };
-        const bool libraryFirst = before(library, metadata);
-        const Home first = libraryFirst ? Home::Library : Home::Metadata;
-        const Home second = libraryFirst ? Home::Metadata : Home::Library;
-        if (before(headerExtension, extendedContent)) {
-            return {first, second, Home::ExtendedContent};
-        }
-        return {Home::ExtendedContent, first, second};
-    }
-};
-
-/** Call \a found with the GUID and start of each object from \a at to \a end. */
+/** Call \a found with the GUID, start and end of each object from \a at to \a end. */
 template <typename Found>
 inline void each_object(TagLib::File* file, offset_t at, offset_t end,
                         Found&& found) {
@@ -86,31 +62,53 @@ inline void each_object(TagLib::File* file, offset_t at, offset_t end,
         if (head.size() != kHead) return;
         const offset_t size = head.toLongLong(16U, false);
         if (size < kHead || size > end - at) return;
-        found(head.mid(0, 16), at);
+        found(head.mid(0, 16), at, at + size);
         at += size;
     }
 }
 
-/** The layout of \a file, as it is on disk. Of two alike, TagLib uses the last. */
-inline Layout layout_of(TagLib::File* file) {
-    Layout layout;
+/** Where each object starts, by Home. */
+using Starts = std::array<offset_t, 3>;
+
+/**
+ * Where a save of \a file leaves the objects that hold values, as far as their order
+ * goes. Of two alike, TagLib uses the last; the missing ones it adds in the order of
+ * Home, behind all others or, those of the Header Extension, at its end.
+ */
+inline Starts starts_of(TagLib::File* file) {
+    constexpr offset_t kMissing = std::numeric_limits<offset_t>::max();
+    Starts starts{kMissing, kMissing, kMissing};
+    auto& [extendedContent, metadata, library] = starts;
+    offset_t extensionEnd = kMissing;
     file->seek(16);
     const offset_t header = file->readBlock(8).toLongLong(0U, false);
     each_object(file, 30, std::min(header, file->length()),
-                [&](const ByteVector& guid, offset_t at) {
-                    if (guid == kExtendedContent) layout.extendedContent = at;
-                    if (guid == kHeaderExtension) layout.headerExtension = at;
-                });
-    if (layout.headerExtension < 0) return layout;
-    const offset_t inside = layout.headerExtension + 46;
-    file->seek(inside - 4);
-    const offset_t size = file->readBlock(4).toUInt(0U, false);
-    each_object(file, inside, std::min(inside + size, file->length()),
-                [&](const ByteVector& guid, offset_t at) {
-                    if (guid == kMetadata) layout.metadata = at;
-                    if (guid == kMetadataLibrary) layout.library = at;
-                });
-    return layout;
+                [&](const ByteVector& guid, offset_t at, offset_t end) {
+        if (guid == kExtendedContent) extendedContent = at;
+        if (guid != kHeaderExtension) return;
+        // An object behind it starts at its end.
+        extensionEnd = end - 1;
+        file->seek(at + 42);
+        const offset_t size = file->readBlock(4).toUInt(0U, false);
+        each_object(file, at + 46, std::min(at + 46 + size, end),
+                    [&](const ByteVector& child, offset_t start, offset_t) {
+            if (child == kMetadata) metadata = start;
+            if (child == kMetadataLibrary) library = start;
+        });
+    });
+    if (metadata == kMissing) metadata = extensionEnd;
+    if (library == kMissing) library = extensionEnd;
+    return starts;
+}
+
+/** The objects in the order a read of \a file comes to them once it is saved. */
+inline std::array<Home, 3> read_order(TagLib::File* file) {
+    const Starts starts = starts_of(file);
+    std::array<Home, 3> order{Home::ExtendedContent, Home::Metadata, Home::Library};
+    std::stable_sort(order.begin(), order.end(), [&](Home one, Home other) {
+        return starts[static_cast<size_t>(one)] < starts[static_cast<size_t>(other)];
+    });
+    return order;
 }
 
 /** Where a value goes that is the first of its attribute to qualify (File::save). */
@@ -192,7 +190,7 @@ inline int arrange_asf_values(TagLib::ASF::File* file) {
     TagLib::ASF::Tag* tag = file->tag();
     if (tag == nullptr) return 0;
     int standIn = 0;
-    const std::array<Home, 3> order = layout_of(file).read_order();
+    const std::array<Home, 3> order = read_order(file);
     for (auto& [_, values] : tag->attributeListMap()) {
         if (values.size() < 2) continue;
         std::vector<Attribute> all(values.begin(), values.end());
@@ -217,8 +215,9 @@ inline int arrange_asf_values(TagLib::ASF::File* file) {
 inline void settle_asf_values(TagLib::File* file, int standIn) {
     using namespace asf_value_order_detail;
     if (standIn == 0) return;
-    const offset_t library = layout_of(file).library;
-    if (library < 0) return;
+    const offset_t library = starts_of(file)[static_cast<size_t>(Home::Library)];
+    file->seek(library);
+    if (file->readBlock(16) != kMetadataLibrary) return;
     file->seek(library + 24);
     unsigned int count = file->readBlock(2).toUShort(false);
     for (offset_t at = library + 26; count > 0; --count) {
