@@ -297,6 +297,15 @@ int run(const std::string& data) {
     }
     {
         TagLib::ASF::Tag tag;
+        TagLib::PropertyMap edit;
+        edit["ARTIST"] = TagLib::StringList("Ann").append("Bob");
+        tag.setProperties(edit);
+        check(tag.artist() == "Ann Bob" && tag.attributeListMap().isEmpty(),
+              "joins several ASF artists into one text",
+              "kContentFields in src/capi/taglib_asf_properties.h");
+    }
+    {
+        TagLib::ASF::Tag tag;
         tag.setAttribute("WM/Track", TagLib::ASF::Attribute(3U));
         check(!tag.properties().contains("TRACKNUMBER") && tag.track() == 3,
               "reads ASF WM/Track in track() but not in the property map",

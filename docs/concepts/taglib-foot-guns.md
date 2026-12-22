@@ -725,6 +725,24 @@ the field is updated too: an attribute named after the property (a raw
 **Tests.** `tests/asf-unknown-attributes.test.ts` and
 `tests/asf-physical-records.test.ts`.
 
+## WMA: several artists become one, and a long comment breaks the file
+
+**TagLib.** Title, artist, comment and copyright have one place each in a WMA file.
+TagLib joins a list there with spaces: the artists `Ann` and `Bob` were saved as
+`Ann Bob`. The length of the text has 16 bits, so with 32767 characters or more the
+file could no longer be opened. Further artists that another program had stored, and the
+second copy of the artist that ffmpeg writes, were not taken for artists: an edit left
+the old name behind.
+
+**TagLib-Wasm.** The first value stands in that place. What it cannot hold goes to the
+attributes `Title`, `Author`, `Description` and `Copyright`, as mutagen (Picard) writes
+them and exiftool reads them. A read lists both, and an edit replaces both. In every WMA
+field, a value that is stored twice is shown once. Programs built on ffmpeg show the last
+value of a list.
+
+**Tests.** `tests/asf-unknown-attributes.test.ts` ("the four fields of the ASF content
+description").
+
 ## WMA: several values of one field change order with every save
 
 **TagLib.** A WMA file keeps its attributes in up to three places, and

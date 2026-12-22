@@ -11,9 +11,14 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
+const SILENCE_WMA = resolve(
+  import.meta.dirname,
+  "../lib/taglib/tests/data/silence-1.wma",
+);
 const HEADER_EXTENSION_GUID = "b503bf5f2ea9cf118ee300c00c205365";
 const METADATA_LIBRARY_GUID = "941c23449894d149a1411d134e457054";
 const METADATA_GUID = "eacbf8c5af5b77488467aa8c44fa4cca";
@@ -424,13 +429,12 @@ describe("ASF unknown attributes (taglib-984r)", () => {
     });
 
     it(`[${backend}] read surfaces mixed-case attribute names verbatim`, async () => {
-      // The fixture carries a capital-"A" "Author" attribute; the read merge
-      // reports it exactly as stored, not normalized.
-      const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
+      // "DeviceConformanceTemplate" in the file: a name TagLib has no property for.
+      const src = new Uint8Array(await readFile(SILENCE_WMA));
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(new Uint8Array(src));
       const props = file.properties() as Record<string, string[]>;
-      expect(props.AUTHOR).toStrictEqual(["Prince and The Revolution"]);
+      expect(props.DEVICECONFORMANCETEMPLATE).toStrictEqual(["L2"]);
       file.dispose();
     });
 
@@ -701,6 +705,132 @@ describe("ASF unknown attributes (taglib-984r)", () => {
           reopened.dispose();
         }
       }
+    });
+  }
+});
+
+/**
+ * Title, artist, copyright and comment have one place each in the header, for one text
+ * whose length is stated in 16 bits. mutagen (Picard) and exiftool take the attributes
+ * Title, Author, Copyright and Description for further values (taglib-mfmy.100, .103).
+ */
+describe("the four fields of the ASF content description", () => {
+  const FIELDS = {
+    title: "Title",
+    artist: "Author",
+    copyright: "Copyright",
+    comment: "Description",
+  } as const;
+  type Field = keyof typeof FIELDS;
+  const fields = Object.keys(FIELDS) as Field[];
+  const attributesOf = (bytes: Uint8Array) =>
+    parseAsfAttributes(bytes)
+      .filter(({ name }) => Object.values<string>(FIELDS).includes(name))
+      .map(({ name, value }) => `${name}=${value}`);
+
+  for (const backend of ["wasi", "emscripten"] as const) {
+    const edited = async (
+      source: Uint8Array,
+      edit: Record<string, string[]>,
+    ): Promise<Uint8Array> => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source.slice());
+      try {
+        expect(file.setProperties(edit)).toStrictEqual([]);
+        expect(file.save()).toBe(true);
+        return file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+    };
+    const shown = async (source: Uint8Array, keys: readonly string[]) => {
+      const tl = await TagLib.initialize({ forceWasmType: OTHER[backend] });
+      const file = await tl.open(source.slice());
+      try {
+        return keys.map((key) => file.getProperty(key));
+      } finally {
+        file.dispose();
+      }
+    };
+
+    it(`[${backend}] keeps each value of a list, where other programs look for it`, async () => {
+      const source = new Uint8Array(await readFile(SILENCE_WMA));
+      const list = (field: Field) => [`${field} A`, `${field} B`, `${field} C`];
+      const all = Object.fromEntries(fields.map((f) => [f, list(f)]));
+      const once = await edited(source, all);
+      expect(await shown(once, fields)).toStrictEqual(fields.map(list));
+      expect(attributesOf(once).sort()).toStrictEqual(
+        fields
+          .flatMap((f) => [`${FIELDS[f]}=${f} B`, `${FIELDS[f]}=${f} C`])
+          .sort(),
+      );
+      // An edit of another field moves none of them.
+      const twice = await edited(once, { album: ["X"] });
+      expect(await shown(twice, fields)).toStrictEqual(fields.map(list));
+      // A shorter list leaves no old value behind, and an empty one leaves none.
+      const single = await edited(twice, {
+        title: ["T"],
+        artist: ["A"],
+        copyright: [],
+        comment: [],
+      });
+      expect(await shown(single, fields)).toStrictEqual([
+        ["T"],
+        ["A"],
+        undefined,
+        undefined,
+      ]);
+      expect(attributesOf(single)).toStrictEqual([]);
+    });
+
+    it(`[${backend}] shows and replaces the copy that ffmpeg writes beside the artist`, async () => {
+      const source = new Uint8Array(await readFile(FIXTURE_PATH.wma));
+      expect(attributesOf(source)).toStrictEqual([
+        "Author=Prince and The Revolution",
+      ]);
+      expect(await shown(source, ["artist", "AUTHOR"])).toStrictEqual([
+        ["Prince and The Revolution"],
+        undefined,
+      ]);
+      const saved = await edited(source, { artist: ["New"] });
+      expect(await shown(saved, ["artist"])).toStrictEqual([["New"]]);
+      expect(attributesOf(saved)).toStrictEqual([]);
+    });
+
+    it(`[${backend}] keeps a text that is too long for the field, and the file`, async () => {
+      const source = new Uint8Array(await readFile(SILENCE_WMA));
+      for (const length of [32766, 32767, 40000]) {
+        const long = "x".repeat(length);
+        const edit = Object.fromEntries(fields.map((f) => [f, [long, f]]));
+        const saved = await edited(source, { ...edit, album: ["X"] });
+        const lengths = (await shown(saved, [...fields, "album"])).map((v) =>
+          v?.map((text) => (text === long ? length : text)),
+        );
+        expect(lengths).toStrictEqual([
+          ...fields.map((f) => [length, f]),
+          ["X"],
+        ]);
+      }
+    });
+
+    it(`[${backend}] leaves properties named AUTHOR and DESCRIPTION apart`, async () => {
+      const source = new Uint8Array(await readFile(SILENCE_WMA));
+      const keys = ["artist", "AUTHOR", "comment", "DESCRIPTION"];
+      const saved = await edited(source, {
+        artist: ["A", "B"],
+        AUTHOR: ["Writer"],
+        comment: ["C", "D"],
+        DESCRIPTION: ["Text"],
+      });
+      const all = [["A", "B"], ["Writer"], ["C", "D"], ["Text"]];
+      expect(await shown(saved, keys)).toStrictEqual(all);
+      const removed = await edited(saved, { AUTHOR: [], DESCRIPTION: [] });
+      expect(await shown(removed, keys)).toStrictEqual([
+        ["A", "B"],
+        undefined,
+        ["C", "D"],
+        undefined,
+      ]);
     });
   }
 });
