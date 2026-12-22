@@ -15,7 +15,6 @@ import type {
   MediaChecksum,
   MediaChecksumOptions,
 } from "../src/taglib/audio-file-checksum.ts";
-import { getPlatformIO } from "../src/runtime/platform-io.ts";
 import type { Format } from "./shared-fixtures.ts";
 import { fileExists, FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -228,12 +227,10 @@ class AudioFileBackendAdapter implements BackendAdapter {
     // The checksum is pure JS over the bytes, so there is no backend behaviour
     // here to differ on. The backend-specific part — a handle that holds no
     // bytes at all (WASI path mode) versus one holding the file — is covered by
-    // the AudioFile surface group in tests/media-checksum.test.ts. The buffer
-    // is the whole file, so `partiallyLoaded: false` is a fact, not a guess.
+    // the AudioFile surface group in tests/media-checksum.test.ts.
     return await mediaChecksum(
-      { bytes: buffer, partiallyLoaded: false },
+      { whole: () => buffer, start: () => buffer },
       ext,
-      getPlatformIO,
       options,
     );
   }

@@ -190,7 +190,7 @@ export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error
 // @public
 export function isValidAudioFile(file: AudioFileInput): Promise<boolean>;
 
-// @public (undocumented)
+// @public
 export type MediaChecksum = {
     source: "audio-payload" | "file";
     algorithm: "sha256";

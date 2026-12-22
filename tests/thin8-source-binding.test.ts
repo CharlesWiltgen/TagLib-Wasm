@@ -10,7 +10,14 @@
  *  - identity-absent path handles refuse instead of silently skipping checks
  */
 import { rmSync, symlinkSync } from "node:fs";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import {
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vite-plus/test";
@@ -169,51 +176,68 @@ describe("descriptor-bound source reads", () => {
     }
   });
 
-  for (const backend of ["wasi", "emscripten"] as const) {
-    it(`[${backend}] rejects a checksum whose source read was temporarily retargeted`, async () => {
-      const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-checksum-"));
-      const targetA = join(dir, "a.flac");
-      const targetB = join(dir, "b.flac");
-      const alias = join(dir, "alias.flac");
-      const original = new Uint8Array(await readFile(FLAC));
-      const replacement = mutateFlacSameLength(original);
-      await writeFile(targetA, original);
-      await writeFile(targetB, replacement);
-      await symlink(targetA, alias);
-      const tl = await TagLib.initialize({ forceWasmType: backend });
+  it("[emscripten] rejects a checksum whose source read was temporarily retargeted", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-checksum-"));
+    const targetA = join(dir, "a.flac");
+    const targetB = join(dir, "b.flac");
+    const alias = join(dir, "alias.flac");
+    const original = new Uint8Array(await readFile(FLAC));
+    await writeFile(targetA, original);
+    await writeFile(targetB, mutateFlacSameLength(original));
+    await symlink(targetA, alias);
+    const tl = await TagLib.initialize({ forceWasmType: "emscripten" });
+    try {
+      const file = await tl.open(alias, SMALL_WINDOWS);
       try {
-        const file =
-          backend === "wasi"
-            ? await tl.open(alias)
-            : await tl.open(alias, SMALL_WINDOWS);
-        try {
-          let retargeted = false;
-          _setPlatformIOForTesting(
-            temporaryRetargetIO(alias, alias, targetA, targetB, () => {
-              retargeted = true;
-            }),
-          );
-          await expectRejects(
-            () => file.mediaChecksum(),
-            "FILE_CHANGED",
-            "changed before it was read",
-          );
-          expect(retargeted).toStrictEqual(true);
+        let retargeted = false;
+        _setPlatformIOForTesting(
+          temporaryRetargetIO(alias, alias, targetA, targetB, () => {
+            retargeted = true;
+          }),
+        );
+        await expectRejects(
+          () => file.mediaChecksum(),
+          "FILE_CHANGED",
+          "changed before it was read",
+        );
+        expect(retargeted).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
-          retargeted = false;
-          await expectRejects(
-            () => file.mediaChecksum({ basis: "pcm" }),
-            "FILE_CHANGED",
-            "changed before it was read",
-          );
-          expect(retargeted).toStrictEqual(true);
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it.skipIf(process.platform === "win32")(
+      `[${backend}] a checksum is that of the open file, whatever its path leads to now`,
+      async () => {
+        const dir = await mkdtemp(join(tmpdir(), "taglib-thin8-checksum-"));
+        const original = new Uint8Array(await readFile(FLAC));
+        const [a, b] = [join(dir, "a.flac"), join(dir, "b.flac")];
+        await writeFile(a, original);
+        await writeFile(b, mutateFlacSameLength(original));
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const inMemory = await tl.open(original);
+        const file = await tl.open(a, { partial: false });
+        const sums = async (of: typeof file) => [
+          await of.mediaChecksum(),
+          await of.mediaChecksum({ basis: "pcm" }),
+        ];
+        try {
+          const expected = await sums(inMemory);
+          await rm(a);
+          expect(await sums(file)).toStrictEqual(expected);
+          await rename(b, a);
+          expect(await sums(file)).toStrictEqual(expected);
         } finally {
           file.dispose();
+          inMemory.dispose();
+          await rm(dir, { recursive: true, force: true });
         }
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
+      },
+    );
   }
 
   it("[wasi] refuses readback and checksum when the source identity cannot be established", async () => {

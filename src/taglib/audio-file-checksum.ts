@@ -1,19 +1,15 @@
 /**
  * @fileoverview `mediaChecksum()`: a SHA-256 of a file's *encoded media
  * payload* — the bytes that are the audio, and not the tags around them — plus
- * FLAC's STREAMINFO digest passthrough. Factored out of `AudioFileImpl` so the
- * source rule below (what actually gets hashed) is stated exactly once.
+ * FLAC's STREAMINFO digest passthrough.
  */
 
 import { taglibError } from "../errors/base.ts";
 import { unsupportedOperation } from "../errors/argument-error.ts";
 import { flacStreamInfoMd5, mediaRanges } from "./media-ranges.ts";
 import type { ByteRange } from "./media-ranges.ts";
-import type { PlatformIO } from "../runtime/platform-io.ts";
-import { fileError, identityUnavailable } from "../errors/file-error.ts";
-import type { FileIdentity } from "../utils/file-identity.ts";
-import { readBlob } from "../utils/file.ts";
 
+/** A digest of the audio in a file, with what it covers and how it was made. */
 export type MediaChecksum =
   | {
       source: "audio-payload" | "file";
@@ -39,78 +35,16 @@ export type ChecksumSource = MediaChecksum["source"];
 /** The algorithm any returned checksum can carry — narrowed by `source`. */
 export type ChecksumAlgorithm = MediaChecksum["algorithm"];
 
-/**
- * What the checksum needs from the open handle — module-internal, and not
- * re-exported from either entry point (`ChecksumSource` above is the public name,
- * and a handle descriptor must not shadow it).
- */
-interface ChecksumHandleSource {
-  /** The bytes the handle holds — a full file, a partial-load window image, or
-   * nothing at all when the data lives on disk (WASI path mode). */
-  bytes: Uint8Array;
-  /** The path, when the handle was opened from one. */
-  path?: string;
-  /** The generation captured when the handle was opened; path reads verify
-   * the opened descriptor against it before and after reading. */
-  identity?: FileIdentity;
-  /** The File/Blob, when the handle was opened from one. */
-  blob?: Blob;
-  /** True when `bytes` is a spliced header+footer image rather than the file.
-   * Must be captured when the handle is created: `saveToFile()` clears the
-   * instance's own flag while the bytes stay spliced. */
-  partiallyLoaded: boolean;
+/** The open file, as the module that owns its bytes gives it (persistence.ts). */
+interface OpenFileBytes {
+  whole(): Uint8Array | Promise<Uint8Array>;
+  /** At least the first `size` bytes, or all that there are. */
+  start(size: number): Uint8Array;
 }
 
-/** The header window a path-mode handle reads for `basis: "pcm"`: STREAMINFO is
- * a FLAC file's first metadata block, so nothing else in a 16-byte digest's
- * worth of work needs reading — unless the tag in front of it is larger than
- * this, which is why a window without a digest falls back to the whole file. */
+/** What is read for `basis: "pcm"`: STREAMINFO is a FLAC file's first metadata block, so
+ * nothing else is needed, unless the tag in front of it is larger than this. */
 const STREAMINFO_WINDOW = 65536;
-
-/**
- * The file's bytes — the checksum uses the same backing authority as
- * getFileBuffer():
- *
- * 1. a complete resident image (a non-partial handle's bytes) wins: it is the
- *    live recording the handle describes, even when a source pathname exists;
- * 2. otherwise a path is read through an opened descriptor whose fstat before
- *    and after the read must match the generation captured at open;
- * 3. a Blob/File is read (a partial File has no path — the only way back);
- * 4. otherwise throw. A partial handle with no re-readable source (its source
- *    and blob are gone) has only a spliced image in memory — returning it would
- *    hash a truncated file and label it source: "audio-payload".
- *
- * The read is whole-file on purpose: ranges cannot be derived from a spliced
- * image (the MPEG and MP4 walks need every frame and atom), and the digest needs
- * the payload anyway — so the only extra bytes are the container's tag regions.
- */
-
-async function fileBytes(
-  source: ChecksumHandleSource,
-  getIO: () => PlatformIO,
-): Promise<Uint8Array> {
-  if (!source.partiallyLoaded && source.bytes.length > 0) return source.bytes;
-  // Resolve the platform only when a path has to be read. In-memory bytes,
-  // Blobs and partial spliced images need no filesystem at all — and in the
-  // browser the resolver is a stub that throws, so an eager call would break
-  // every checksum.
-  if (source.path) {
-    if (source.identity === undefined) {
-      throw identityUnavailable(source.path, "mediaChecksum");
-    }
-    try {
-      return (await getIO().readFile(source.path, source.identity)).data;
-    } catch (error) {
-      throw fileError(error, { operation: "mediaChecksum", path: source.path });
-    }
-  }
-  if (source.blob) return readBlob(source.blob);
-  throw taglibError(
-    "INTERNAL",
-    "This handle has neither the whole file nor a source to read it from",
-    {},
-  );
-}
 
 /** Web Crypto has no streaming digest, so the payload is materialized once —
  * bounded by the payload the caller asked us to hash. The return is annotated
@@ -166,74 +100,20 @@ function joinRanges(
   return out;
 }
 
-/** STREAMINFO window: caller bytes, or a header read in path mode. */
-async function streamInfoWindow(
-  source: ChecksumHandleSource,
-  getIO: () => PlatformIO,
-): Promise<Uint8Array | undefined> {
-  // STREAMINFO sits at the very start of the *file*, so a partial image (which
-  // always begins at offset 0) already carries it. A handle with no bytes at
-  // all (WASI path mode) reads a header window first — never the file, since
-  // the digest is 16 bytes.
-  if (source.bytes.length > 0) return source.bytes;
-  if (source.path) {
-    const io = getIO();
-    if (io.readPartial) {
-      if (source.identity === undefined) {
-        throw identityUnavailable(source.path, "mediaChecksum");
-      }
-      try {
-        return (
-          await io.readPartial(
-            source.path,
-            STREAMINFO_WINDOW,
-            0,
-            source.identity,
-          )
-        ).data;
-      } catch (error) {
-        throw fileError(error, {
-          operation: "mediaChecksum",
-          path: source.path,
-        });
-      }
-    }
-  }
-  return undefined;
-}
-
 /**
- * Digest from the window, retrying with the full file when the marker is out of
- * reach. `flacStreamInfoMd5`, not `walkFlac`: the digest wants the marker and
- * the first block, while the walk ends the stream at the metadata chain's
- * implied end, and `flacEnd` answers an offset past the bytes in hand rather
- * than giving up. A chain larger than the window just read — a cover picture is
- * enough — therefore walks as "no audio bytes" and carries no digest, even
- * though the 16 bytes it wants are inside that window. Seeking straight to the
- * marker and the first block is all the digest needs.
+ * `flacStreamInfoMd5`, not `walkFlac`: the digest wants the marker and the first block,
+ * while the walk ends the stream at the metadata chain's implied end, which a cover
+ * picture puts behind the bytes in hand. No digest means that the marker is out of
+ * reach: an ID3v2 tag with a cover in front of it can be larger than the window.
  */
-async function streamInfoMd5(
-  source: ChecksumHandleSource,
-  getIO: () => PlatformIO,
-  windowed: Uint8Array | undefined,
-): Promise<string | undefined> {
-  let md5 = windowed === undefined ? undefined : flacStreamInfoMd5(windowed);
-  // A window that carries no digest means the *marker* is out of reach, not that
-  // the file has none: a prepended ID3v2 tag larger than the window puts it
-  // there (a tag with cover art routinely does), so read the source and try
-  // again. The source is not re-read when the window already WAS the source —
-  // the caller's own bytes are the file.
-  if (md5 === undefined && windowed !== source.bytes) {
-    md5 = flacStreamInfoMd5(await fileBytes(source, getIO));
-  }
-  return md5;
-}
+const streamInfoMd5 = async (source: OpenFileBytes) =>
+  flacStreamInfoMd5(source.start(STREAMINFO_WINDOW)) ??
+  flacStreamInfoMd5(await source.whole());
 
 /** FLAC STREAMINFO MD5 (`basis: "pcm"`), the only format that supports it. */
 async function pcmChecksum(
-  source: ChecksumHandleSource,
+  source: OpenFileBytes,
   format: string,
-  getIO: () => PlatformIO,
 ): Promise<MediaChecksum> {
   // Case-insensitive like `mediaRanges`: the AudioFile reports "FLAC" while
   // callers pass the extension ("flac"), and a case-sensitive compare here
@@ -243,8 +123,7 @@ async function pcmChecksum(
       "FLAC",
     ]);
   }
-  const windowed = await streamInfoWindow(source, getIO);
-  const md5 = await streamInfoMd5(source, getIO, windowed);
+  const md5 = await streamInfoMd5(source);
   if (md5 === undefined) {
     throw taglibError(
       "INVALID_FORMAT",
@@ -261,14 +140,13 @@ async function pcmChecksum(
 }
 
 export async function mediaChecksum(
-  source: ChecksumHandleSource,
+  source: OpenFileBytes,
   format: string,
-  getIO: () => PlatformIO,
   options: MediaChecksumOptions = {},
 ): Promise<MediaChecksum> {
-  if (options.basis === "pcm") return pcmChecksum(source, format, getIO);
+  if (options.basis === "pcm") return pcmChecksum(source, format);
 
-  const bytes = await fileBytes(source, getIO);
+  const bytes = await source.whole();
   // A fallback already carries the whole file as one range, so this is also the
   // whole-file path — `kind` is the only authority on which it was.
   const walk = mediaRanges(format, bytes);

@@ -2391,8 +2391,8 @@ save(options?: SaveOptions): true
 Returns `true`, or throws: `SAVE_REFUSED` when nothing was written and the file can
 still be used, as for a partially loaded handle (open with `{ partial: false }` or use
 `saveToFile()`), a code of the category `file` when the file is as it was and the open file
-still has your edits, and `SAVE_FAILED` when the save stopped partway and the file must be
-reopened. Calling `save()` while any `saveToFile()` is in flight throws.
+still has your edits, and `SAVE_FAILED` when the save failed in another way. The file must
+be reopened then, and it can be half written. Calling `save()` while any `saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
@@ -2436,7 +2436,8 @@ An existing file is changed where it is, so it keeps its permissions, dates, lin
 other attributes; a new one gets the permissions of any new file. A save to another path
 leaves the source untouched. A file that was opened in part is read whole, and the
 accepted edits are made again on that. Only what differs from the file is written, so a save
-without an edit leaves the file and its time alone.
+without an edit leaves the file and its time alone. After a save that the disk refused, the
+next one writes the whole file.
 
 A save returns once the disk has the data, so it does not report success for data that a
 full disk or a network drive refused. Only a file system that cannot tell, such as a WebDAV

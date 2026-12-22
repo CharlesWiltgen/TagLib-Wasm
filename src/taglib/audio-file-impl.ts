@@ -15,7 +15,6 @@ import {
   mediaChecksum,
   type MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
-import { getPlatformIO } from "../runtime/platform-io.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
 import {
   assertSavableHandle,
@@ -25,8 +24,9 @@ import {
   createPersistence,
   type Persistence,
   readPathContent,
-  savedElsewhere,
   saveInMemory,
+  startOfFile,
+  wholeFile,
 } from "./persistence.ts";
 import { captureDestinationExpectation } from "../utils/publish.ts";
 import {
@@ -176,38 +176,13 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   }
 
   mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum> {
-    const partiallyLoaded = this.backing.kind === "partial";
-    const bytes =
-      savedElsewhere(this.backing, this.handle.pathContent?.()) ??
-      this.handle.getBuffer();
-    // A complete resident image is the live
-    // recording the handle describes; only a handle with no complete bytes
-    // falls back to its source.
-    const useResident = !partiallyLoaded && bytes.length > 0;
-    const identity = this.backing.identity;
+    const { handle, backing } = this;
     return mediaChecksum(
       {
-        bytes,
-        // Both optional fields are conditional: they are `undefined` far more
-        // often than not, and `exactOptionalPropertyTypes` refuses an explicit
-        // `undefined` on an optional property.
-        ...(!useResident && this.sourcePath !== undefined
-          ? {
-              path: this.sourcePath,
-              ...(identity !== undefined ? { identity } : {}),
-            }
-          : {}),
-        // originalSource is the File when the caller passed one. A partial File
-        // has no path, so this is the only way back to the real bytes.
-        ...(!useResident && this.originalSource instanceof Blob
-          ? { blob: this.originalSource }
-          : {}),
-        partiallyLoaded,
+        whole: () => wholeFile(handle, backing),
+        start: (size) => startOfFile(handle, backing, size),
       },
       this.getFormat(),
-      // Pass the resolver, not its result: the browser build replaces it with
-      // a throwing stub, and Uint8Array/File inputs never need the filesystem.
-      getPlatformIO,
       options,
     );
   }

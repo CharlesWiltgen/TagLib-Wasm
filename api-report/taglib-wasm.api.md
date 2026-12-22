@@ -690,7 +690,7 @@ export interface LoadTagLibOptions {
     wasmUrl?: string;
 }
 
-// @public (undocumented)
+// @public
 export type MediaChecksum = {
     source: "audio-payload" | "file";
     algorithm: "sha256";

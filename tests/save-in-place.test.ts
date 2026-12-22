@@ -76,6 +76,7 @@ type WritingFs = {
     position: number,
   ) => number;
   fsyncSync: (fd: number) => void;
+  closeSync: (fd: number) => void;
   fstatSync: (fd: number, options: unknown) => unknown;
   futimesSync: (fd: number, atime: Date, mtime: Date) => void;
 };
@@ -109,6 +110,25 @@ async function withFlush(
     await run();
   } finally {
     nodeFs.fsyncSync = fsyncSync;
+  }
+}
+
+/** Run `run` where closing a file that was written to fails, as on a network drive. */
+async function withFailingClose(run: () => Promise<void>): Promise<void> {
+  const { writeSync, closeSync } = nodeFs;
+  const written = new Set<number>();
+  nodeFs.writeSync = (fd, ...rest) => {
+    written.add(fd);
+    return writeSync(fd, ...rest);
+  };
+  nodeFs.closeSync = (fd) => {
+    closeSync(fd);
+    if (written.delete(fd)) throw diskFull();
+  };
+  try {
+    await run();
+  } finally {
+    Object.assign(nodeFs, { writeSync, closeSync });
   }
 }
 
@@ -457,62 +477,59 @@ for (const backend of BACKENDS) {
           }
         }));
 
+      const refuse = () => {
+        throw diskFull();
+      };
+
       it("and fails where it has not", () =>
         inFolder(async (dir) => {
           const path = join(dir, "song.mp3");
-          const full = () => {
-            throw diskFull();
-          };
           const long = "Long ".repeat(100_000);
-          expect(await save(path, long, full)).toBe("IO_FAILED");
+          expect(await save(path, long, refuse)).toBe("IO_FAILED");
           expect(await bytesAt(path)).toStrictEqual(await withRoom());
-          expect(await save(path, "Short", full)).toBe("SAVE_FAILED");
+          expect(await save(path, "Short", refuse)).toBe("SAVE_FAILED");
         }));
 
       // The system shows what was written, and calls it clean, though the disk has it not.
-      it("and writes all of a file again that the disk did not take", () =>
+      it.each([
+        ["when asked", (run: () => Promise<void>) => withFlush(refuse, run)],
+        ["when the file is closed", withFailingClose],
+      ])("and writes all of a file again that was refused %s", (_, failing) =>
         inFolder(async (dir) => {
           const path = join(dir, "song.mp3");
           await writeFile(path, await withRoom());
-          const attempt = async (flush: () => void) => {
+          const attempt = async (
+            around: (run: () => Promise<void>) => Promise<void>,
+          ) => {
             const calls: [number, number][] = [];
-            let flushes = 0;
             const file = await open(path);
             file.tag().setTitle("Again");
             await watchingWrites(
               (at, length) => void calls.push([at, at + length]),
               () =>
-                withFlush(
-                  () => {
-                    flushes++;
-                    flush();
-                  },
-                  async () => {
-                    await file.saveToFile().catch(() => calls.push([-1, -1]));
-                  },
-                ),
+                around(async () => {
+                  await file.saveToFile().catch(() => calls.push([-1, -1]));
+                }),
             );
             file.dispose();
-            return { calls, flushes };
+            return calls;
           };
-          const failed = await attempt(() => {
-            throw diskFull();
-          });
-          expect(failed.calls.at(-1)).toStrictEqual([-1, -1]);
+          expect((await attempt(failing)).at(-1)).toStrictEqual([-1, -1]);
           const { size } = await stat(path);
-          const { calls } = await attempt(() => {});
+          const calls = await attempt((run) => run());
           let end = 0;
           for (const [from, to] of calls.sort(([a], [b]) => a - b)) {
             expect(from).toBeLessThanOrEqual(end);
             end = Math.max(end, to);
           }
           expect(end).toBe(size);
-          expect(await attempt(() => {})).toStrictEqual({
-            calls: [],
-            flushes: 1,
-          });
+          let flushes = 0;
+          const counting = (run: () => Promise<void>) =>
+            withFlush(() => void flushes++, run);
+          expect([await attempt(counting), flushes]).toStrictEqual([[], 1]);
           expect(await titleAt(path)).toBe("Again");
-        }));
+        }),
+      );
 
       it("and saves where the file system cannot tell", () =>
         inFolder(async (dir) => {

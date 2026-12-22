@@ -15,7 +15,11 @@
  * it all (owner decision, 2026-12-22), also one that finds nothing to write: the file can
  * show what an earlier save wrote and the disk did not take.
  */
-import { type TagLibError, taglibError } from "../errors/base.ts";
+import {
+  isTagLibError,
+  type TagLibError,
+  taglibError,
+} from "../errors/base.ts";
 import {
   fileChanged,
   fileError,
@@ -85,14 +89,6 @@ export function bytesContent(bytes: Uint8Array): FileContent {
       [Symbol.dispose]: () => undefined,
     }),
   };
-}
-
-/** Whether the file that `content` is based on, of `size` bytes, holds just that. */
-export function isInPlace(content: FileContent, size: number): boolean {
-  return (
-    content.size === size &&
-    content.ranges().every(({ at, source }) => source === at)
-  );
 }
 
 /** All of `content` in memory. */
@@ -373,6 +369,8 @@ export type SaveTarget = {
    * save, it is undefined where the system does not say it.
    */
   readonly settled?: (identity: FileIdentity | undefined) => void;
+  /** Called when the save left the file half written. */
+  readonly spoiled?: () => void;
 };
 
 const destinationChanged = (path: string): TagLibError =>
@@ -408,6 +406,8 @@ function writeAndClose(
   try {
     file.close();
   } catch (error) {
+    // A network drive can send the data only now.
+    if (identity !== undefined) notOnDisk.add(fileKey(identity));
     throw stoppedPartway(target, error);
   }
   return identity;
@@ -418,7 +418,7 @@ function overwrite(
   target: string,
   render: () => FileContent,
   expected: FileIdentity,
-  settled: SaveTarget["settled"],
+  { settled, spoiled }: SaveTarget,
 ): FileIdentity | undefined {
   let file: SyncFile;
   try {
@@ -427,12 +427,14 @@ function overwrite(
     throw isFileNotFound(error) ? destinationChanged(target) : error;
   }
   let left: FileIdentity | undefined;
+  let isRendered = false;
   try {
     return writeAndClose(file, target, () => {
       const opened = file.identity();
       if (opened === undefined) throw identityUnavailable(target, OPERATION);
       if (!sameFileVersion(expected, opened)) throw destinationChanged(target);
       const content = render();
+      isRendered = true;
       try {
         writeInto(file, opened, content, target);
       } finally {
@@ -441,6 +443,7 @@ function overwrite(
     });
   } catch (error) {
     if (left !== undefined) settled?.(left);
+    if (isRendered && isTagLibError(error, "SAVE_FAILED")) spoiled?.();
     throw error;
   }
 }
@@ -504,15 +507,16 @@ function create(
 export function commitContent(
   target: string,
   render: () => FileContent,
-  { expectation, settled }: SaveTarget,
+  saveTarget: SaveTarget,
 ): void {
+  const { expectation, settled } = saveTarget;
   const fs = syncFs();
   if (fs === undefined) throw noFileSystem(OPERATION, undefined, target);
   let written: FileIdentity | undefined;
   try {
     written =
       expectation.kind === "existing"
-        ? overwrite(fs, target, render, expectation.identity, settled)
+        ? overwrite(fs, target, render, expectation.identity, saveTarget)
         : create(fs, target, expectation.resolved, render);
   } catch (error) {
     throw writeError(error, target);

@@ -29,9 +29,9 @@ function fakeHandle(save: () => void) {
   return { handle, wasInvalidated: () => invalidated };
 }
 
-async function runPartialRender(save: () => void) {
+async function runPartialRender(save: () => void, inPlace: boolean) {
   const source = await createTempFile(".mp3");
-  const target = await createTempFile(".mp3");
+  const target = inPlace ? source : await createTempFile(".mp3");
   const original = new Uint8Array([1, 2, 3]);
   await writeFile(source, original);
   await writeFile(target, original);
@@ -71,14 +71,23 @@ async function runPartialRender(save: () => void) {
 }
 
 describe("partial-save render outcome", () => {
-  it("is lost with its copy, and the open file stays as it was", async () => {
-    const result = await runPartialRender(() => {
-      throw new Error("render failed");
-    });
-    expect(result.liveInvalidated).toStrictEqual(false);
-    expect(result.freshInvalidated).toStrictEqual(true);
-    expect(result.targetBytes).toStrictEqual(result.sourceBytes);
-  });
+  it.each([
+    ["its own file", true],
+    ["another file", false],
+  ])(
+    "is lost, and the open file keeps its edits, for %s",
+    async (_, inPlace) => {
+      const result = await runPartialRender(() => {
+        throw new Error("render failed");
+      }, inPlace);
+      expect(result.liveInvalidated).toStrictEqual(false);
+      expect(result.freshInvalidated).toStrictEqual(true);
+      expect(result).toMatchObject({
+        sourceBytes: new Uint8Array([1, 2, 3]),
+        targetBytes: new Uint8Array([1, 2, 3]),
+      });
+    },
+  );
 });
 
 describe("a save that leaves nothing", () => {

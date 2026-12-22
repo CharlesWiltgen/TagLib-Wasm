@@ -68,21 +68,16 @@ function windowsOf(
   return { head, tail, layout: { totalSize: bytes.length } };
 }
 
-async function readSource(
+/** All of a file that was opened in part, or undefined where it cannot be read again. */
+export async function readSource(
   backing: PartialBacking,
-  target: string,
-): Promise<Uint8Array> {
+  operation: string,
+): Promise<Uint8Array | undefined> {
   const { source, identity } = backing;
-  if (source === undefined) {
-    throw saveRefused(
-      "partial-load",
-      "The file was opened in part, and the rest cannot be read. Open it with { partial: false }",
-      target,
-    );
-  }
+  if (source === undefined) return undefined;
   // A File owns its bytes: there is no path that another program could change.
   if (typeof source === "string" && identity === undefined) {
-    throw identityUnavailable(backing.originPath ?? source, "save");
+    throw identityUnavailable(backing.originPath ?? source, operation);
   }
   return readFileData(source, identity);
 }
@@ -183,7 +178,9 @@ export async function savePartial(
   context: PartialSaveContext,
 ): Promise<Backing> {
   const { backing, target } = context;
+  const raw = unwrapRecordedHandle(context.handle());
   const { inPlace, ...saved } = saveTarget(
+    raw,
     backing,
     target,
     context.destination,
@@ -191,8 +188,15 @@ export async function savePartial(
   // Snapshot the batch before the first await: edits made while this save is
   // in flight belong to the next save.
   const batch = backing.edits.slice();
-  const fullBytes = await readSource(backing, target);
-  return runSave(unwrapRecordedHandle(context.handle()), inPlace, () => {
+  const fullBytes = await readSource(backing, "save");
+  if (fullBytes === undefined) {
+    throw saveRefused(
+      "partial-load",
+      "The file was opened in part, and the rest cannot be read. Open it with { partial: false }",
+      target,
+    );
+  }
+  return runSave(raw, () => {
     let rendered = fullBytes;
     const render = () => {
       rendered = renderReplay(

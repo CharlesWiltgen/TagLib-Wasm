@@ -24,12 +24,15 @@ import {
   commitContent,
   contentBytes,
   type FileContent,
-  isInPlace,
   type SaveTarget,
   wholeContent,
 } from "../utils/publish.ts";
 import type { SaveDestination } from "../utils/save-destinations.ts";
-import { savePartial, type PartialSaveContext } from "./partial-save.ts";
+import {
+  type PartialSaveContext,
+  readSource,
+  savePartial,
+} from "./partial-save.ts";
 import type { RecordedEdit } from "./partial-edits.ts";
 
 /** The real layout of the source when a partial load read its windows. */
@@ -141,16 +144,41 @@ export function readPathContent(
   return bytes;
 }
 
-/** What a file opened by path holds since a save to another path, if there was one. */
-export function savedElsewhere(
+/** The first bytes of the open file, as many as it has up to `size`. */
+export function startOfFile(
+  handle: WasmFileHandle,
   backing: Backing,
-  content: FileContent | undefined,
-): Uint8Array | undefined {
-  if (backing.kind === "partial" || content === undefined) return undefined;
-  return backing.identity === undefined ||
-    isInPlace(content, backing.identity.size)
-    ? undefined
-    : readPathContent(backing, content);
+  size: number,
+): Uint8Array {
+  const content = handle.pathContent?.();
+  if (content === undefined || backing.kind === "partial") {
+    return handle.getBuffer();
+  }
+  return readPathContent(backing, {
+    ...content,
+    size: Math.min(size, content.size),
+  });
+}
+
+/** All of the open file, as it was at the last save. */
+export async function wholeFile(
+  handle: WasmFileHandle,
+  backing: Backing,
+): Promise<Uint8Array> {
+  if (backing.kind === "full") {
+    const content = handle.pathContent?.();
+    return content === undefined
+      ? handle.getBuffer()
+      : readPathContent(backing, content);
+  }
+  // What a file opened in part has in memory is no file.
+  const bytes = await readSource(backing, "read");
+  if (bytes !== undefined) return bytes;
+  throw taglibError(
+    "INTERNAL",
+    "This handle has neither the whole file nor a source to read it from",
+    {},
+  );
 }
 
 /** Whether `options` ask for a change of their own. Only MPEG files have them. */
@@ -234,8 +262,9 @@ function renderContent(
   return { ...wholeContent(content), verify: () => assertUnchanged(backing) };
 }
 
-/** Where a save goes: to the file that `backing` has open, or to another one. */
+/** Where a save of `handle` goes: to the file that `backing` has open, or to another one. */
 export function saveTarget(
+  handle: WasmFileHandle,
   backing: Backing,
   target: string,
   destination: SaveDestination | undefined,
@@ -260,27 +289,19 @@ export function saveTarget(
       }
       backing.identity = written;
     },
+    // What the handle shows is no longer what its file holds.
+    spoiled() {
+      if (inPlace) handle.invalidate?.();
+    },
   };
 }
 
-/**
- * Run a save of `handle`. One that fails leaves the handle usable, with its edits, unless
- * the file that it has open is half written or no longer what it shows.
- */
-export function runSave<T>(
-  handle: WasmFileHandle,
-  inPlace: boolean,
-  save: () => T,
-): T {
+/** Run a save of `handle`, which cannot be used further where the error says so. */
+export function runSave<T>(handle: WasmFileHandle, save: () => T): T {
   try {
     return save();
   } catch (error) {
-    if (
-      isTagLibError(error, "HANDLE_INVALIDATED") ||
-      (inPlace && isTagLibError(error, "SAVE_FAILED"))
-    ) {
-      handle.invalidate?.();
-    }
+    if (isTagLibError(error, "HANDLE_INVALIDATED")) handle.invalidate?.();
     throw error;
   }
 }
@@ -293,9 +314,9 @@ export function commitFullSave(
   options: SaveOptions | undefined,
   destination?: SaveDestination,
 ): void {
-  const target = saveTarget(backing, path, destination);
+  const target = saveTarget(handle, backing, path, destination);
   const { inPlace } = target;
-  runSave(handle, inPlace, () => {
+  runSave(handle, () => {
     commitContent(
       path,
       () => renderContent(handle, backing, options, path, inPlace),
