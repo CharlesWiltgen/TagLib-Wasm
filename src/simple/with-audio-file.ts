@@ -133,11 +133,12 @@ export async function withAudioFileSave(
   );
 }
 
+/** Edits a file in place. Resolves to the identity of the file it left there. */
 export async function withAudioFileSaveToFile(
   file: string,
   fn: (audioFile: AudioFile) => void,
   expectation?: PublishExpectation,
-): Promise<void> {
+): Promise<FileIdentity> {
   const bound = resolveAbsolutePath(file);
   // Bind the destination generation (or absence) before the first await: the
   // open and the publication both verify against this binding.
@@ -151,7 +152,7 @@ export async function withAudioFileSaveToFile(
   );
   return usingAudioFile(audioFile, async (audioFile) => {
     fn(audioFile);
-    await saveToFileWithTargetExpectation(
+    return saveToFileWithTargetExpectation(
       audioFile,
       bound,
       destinationExpectation,

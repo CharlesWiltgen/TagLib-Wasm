@@ -29,30 +29,38 @@ import {
   captureDestinationExpectation,
   type PublishExpectation,
 } from "../utils/publish.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
+import {
+  createSaveDestinations,
+  type SaveDestination,
+} from "../utils/save-destinations.ts";
 import { createFullBufferHandle } from "./open-handle.ts";
 
 type ExpectationTargetSaver = (
   targetPath: string,
   options: SaveOptions | undefined,
   expectation: PublishExpectation,
-) => Promise<void>;
+) => Promise<FileIdentity>;
 
 /** One public saveToFile call queued on this handle. */
 type QueuedSave = {
   readonly targetPath: string;
   readonly options: SaveOptions | undefined;
-  /** Verified destination expectation captured before this call's first await. */
-  readonly capturedExpectation: PublishExpectation;
+  /** The destination, noted before this call's first await. */
+  readonly destination: SaveDestination;
 };
 
 const expectationSavers = new WeakMap<AudioFile, ExpectationTargetSaver>();
 
-/** @internal Save to an explicit target with a captured destination expectation. */
+/**
+ * @internal Save to an explicit target with a captured destination expectation.
+ * Resolves to the identity of the file it left there.
+ */
 export function saveToFileWithTargetExpectation(
   file: AudioFile,
   targetPath: string,
   expectation: PublishExpectation,
-): Promise<void> {
+): Promise<FileIdentity> {
   const saver = expectationSavers.get(file);
   if (saver === undefined) {
     return Promise.reject(
@@ -76,7 +84,8 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
   private pathModeBuffer: Uint8Array | null = null;
   private backing: Backing;
   private readonly persistence: Persistence;
-  private saveTail: Promise<void> | null = null;
+  private saveTail: Promise<FileIdentity> | null = null;
+  private readonly destinationOf = createSaveDestinations();
   private pendingSaves = 0;
 
   constructor(
@@ -276,15 +285,17 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     );
   }
 
-  private async performSaveToFile(entry: QueuedSave): Promise<void> {
+  private async performSaveToFile(entry: QueuedSave): Promise<FileIdentity> {
     this.clearCaches();
     try {
       const outcome = await this.persistence.saveToFile(
         entry.targetPath,
         entry.options,
-        entry.capturedExpectation,
+        entry.destination.expectation(),
       );
+      entry.destination.committed(outcome.committedIdentity);
       this.backing = outcome.backing;
+      return outcome.committedIdentity;
     } finally {
       this.clearCaches();
     }
@@ -294,24 +305,21 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     targetPath: string,
     options: SaveOptions | undefined,
     expectation?: PublishExpectation,
-  ): Promise<void> {
+  ): Promise<FileIdentity> {
     if (this.fileHandle !== null) {
       assertSavableHandle(this.fileHandle, targetPath);
     }
-    const capturedExpectation =
-      expectation ?? captureDestinationExpectation(targetPath);
-    const entry: QueuedSave = {
-      targetPath,
-      options,
-      capturedExpectation,
-    };
+    const destination = this.destinationOf(
+      expectation ?? captureDestinationExpectation(targetPath),
+    );
+    const entry: QueuedSave = { targetPath, options, destination };
     this.pendingSaves++;
     const run = () => this.performSaveToFile(entry);
     const previous = this.saveTail;
     const current = previous === null ? run() : previous.then(run, run);
     this.saveTail = current;
     try {
-      await current;
+      return await current;
     } finally {
       this.pendingSaves--;
       if (this.saveTail === current) this.saveTail = null;
@@ -327,6 +335,6 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
       );
     }
     const targetPath = resolveAbsolutePath(source);
-    return this.enqueueSave(targetPath, options);
+    await this.enqueueSave(targetPath, options);
   }
 }

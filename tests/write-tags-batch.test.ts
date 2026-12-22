@@ -12,9 +12,18 @@
  */
 
 import { beforeAll, describe, expect, it } from "vite-plus/test";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import fc from "fast-check";
+import { writeFileSync } from "node:fs";
+import {
+  link,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expectRejects } from "./_assert-helpers.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
@@ -314,7 +323,7 @@ function runScenarios(): void {
   // order and all report ok.
   // The default concurrency is 4: same-file entries must still serialize.
   for (const concurrency of [1, 4]) {
-    it.fails(`duplicate paths apply in input order and all report ok (concurrency ${concurrency}) [taglib-mfmy.18 6b]`, async () => {
+    it(`duplicate paths apply in input order and all report ok (concurrency ${concurrency})`, async () => {
       const { mp3, flac } = await makeTempFiles();
       const progress: Array<[number, number, string]> = [];
       const result = await writeTagsBatch(
@@ -351,7 +360,114 @@ function runScenarios(): void {
     });
   }
 
-  it.fails("duplicate paths do not reject with continueOnError=false [taglib-mfmy.18 6b]", async () => {
+  it("a change by another program between two entries for one file is kept", async () => {
+    const { mp3, flac } = await makeTempFiles();
+    const intruder = await bytesOf(flac);
+    const { items } = await writeTagsBatch(
+      [
+        { path: mp3, tags: { title: "First" } },
+        { path: mp3, tags: { title: "Second" } },
+      ],
+      {
+        concurrency: 1,
+        onProgress: (processed) => {
+          if (processed === 1) writeFileSync(mp3, intruder);
+        },
+      },
+    );
+    expect([items.map((item) => item.status), await bytesOf(mp3)]).toEqual([
+      ["ok", "error"],
+      intruder,
+    ]);
+  });
+
+  it("a failed entry changes nothing, and the next one for the file applies", async () => {
+    const { mp3 } = await makeTempFiles();
+    let call = 0;
+    const { items } = await editTagsBatch([mp3, mp3, mp3], (file) => {
+      call++;
+      file.setProperty(`ENTRY${call}`, "x");
+      if (call === 2) throw new Error("the second fails");
+    });
+    const { ENTRY1, ENTRY2, ENTRY3 } = await withFile(mp3);
+    expect([
+      items.map((item) => item.status),
+      ENTRY1,
+      ENTRY2,
+      ENTRY3,
+    ]).toStrictEqual([["ok", "error", "ok"], ["x"], undefined, ["x"]]);
+  });
+
+  it("entries behind a failed one for the file do not run with continueOnError=false", async () => {
+    const { mp3 } = await makeTempFiles();
+    let calls = 0;
+    await expectRejects(
+      () =>
+        editTagsBatch(
+          [mp3, mp3, mp3],
+          () => {
+            calls++;
+            throw new Error("the first fails");
+          },
+          { continueOnError: false },
+        ),
+      Error,
+      "the first fails",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls).toStrictEqual(1);
+  });
+
+  it("a batch leaves what its entries leave one by one", async () => {
+    const entry = fc.record({
+      name: fc.constantFrom(
+        "song1.mp3",
+        "./song1.mp3",
+        "link.mp3",
+        "song2.flac",
+      ),
+      key: fc.constantFrom("title", "artist", "album"),
+      value: fc.stringMatching(/^[a-z]{1,8}$/),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(entry, { minLength: 2, maxLength: 8 }),
+        fc.integer({ min: 1, max: 6 }),
+        fc.boolean(),
+        async (entries, concurrency, linked) => {
+          const { mp3, flac } = await makeTempFiles();
+          const dir = dirname(mp3);
+          // Windows allows a symlink only to an administrator.
+          const alias = linked || process.platform === "win32" ? link : symlink;
+          await alias(mp3, join(dir, "link.mp3"));
+          const expected = new Map([
+            [mp3, { ...(await readTags(mp3)) }],
+            [flac, { ...(await readTags(flac)) }],
+          ]);
+          for (const { name, key, value } of entries) {
+            const tags = expected.get(name === "song2.flac" ? flac : mp3);
+            Object.assign(tags ?? {}, { [key]: [value] });
+          }
+          const { items } = await writeTagsBatch(
+            entries.map(({ name, key, value }) => ({
+              path: `${dir}/${name}`,
+              tags: { [key]: value },
+            })),
+            { concurrency },
+          );
+          expect([
+            items.filter((item) => item.status !== "ok"),
+            await readTags(mp3),
+            await readTags(flac),
+          ]).toStrictEqual([[], expected.get(mp3), expected.get(flac)]);
+          await rm(dir, { recursive: true, force: true });
+        },
+      ),
+      { numRuns: 60 }, // each run opens and saves up to eight files
+    );
+  });
+
+  it("duplicate paths do not reject with continueOnError=false", async () => {
     const { mp3 } = await makeTempFiles();
     const result = await writeTagsBatch(
       [

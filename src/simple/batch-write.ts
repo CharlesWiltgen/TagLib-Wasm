@@ -6,10 +6,15 @@
 import type { AudioFile } from "../taglib.ts";
 import type { TagInput } from "../types.ts";
 import { bindPathSafely } from "../utils/file.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import {
   captureDestinationExpectation,
   type PublishExpectation,
 } from "../utils/publish.ts";
+import {
+  createSaveDestinations,
+  type SaveDestination,
+} from "../utils/save-destinations.ts";
 import { tagInputEdit } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
@@ -45,14 +50,12 @@ export interface WriteTagUpdate {
 /** One input update's result/progress slot. */
 type WriteSlot = { readonly index: number; readonly displayPath: string };
 
-/** One bound publication target: each entry binds its own path and destination
- * and is saved independently — there is no cross-entry coalescing.
- */
+/** One bound publication target. Each entry has its own open, edit and save. */
 type BoundWriteTarget = {
   boundPath: string;
   slot: WriteSlot;
-  /** Destination generation (or absence) captured at invocation. */
-  expectation: PublishExpectation;
+  /** The destination, noted at invocation. */
+  destination: SaveDestination;
 };
 
 type TagUpdateTarget = BoundWriteTarget & { update: WriteTagUpdate };
@@ -68,6 +71,7 @@ type FailedWriteTarget = {
  * await) and capture its destination generation or absence.
  */
 function bindTarget(
+  destinationOf: (captured: PublishExpectation) => SaveDestination,
   index: number,
   displayPath: string,
 ): BoundWriteTarget | FailedWriteTarget {
@@ -78,7 +82,7 @@ function bindTarget(
     return {
       boundPath: binding.bound,
       slot,
-      expectation: captureDestinationExpectation(binding.bound),
+      destination: destinationOf(captureDestinationExpectation(binding.bound)),
     };
   } catch (error) {
     return {
@@ -91,8 +95,9 @@ function bindTarget(
 function bindWriteTargets(
   updates: WriteTagUpdate[],
 ): (TagUpdateTarget | FailedWriteTarget)[] {
+  const destinationOf = createSaveDestinations();
   return updates.map((update, index) => {
-    const target = bindTarget(index, update.path);
+    const target = bindTarget(destinationOf, index, update.path);
     return "error" in target ? target : { ...target, update };
   });
 }
@@ -100,21 +105,40 @@ function bindWriteTargets(
 function bindEditTargets(
   files: string[],
 ): (BoundWriteTarget | FailedWriteTarget)[] {
-  return files.map((displayPath, index) => bindTarget(index, displayPath));
+  const destinationOf = createSaveDestinations();
+  return files.map((displayPath, index) =>
+    bindTarget(destinationOf, index, displayPath),
+  );
+}
+
+/** Runs `run` for all targets at once, but those of one file one after another. */
+function inOrderPerFile<T extends BoundWriteTarget | FailedWriteTarget>(
+  targets: readonly T[],
+  run: (target: T) => Promise<void>,
+): Promise<void>[] {
+  const last = new Map<string, Promise<void>>();
+  return targets.map((target) => {
+    const key = "error" in target ? undefined : target.destination.key;
+    if (key === undefined) return run(target);
+    const current = last.get(key)?.then(() => run(target)) ?? run(target);
+    last.set(key, current);
+    return current;
+  });
 }
 
 /**
  * shared batch-write driver: the read-side executeBatch contract applied to
  * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
  * chunks (never mid-save), progress per input slot in completion order, and
- * results in input order. Saves publish atomically except a hard-linked
+ * results in input order. Entries for one file run one after another, in input
+ * order; with `continueOnError: false`, those behind a failed one do not run. Saves publish atomically except a hard-linked
  * destination, which is rewritten in place through its verified inode and can
  * expose partial bytes if the write fails partway through.
  */
 async function executeWriteBatch<T extends BoundWriteTarget>(
   targets: readonly (T | FailedWriteTarget)[],
   options: BatchOptions,
-  writer: (target: T) => Promise<void>,
+  writer: (target: T, expectation: PublishExpectation) => Promise<FileIdentity>,
 ): Promise<BatchResult<void>> {
   const total = targets.length;
   if (total === 0) return { items: [], duration: 0 };
@@ -136,10 +160,13 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
     signal?.throwIfAborted();
     const chunk = targets.slice(i, i + concurrency);
     await Promise.all(
-      chunk.map(async (target) => {
+      inOrderPerFile(chunk, async (target) => {
         try {
           if ("error" in target) throw target.error;
-          await writer(target);
+          const { destination } = target;
+          destination.committed(
+            await writer(target, destination.expectation()),
+          );
           items[target.slot.index] = {
             status: "ok",
             path: target.slot.displayPath,
@@ -177,10 +204,8 @@ async function executeWriteBatch<T extends BoundWriteTarget>(
  * a typed or binary freeform atom (an Apple-mean integer `BARCODE`) survives
  * it.
  *
- * @param updates - Per-file tag updates. Each entry binds its own destination
- *   and is saved independently; a path listed more than once is processed once
- *   per entry (entries that run concurrently against the same path may reject
- *   the later save as a changed destination).
+ * @param updates - Per-file tag updates. Entries for the same file, however it
+ *   is spelled, apply in input order, each on top of the one before.
  * @param options - Batch processing options (concurrency, error handling,
  * progress, abort).
  * @returns A `BatchItem` per update in input order plus total duration in ms.
@@ -194,7 +219,7 @@ export async function writeTagsBatch(
   return executeWriteBatch(
     targets,
     options,
-    ({ boundPath, update, expectation }) =>
+    ({ boundPath, update }, expectation) =>
       withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
@@ -256,11 +281,14 @@ export async function editTagsBatch(
   mutator: (audioFile: AudioFile, path: string) => void,
   options: BatchOptions = {},
 ): Promise<BatchResult<void>> {
-  return executeWriteBatch(bindEditTargets(files), options, (target) =>
-    withAudioFileSaveToFile(
-      target.boundPath,
-      (audioFile) => mutator(audioFile, target.slot.displayPath),
-      target.expectation,
-    ),
+  return executeWriteBatch(
+    bindEditTargets(files),
+    options,
+    (target, expectation) =>
+      withAudioFileSaveToFile(
+        target.boundPath,
+        (audioFile) => mutator(audioFile, target.slot.displayPath),
+        expectation,
+      ),
   );
 }

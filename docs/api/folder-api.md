@@ -155,11 +155,11 @@ function writeTagsBatch(
   wire-key map with the same shape and rule as the Full API's `setProperties` —
   keys outside TagInput (e.g. `BARCODE`) ride here, and an empty array removes
   the key (true removal, no empty-string carrier). Both apply in one save. A
-  path may appear more than once: each entry binds its own destination when the
-  batch is invoked and is saved independently, so the entry that loses a commit
-  race against an earlier duplicate rejects as a changed destination, while
-  results still cover every update in input order and `onProgress` runs in
-  completion order). Each write changes only the fields it
+  file may appear more than once, also under several names: its entries apply in
+  input order, each on top of the one before, whatever the `concurrency`. If
+  another program changes the file in between, the next entry fails and that
+  change is kept. Results are in input order; `onProgress` runs in completion
+  order. Each write changes only the fields it
   names; every other field keeps its bytes, MP4 typed or binary freeform atoms
   included
 - `options` - `BatchOptions`: `concurrency`, `continueOnError` (default:

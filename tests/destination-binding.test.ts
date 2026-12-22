@@ -107,7 +107,7 @@ describe("public in-place writers bind the destination before their first await"
 describe("batch entries for one file apply in input order", () => {
   // Owner decision (2026-12-15): entries for the same file, however spelled,
   // apply in input order and all report ok.
-  it.fails("duplicate spellings of one target apply in input order [taglib-mfmy.18 6b]", async () => {
+  it("duplicate spellings of one target apply in input order", async () => {
     const original = new Uint8Array(await readFile(MP3));
     await withTempDir(async (dir) => {
       const target = join(dir, "song.mp3");
@@ -149,7 +149,7 @@ describe("queued saves adopt their predecessor's commit", () => {
   for (const backend of BACKENDS) {
     // Owner decision (2026-12-15): a queued save adopts the state its
     // predecessor on this handle committed; only another writer's change rejects.
-    it.fails(`[${backend}] associates queued saves to hard-linked destination names [taglib-mfmy.18 6b]`, async () => {
+    it(`[${backend}] associates queued saves to hard-linked destination names`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const original = new Uint8Array(await readFile(MP3));
       await withTempDir(async (dir) => {
@@ -179,6 +179,38 @@ describe("queued saves adopt their predecessor's commit", () => {
           expect(reopened.tag().title).toStrictEqual("Second");
         } finally {
           reopened.dispose();
+        }
+      });
+    });
+
+    it(`[${backend}] a queued save rejects another program's change, a later call accepts it`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const original = new Uint8Array(await readFile(MP3));
+      const intruder = new Uint8Array(await readFile(FLAC));
+      await withTempDir(async (dir) => {
+        const target = join(dir, "a.mp3");
+        const file = await tl.open(Uint8Array.from(original), {
+          partial: false,
+        });
+        try {
+          file.tag().setTitle("First");
+          await file.saveToFile(target);
+          const first = new Uint8Array(await readFile(target));
+          writeFileSync(target, intruder);
+          await file.saveToFile(target);
+          expect(new Uint8Array(await readFile(target))).toStrictEqual(first);
+
+          const one = file.saveToFile(target);
+          file.tag().setTitle("Second");
+          const two = file.saveToFile(target);
+          writeFileSync(target, intruder);
+          await one;
+          await expectRejects(() => two, FileOperationError);
+          expect(new Uint8Array(await readFile(target))).toStrictEqual(
+            intruder,
+          );
+        } finally {
+          file.dispose();
         }
       });
     });

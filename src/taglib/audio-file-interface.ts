@@ -220,10 +220,11 @@ export interface AudioFile {
    * the handle at its pre-save state, except a source-generation mismatch
    * detected after a path-backed handle detaches: the detached stream is no
    * longer trusted, so the handle is invalidated. Overlapping
-   * `saveToFile()` calls are serialized in order, and `save()` throws while any
-   * `saveToFile()` is in flight. It throws {@link FileOperationError} when the
-   * source cannot be re-read, changed since it was opened, or the destination
-   * changed before commit.
+   * `saveToFile()` calls apply in call order, also to one file under several
+   * names, and `save()` throws while any `saveToFile()` is in flight. It throws
+   * {@link FileOperationError} when the source cannot be re-read or changed
+   * since it was opened, or when anything but an earlier save of this handle
+   * changed the destination before commit.
    *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.

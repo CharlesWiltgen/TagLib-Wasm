@@ -829,12 +829,13 @@ function writeTagsBatch(
 Each update is applied in one save through TagLib's `PropertyMap`
 (`setProperties`), merging the typed `tags` and raw `properties` channels. Raw entries
 count as the later ones when both name a field (see
-[`setProperties()`](#setproperties)). Each
-entry binds its own destination when the batch is invoked and is saved
-independently; a path may appear more than once, and the entry that loses a
-commit race against an earlier duplicate rejects as a changed destination, while
-results still cover every input update in input order and `onProgress` is called
-as each input completes (completion order).
+[`setProperties()`](#setproperties)). A
+file may appear more than once, also under several names: its entries apply in
+input order, each on top of the one before, whatever the `concurrency`. If
+another program changes the file in between, the next entry fails and that change
+is kept. With `continueOnError: false`, the entries behind a failed one for the
+same file are not applied. Results are in input order; `onProgress` is called as
+each input completes (completion order).
 On MP4 a tag update changes only the atoms of the fields it names: a typed or
 binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
 every property write and clear, and only the exact-item methods
@@ -2337,7 +2338,7 @@ reject until reopened.
 Failures before rendering leave it at its pre-save state, except a
 source-generation mismatch detected after a path-backed handle detaches, which
 invalidates the handle because the detached stream can no longer be trusted.
-Overlapping `saveToFile()` calls are serialized in order.
+Overlapping `saveToFile()` calls apply in call order, also to one file.
 
 ##### Example
 

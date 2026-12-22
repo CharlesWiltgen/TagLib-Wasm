@@ -106,10 +106,10 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // partial bytes); abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
 // — `tags` is the typed merge; `properties` is a raw WIRE-key map with the
 // SAME shape and rule as the Full API's setProperties (empty array removes
-// the key; no empty-string carrier). Both apply in ONE save. Each entry binds
-// its own destination and is saved independently; a duplicate path is
-// processed once per entry and a later entry whose destination changed rejects;
-// an update with no fields still re-saves.
+// the key; no empty-string carrier). Both apply in ONE save. Entries for
+// one file, however it is spelled, apply in input order, each on top of the one
+// before, also when concurrency > 1; a change by another program in between
+// makes the next entry fail. An update with no fields still re-saves.
 await writeTagsBatch([
   { path: "song.mp3", tags: { title: "New" } },
   {

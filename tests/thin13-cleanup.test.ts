@@ -246,7 +246,7 @@ describe("thin13 queued destination binding", () => {
   for (const backend of BACKENDS) {
     // Owner decision (2026-12-15): a queued save adopts the state its
     // predecessor on this handle committed; only another writer's change rejects.
-    it.fails(`[${backend}] associates queued saves by canonical destination across spelling [taglib-mfmy.18 6b]`, async () => {
+    it(`[${backend}] associates queued saves by canonical destination across spelling`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       await withTempDir(async (dir) => {
         const canonical = join(dir, "same.mp3");

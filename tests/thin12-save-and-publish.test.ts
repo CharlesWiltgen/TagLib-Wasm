@@ -158,7 +158,7 @@ describe("thin12 queued saveToFile destination expectations", () => {
 
     // Owner decision (2026-12-15): a queued save adopts the state its
     // predecessor on this handle committed; only another writer's change rejects.
-    it.fails(`[${backend}] accepts a queued save to a destination its preceding save commits [taglib-mfmy.18 6b]`, async () => {
+    it(`[${backend}] accepts a queued save to a destination its preceding save commits`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const dir = await mkdtemp(join(tmpdir(), "taglib-thin12-queued-same-"));
       const target = join(dir, "same.mp3");
