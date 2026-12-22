@@ -294,11 +294,13 @@ int tl_live_holds(int handle, const char* what) {
     return file->holds(what) ? 1 : 0;
 }
 
-int tl_live_strip_id3(int handle, int stripV1, int stripV2) {
+uint8_t* tl_live_strip_id3(int handle, int stripV1, int stripV2, size_t* outSize) {
     auto* file = liveHandle(handle);
-    if (file == nullptr || !file->stripId3Tags(stripV1 != 0, stripV2 != 0))
-        return fail(TL_ERROR_DEAD_HANDLE);
-    return 0;
+    if (file == nullptr) return failRead(TL_ERROR_DEAD_HANDLE);
+    if (outSize == nullptr) return failRead(TL_ERROR_INTERNAL, "no place for the size");
+    uint8_t* out = nullptr;
+    const tl_error_code rc = file->stripId3Tags(stripV1 != 0, stripV2 != 0, &out, outSize);
+    return rc == TL_SUCCESS ? out : failRead(rc, "the tags could not be removed");
 }
 
 int tl_live_save(int handle, int version, int id3v1Mode) {

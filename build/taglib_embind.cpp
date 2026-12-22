@@ -522,18 +522,26 @@ public:
      */
     val setProperties(const val& patchBytes) {
         requireValid();
+        const std::vector<char> bytes = copyJsBytes(patchBytes);
+        return encodedOutcome([&](uint8_t** out, size_t* size) {
+            return taglib_wasm::run_property_patch(
+                fileRef->file(), reinterpret_cast<const uint8_t*>(bytes.data()),
+                bytes.size(), out, size);
+        });
+    }
+
+    /** The bytes that \a edit gives; it fails with a code, or throws. */
+    template <typename Edit>
+    static val encodedOutcome(Edit&& edit) {
         uint8_t* out = nullptr;
         size_t size = 0;
         tl_error_code code = TL_SUCCESS;
         try {
-            const std::vector<char> bytes = copyJsBytes(patchBytes);
-            code = taglib_wasm::run_property_patch(
-                fileRef->file(), reinterpret_cast<const uint8_t*>(bytes.data()),
-                bytes.size(), &out, &size);
+            code = edit(&out, &size);
         } catch (const std::exception& error) {
             code = taglib_wasm::exception_code(error, TL_ERROR_INTERNAL);
         }
-        if (code != TL_SUCCESS) fail(code, "the property patch was refused");
+        if (code != TL_SUCCESS) fail(code, "the edit was refused");
         const std::unique_ptr<uint8_t, decltype(&std::free)> owned(out, &std::free);
         return val(emscripten::typed_memory_view(size, owned.get()))
             .call<val>("slice");
@@ -1091,15 +1099,16 @@ public:
     }
 
     // Strip spurious ID3 tags from a FLAC file. Caller passes {v1, v2}
-    // booleans. No-op on non-FLAC files. The change takes effect on save().
-    void stripId3Tags(const val& opts) {
+    // booleans. No-op on non-FLAC files. The change takes effect on save(). The
+    // outcome is that of a property edit, as setProperties() gives it.
+    val stripId3Tags(const val& opts) {
         requireValid();
-        if (opts.isNull() || opts.isUndefined()) return;
-        const val v1 = opts["v1"];
-        const val v2 = opts["v2"];
-        taglib_wasm::strip_flac_id3_tags(fileRef->file(),
-                                         !v1.isUndefined() && v1.as<bool>(),
-                                         !v2.isUndefined() && v2.as<bool>());
+        return encodedOutcome([&](uint8_t** out, size_t* size) {
+            return taglib_wasm::property_patch_decode::encode_property_outcome(
+                taglib_wasm::strip_flac_id3_tags(fileRef->file(), opts["v1"].as<bool>(),
+                                                 opts["v2"].as<bool>()),
+                out, size);
+        });
     }
 
     // Get all ratings from the audio file

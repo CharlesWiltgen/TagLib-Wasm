@@ -16,7 +16,7 @@ import {
   propertySpellingRank,
   toTagLibKey,
 } from "../constants/properties.ts";
-import { propertyNotStored } from "../errors/base.ts";
+import { propertyNotStored, taglibError } from "../errors/base.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodeMessagePack } from "../msgpack/encoder.ts";
 import type { PropertyInput, PropertyWriteOptions } from "../types/tags.ts";
@@ -192,6 +192,29 @@ export function runPropertyEdit(
     throw propertyNotStored(keys, format());
   }
   return { changed, notStored: keys };
+}
+
+/**
+ * Remove the ID3 tags of a FLAC file. `run` returns the outcome that
+ * strip_flac_id3_tags() has (src/capi/taglib_tag_removal.h), encoded: `notStored` has the
+ * fields that would be lost, and nothing changed when there are any. Returns whether the
+ * file changed.
+ */
+export function runTagRemoval(
+  format: () => string,
+  run: () => Uint8Array,
+): boolean {
+  const { changed, notStored: keys } =
+    decodeMessagePack<NativePropertyOutcome>(run());
+  if (keys.length > 0) {
+    throw taglibError(
+      "PROPERTY_NOT_STORED",
+      `Only the ID3v2 tag has a value for ${keys.join(", ")}, and a Vorbis comment cannot have a field of that name, so no tag was removed`,
+      { keys, format: format() },
+      { operation: "write" },
+    );
+  }
+  return changed;
 }
 
 /**

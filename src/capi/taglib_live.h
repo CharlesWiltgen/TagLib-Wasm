@@ -93,7 +93,7 @@ public:
     tl_error_code setPicturesMap(std::span<const uint8_t> msgpack, bool* changed);
 
     /** FLAC ID3v1/v2 strip; inert on every other format. */
-    bool stripId3Tags(bool v1, bool v2);
+    tl_error_code stripId3Tags(bool v1, bool v2, uint8_t** outBuf, size_t* outSize);
 
     /** taglib_holds.h; the file must be valid. */
     bool holds(const char* what) const;

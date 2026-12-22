@@ -13,6 +13,7 @@
 #include "taglib_holds.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_pictures.h"
+#include "taglib_property_patch_decode.h"
 #include "taglib_live_bridge.h"
 #include "taglib_select.h"
 
@@ -264,10 +265,11 @@ tl_error_code LiveFile::setPicturesMap(std::span<const uint8_t> msgpack,
     return apply_pictures_from_msgpack(ref_->file(), msgpack, changed);
 }
 
-bool LiveFile::stripId3Tags(bool v1, bool v2) {
-    if (!isValid()) return false;
-    taglib_wasm::strip_flac_id3_tags(ref_->file(), v1, v2);
-    return true;
+tl_error_code LiveFile::stripId3Tags(bool v1, bool v2, uint8_t** outBuf,
+                                     size_t* outSize) {
+    if (!isValid()) return TL_ERROR_DEAD_HANDLE;
+    return taglib_wasm::property_patch_decode::encode_property_outcome(
+        taglib_wasm::strip_flac_id3_tags(ref_->file(), v1, v2), outBuf, outSize);
 }
 
 bool LiveFile::holds(const char* what) const {

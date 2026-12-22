@@ -45,7 +45,7 @@ After `isTagLibError(error, "SAVE_REFUSED")`, TypeScript knows the `details` of 
 | ----------------------- | ---------------------------------------------------------------------------------------------- |
 | `INVALID_FORMAT`        | It is not audio that TagLib can read, or it is damaged. `details.bufferSize`, where known.     |
 | `AMBIGUOUS_FORMAT`      | The data is a valid file of two formats. Open it by path, or as `{ name, data }`.              |
-| `PROPERTY_NOT_STORED`   | With `strict: true` only: no tag of the file can store `details.keys`.                         |
+| `PROPERTY_NOT_STORED`   | With `strict: true`, or from `stripId3Tags()`: no tag of the file can store `details.keys`.    |
 | `UNSUPPORTED_OPERATION` | The operation needs a file of one of `details.supportedFormats`, such as `setBext()` on a WAV. |
 
 ### `file`: check the path or the permissions

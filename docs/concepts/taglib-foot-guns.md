@@ -485,11 +485,13 @@ every tag, so a composer that only a FLAC's ID3v2 tag has, or an artist that onl
 MP3's ID3v1 tag has, was shown, and gone after the removal.
 
 **TagLib-Wasm.** `stripId3Tags()` on a FLAC and `save({ id3v1: "remove" })` on an MP3
-first move what only the removed tag holds to the format's own tag. See
+first move what only the removed tag holds to the format's own tag. A FLAC comment cannot
+hold a field named `Größe`: then `stripId3Tags()` throws `PROPERTY_NOT_STORED` with the
+name of the field, and removes nothing. See
 [Files with multiple tags](./files-with-multiple-tags.md#remove-a-tag).
 
 **Tests.** `tests/live-edit-model.test.ts` ("removing a tag loses no value that was
-shown").
+shown") and `tests/strip-id3-flac.test.ts`.
 
 ## Clearing tags: gaps between songs
 

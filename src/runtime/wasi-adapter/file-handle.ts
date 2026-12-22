@@ -54,7 +54,7 @@ import {
   setLiveProperties,
   stripLiveId3Tags,
 } from "./live-io.ts";
-import { runPropertyEdit } from "../../taglib/property-merge.ts";
+import { runPropertyEdit, runTagRemoval } from "../../taglib/property-merge.ts";
 
 const encoder = new TextEncoder();
 
@@ -373,8 +373,11 @@ export class WasiFileHandle implements FileHandle {
 
   stripId3Tags(opts: { v1: boolean; v2: boolean }): boolean {
     this.checkNotDestroyed();
-    stripLiveId3Tags(this.state.wasi, this.live, opts);
-    markEdited(this.state);
+    const changed = runTagRemoval(
+      () => this.getFormat(),
+      () => stripLiveId3Tags(this.state.wasi, this.live, opts),
+    );
+    if (changed) markEdited(this.state);
     return true;
   }
 

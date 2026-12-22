@@ -13,7 +13,9 @@
 import { expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isTagLibError, type TagLibError } from "../src/errors/base.ts";
 import { TagLib } from "../src/taglib.ts";
+import { patchFlacComments } from "./test-utils.ts";
 
 const PLAIN_FLAC = join("tests", "test-files", "flac", "kiss-snippet.flac");
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -207,5 +209,91 @@ for (const backend of BACKENDS) {
     } finally {
       f.dispose();
     }
+  });
+}
+
+function errorOf(run: () => unknown): TagLibError {
+  try {
+    run();
+  } catch (error) {
+    if (isTagLibError(error)) return error;
+    throw error;
+  }
+  throw new Error("Nothing was thrown");
+}
+
+const encoded = (text: string) => new TextEncoder().encode(text);
+
+/** An ID3v2.4 tag with `frames` in UTF-8. */
+function id3v2(...frames: [string, string][]): Uint8Array {
+  const size = (n: number) => [n >> 21, n >> 14, n >> 7, n].map((b) => b & 127);
+  const body = frames.map(([id, text]) => {
+    const value = encoded(text);
+    return concatBytes(
+      encoded(id),
+      new Uint8Array([...size(value.length + 1), 0, 0, 3]),
+      value,
+    );
+  });
+  const all = concatBytes(...body);
+  return concatBytes(
+    encoded("ID3"),
+    new Uint8Array([4, 0, 0, ...size(all.length)]),
+    all,
+  );
+}
+
+for (const backend of BACKENDS) {
+  it(`[${backend}] FLAC: stripId3Tags() refuses to lose a value that only ID3v2 can hold`, async () => {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    using file = await tl.open(
+      concatBytes(
+        id3v2(["TCOM", "Composer"], ["TXXX", "Größe\0XL"]),
+        await loadPlainFlac(),
+      ),
+    );
+    const before = file.properties();
+    const error = errorOf(() => file.stripId3Tags());
+    expect({
+      code: error.code,
+      details: error.details,
+      message: error.message,
+      held: file.hasId3Tags(),
+      shown: file.properties(),
+    }).toStrictEqual({
+      code: "PROPERTY_NOT_STORED",
+      details: { keys: ["GRößE"], format: "FLAC" },
+      message:
+        "The file cannot store every property: Only the ID3v2 tag has a value for GRößE, and a Vorbis comment cannot have a field of that name, so no tag was removed. Leave the listed keys out, or store their values under other names.",
+      held: { v1: false, v2: true },
+      shown: before,
+    });
+
+    expect(file.setProperties({ GROESSE: "XL", GRößE: [] })).toStrictEqual([]);
+    file.stripId3Tags();
+    file.save();
+    using saved = await tl.open(file.getFileBuffer());
+    const { GRößE: _, ...left } = before as Record<string, string[]>;
+    expect([saved.hasId3Tags(), saved.properties()]).toStrictEqual([
+      { v1: false, v2: false },
+      { ...left, GROESSE: ["XL"] },
+    ]);
+  });
+
+  it(`[${backend}] FLAC: stripId3Tags() goes ahead when the comment holds the value too`, async () => {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    using file = await tl.open(
+      concatBytes(
+        id3v2(["TXXX", "Größe\0XL"]),
+        patchFlacComments(await loadPlainFlac(), [["GRößE", "XL"]], []),
+      ),
+    );
+    const before = file.properties();
+    file.stripId3Tags();
+    expect([
+      file.hasId3Tags(),
+      file.properties(),
+      (before as Record<string, string[]>).GRößE,
+    ]).toStrictEqual([{ v1: false, v2: false }, before, ["XL"]]);
   });
 }

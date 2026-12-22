@@ -34,7 +34,10 @@ export interface TagLibErrorDetails {
   };
   /** The content fits several formats: give the file a name or a format. */
   AMBIGUOUS_FORMAT: NoDetails;
-  /** `strict` only: no tag of the file can store these properties. */
+  /**
+   * No tag of the file can store these properties. A write says so with `strict` only;
+   * `stripId3Tags()` always, for a value that nothing else would hold.
+   */
   PROPERTY_NOT_STORED: {
     /** The keys, as the caller wrote them. */
     readonly keys: readonly string[];
@@ -113,7 +116,8 @@ export const ERROR_CATALOG: Readonly<Record<TagLibErrorCode, CatalogEntry>> = {
   PROPERTY_NOT_STORED: {
     category: "input",
     summary: "The file cannot store every property",
-    remedy: "Leave the listed keys out, or write without strict",
+    remedy:
+      "Leave the listed keys out, or store their values under other names",
   },
   UNSUPPORTED_OPERATION: {
     category: "input",

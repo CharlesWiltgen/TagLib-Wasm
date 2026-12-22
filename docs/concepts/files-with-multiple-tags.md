@@ -62,10 +62,19 @@ ratings that only the removed tag holds move to the format's own tag, so the fil
 shows the same values before and after. To drop a value along with the tag, clear
 the field first.
 
-A total may change its form, between `"3/12"` and a `totalTracks` of its own. Two
-things can't move, because a FLAC comment has no room for them: a field whose name has
-characters outside plain ASCII, or a `=` or `~`, such as a custom `Größe`; and the play
-counter and email address of a rating. The rating itself moves.
+A total may change its form, between `"3/12"` and a `totalTracks` of its own. The play
+counter and email address of a rating can't move, because a FLAC comment has no room for
+them. The rating itself moves.
+
+A FLAC comment also can't hold a field whose name has characters outside plain ASCII, or a
+`=` or `~`, such as a custom `Größe`. When only the ID3v2 tag has a value for one,
+`stripId3Tags()` throws `PROPERTY_NOT_STORED` and removes nothing. Store the value under
+another name, or give it up, then remove the tag:
+
+```typescript
+file.setProperties({ GROESSE: ["XL"], Größe: [] });
+file.stripId3Tags();
+```
 
 ## Track and disc numbers
 

@@ -25,7 +25,7 @@ import {
   type SaveOptions,
 } from "../types/save-options.ts";
 import { isMutationMethod, refusableArgument } from "./partial-edits.ts";
-import { runPropertyEdit } from "./property-merge.ts";
+import { runPropertyEdit, runTagRemoval } from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -339,11 +339,13 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       return { v1: o.v1 === true, v2: o.v2 === true };
     },
     stripId3Tags(opts: { v1: boolean; v2: boolean }): boolean {
-      (
-        raw as unknown as {
-          stripId3Tags(o: { v1: boolean; v2: boolean }): void;
-        }
-      ).stripId3Tags(opts);
+      const target = raw as unknown as {
+        stripId3Tags(o: { v1: boolean; v2: boolean }): Uint8Array;
+      };
+      unchanged = !runTagRemoval(
+        () => rawProperties.getFormat(),
+        () => target.stripId3Tags(opts),
+      );
       return true;
     },
     setChapters(chapters: RawChapter[], mp4ChapterStyle: string): boolean {

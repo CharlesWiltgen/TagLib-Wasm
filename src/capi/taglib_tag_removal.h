@@ -23,6 +23,7 @@
 #include "taglib_property_patch.h"
 #include "taglib_property_read.h"
 #include "taglib_rating_core.h"
+#include "taglib_xiph_fields.h"
 
 #include <flacfile.h>
 #include <mpegfile.h>
@@ -101,12 +102,28 @@ inline void give_ratings(TagLib::File* file, const std::vector<RatingEntry>& bef
 
 }  // namespace tag_removal_detail
 
-/** FLAC: remove the ID3v1 tag, or every ID3v2 tag, at the next save. */
-inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
+/**
+ * FLAC: remove the ID3v1 tag, or every ID3v2 tag, at the next save. A field that only
+ * ID3v2 holds, under a name that a Vorbis comment cannot hold, has no place to go, and
+ * another name is the caller's to choose: nothing changes then, and the outcome names it
+ * (owner decision, 2026-12-19).
+ */
+inline PropertyOutcome strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
     using namespace tag_removal_detail;
+    PropertyOutcome outcome;
     auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
-    if (flac == nullptr || (!v1 && !v2)) return;
+    if (flac == nullptr || (!v1 && !v2)) return outcome;
     const TagLib::PropertyMap before = read_properties(file);
+    if (v2) {
+        const TagLib::PropertyMap own =
+            flac->hasXiphComment() ? text_properties(flac->xiphComment())
+                                   : TagLib::PropertyMap();
+        for (const auto& [field, values] : lost_fields(before, own)) {
+            if (!xiph_holds(field, values)) outcome.notStored.push_back(field.to8Bit(true));
+        }
+        if (!outcome.notStored.empty()) return outcome;
+    }
+    outcome.changed = true;
     const std::vector<ShownPicture> pictures = shown_pictures(file);
     std::vector<RatingEntry> ratings;
     collect_ratings(file, ratings);
@@ -120,6 +137,7 @@ inline void strip_flac_id3_tags(TagLib::File* file, bool v1, bool v2) {
     if (!lost.isEmpty()) give_fields(flac->xiphComment(true), lost, before);
     give_pictures(file, pictures);
     give_ratings(file, ratings);
+    return outcome;
 }
 
 /** What only an MPEG file's ID3v1 tag shows, and the read it is taken from. */

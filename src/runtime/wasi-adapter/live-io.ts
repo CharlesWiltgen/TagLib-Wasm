@@ -286,10 +286,17 @@ export function stripLiveId3Tags(
   wasi: WasiModule,
   handle: number,
   opts: { v1: boolean; v2: boolean },
-): void {
-  if (wasi.tl_live_strip_id3(handle, opts.v1 ? 1 : 0, opts.v2 ? 1 : 0) !== 0) {
-    throw lastError(wasi, { operation: "write" });
-  }
+): Uint8Array {
+  using arena = new WasmArena(wasi);
+  const outSize = arena.allocUint32();
+  const ptr = wasi.tl_live_strip_id3(
+    handle,
+    opts.v1 ? 1 : 0,
+    opts.v2 ? 1 : 0,
+    outSize.ptr,
+  );
+  if (ptr === 0) throw lastError(wasi, { operation: "write" });
+  return copyOut(wasi, ptr, outSize.readUint32());
 }
 
 /** The ID3 save controls as the boundary's argument tuple. */

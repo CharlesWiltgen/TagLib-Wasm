@@ -269,7 +269,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
         ).toStrictEqual([
           "PROPERTY_NOT_STORED",
           { keys, format },
-          `The file cannot store every property: No tag of this ${format} file holds ${keys[0]}. Leave the listed keys out, or write without strict.`,
+          `The file cannot store every property: No tag of this ${format} file holds ${keys[0]}. Leave the listed keys out, or store their values under other names.`,
         ]);
         expect(after).toStrictEqual(before);
         expect(Buffer.compare(saved, source)).toBe(0);

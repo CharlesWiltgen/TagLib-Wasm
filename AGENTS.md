@@ -300,6 +300,8 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // empty list removes: setRatings([]) also deletes a rating such as "3/5".
 // Removing a tag (stripId3Tags(), save({ id3v1: "remove" })) loses no property
 // that was shown: what only that tag holds moves to the format's own tag first.
+// stripId3Tags() throws PROPERTY_NOT_STORED, and removes nothing, for a field whose
+// name a Vorbis comment cannot hold (details.keys, such as "GRößE").
 
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all

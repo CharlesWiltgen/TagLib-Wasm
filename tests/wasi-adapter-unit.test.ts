@@ -1036,11 +1036,20 @@ function createMockWasiModule(): WasiModule {
       if (!handles.has(handle)) return 0;
       return writeOut(mock as unknown as WasiModule, encode([]), outSizePtr);
     },
-    tl_live_strip_id3: (handle: number) => {
+    tl_live_strip_id3: (
+      handle: number,
+      _v1: number,
+      _v2: number,
+      outSizePtr: number,
+    ) => {
       const entry = handles.get(handle);
-      if (entry === undefined) return -1;
+      if (entry === undefined) return 0;
       entry.snapshot.id3Tags = { v1: false, v2: false };
-      return 0;
+      return writeOut(
+        mock as unknown as WasiModule,
+        encode({ changed: true, notStored: [] }),
+        outSizePtr,
+      );
     },
     tl_live_save: () => 0,
     tl_live_buffer_size: (handle: number) =>

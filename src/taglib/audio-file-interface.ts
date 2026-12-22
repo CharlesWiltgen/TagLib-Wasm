@@ -415,6 +415,10 @@ export interface AudioFile {
    * that only a removed tag holds move to the Vorbis comment first, so
    * {@link properties} shows the same. No-op on non-FLAC files. Defaults to
    * stripping both.
+   *
+   * @throws {@link TagLibError} with the code `PROPERTY_NOT_STORED`, before anything
+   * changes, when only the ID3v2 tag has a value under a name that a Vorbis comment
+   * cannot have, such as `GRÖßE`. Store the value under another name, or remove it.
    */
   stripId3Tags(opts?: { v1?: boolean; v2?: boolean }): void;
 
