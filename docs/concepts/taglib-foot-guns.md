@@ -474,8 +474,8 @@ TagLib gives no text for some values that have a text form. An iTunes podcast fl
 (`PCST`) reads as an empty list, which in a write means remove, so a map written
 back as it was read would have deleted the flag. A genre number outside the ID3v1
 genre list (such as `200`) reads as an empty genre, and an ID3v1 year such as
-`????` as no year. TagLib-Wasm reads the flag as `"1"`, as TagLib does in MP4, and
-the other two as they are stored. A genre with a name in another tag counts before
+`????` as no year. One such as `199?` reads as the year 199. TagLib-Wasm reads the flag as `"1"`, as TagLib does in MP4, and
+the others as they are stored; the numeric `tag().year` is then 0. A genre with a name in another tag counts before
 a number without one; writing it back as it was read keeps the number. A field
 without any text is left out, so a map copied to another file clears nothing there.
 
@@ -730,7 +730,8 @@ number. Writing the read back through the matching setter stores that result:
 
 **TagLib-Wasm.** Writing back what `tag()` reads changes nothing that is
 stored. It is no edit, and a value that only ID3v1 holds stays there. A year reads as the date's leading
-digits, at most four, so a compact `"19751031"` is 1975.
+four digits, so a compact `"19751031"` is 1975. Fewer count only on their own:
+`"199?"` has no year.
 
 **Tests.** `tests/property-raw-values.test.ts` ("comment and basic-field
 write-backs leave the file intact"), `tests/live-edit-model.test.ts`

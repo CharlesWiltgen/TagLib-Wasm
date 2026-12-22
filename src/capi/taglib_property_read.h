@@ -58,10 +58,22 @@ inline bool has_value(const TagLib::PropertyMap& props,
     return it != props.end() && has_text_value(it->second);
 }
 
+/** An ID3v1 year that is no number ("199?", "????"), else "": year() reads 199 and 0. */
+inline TagLib::String odd_id3v1_year(const TagLib::Tag* tag) {
+    const auto* v1 = dynamic_cast<const TagLib::ID3v1::Tag*>(tag);
+    if (v1 == nullptr) return {};
+    const TagLib::String year = id3v1_year_text(v1);
+    const bool isNumber = std::all_of(year.begin(), year.end(), [](wchar_t digit) {
+        return digit >= L'0' && digit <= L'9';
+    });
+    return isNumber ? TagLib::String() : year;
+}
+
 /**
  * What \a tag projects, with a podcast flag as "1", as in MP4: the PCST frame has
  * no text of its own (podcastframe.cpp asProperties). An ASF tag adds the text
- * attributes TagLib names only as unsupported (taglib_asf_properties.h).
+ * attributes TagLib names only as unsupported (taglib_asf_properties.h). An ID3v1
+ * year that is no number is left out: add_unread_text() gives it as it is stored.
  */
 inline TagLib::PropertyMap tag_properties(const TagLib::Tag* tag) {
     using namespace TagLib;
@@ -70,6 +82,7 @@ inline TagLib::PropertyMap tag_properties(const TagLib::Tag* tag) {
         merge_asf_reads(asf, props);
         return props;
     }
+    if (!odd_id3v1_year(tag).isEmpty()) props.erase("DATE");
     const auto* v2 = dynamic_cast<const ID3v2::Tag*>(tag);
     if (v2 == nullptr || has_value(props, "PODCAST")) return props;
     for (const auto* frame : v2->frameList("PCST")) {
@@ -126,16 +139,6 @@ inline TagLib::StringList shown_genre(const std::vector<const TagLib::Tag*>& tag
         if (first.isEmpty()) first = genre;
     }
     return first;
-}
-
-/** An ID3v1 year that is no number ("????"), else "": year() reads it as 0. */
-inline TagLib::String odd_id3v1_year(const TagLib::Tag* tag) {
-    const auto* v1 = dynamic_cast<const TagLib::ID3v1::Tag*>(tag);
-    if (v1 == nullptr || v1->year() != 0) return {};
-    const TagLib::String year = id3v1_year_text(v1);
-    bool isNumber = false;
-    year.toInt(&isNumber);
-    return isNumber ? TagLib::String() : year;
 }
 
 /**

@@ -1478,8 +1478,51 @@ describe("properties() gives every value as text, and nothing else", () => {
       }
     });
 
+    it(`[${backend}] an ID3v1 year reads and moves as it is stored`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const about = async (source: Uint8Array) => {
+        const file = await tl.open(source.slice());
+        const { date } = file.properties();
+        const { year } = file.tag();
+        const echoed = await edited(source, (f) => {
+          f.setProperties(f.properties());
+          f.tag().setYear(f.tag().year);
+        });
+        file.save({ id3v1: "remove" });
+        const moved = await tl.open(file.getFileBuffer());
+        file.dispose();
+        const inId3v2 = moved.properties().date;
+        moved.dispose();
+        return [date, year, inId3v2, Buffer.compare(echoed, source)];
+      };
+      const years: Record<string, unknown[]> = {};
+      for (const year of [
+        "199?",
+        "19??",
+        "19xx",
+        "1 99",
+        "+199",
+        "99",
+        "1999",
+      ]) {
+        years[year] = await about(
+          await mp3(id3(["TIT2", "T"]), id3v1Tag({ title: "T", year })),
+        );
+      }
+      const odd = (year: string) => [[year], 0, [year], 0];
+      expect(years).toStrictEqual({
+        "199?": odd("199?"),
+        "19??": odd("19??"),
+        "19xx": odd("19xx"),
+        "1 99": odd("1 99"),
+        "+199": odd("+199"),
+        "99": [["99"], 99, ["99"], 0],
+        "1999": [["1999"], 1999, ["1999"], 0],
+      });
+    });
+
     it(`[${backend}] an ID3v1 year that is no number gives way to a real one`, async () => {
-      const odd = id3v1Tag({ title: "T", year: "????" });
+      const block = (year: string) => id3v1Tag({ title: "T", year });
       const years = async (source: Uint8Array) => {
         const tl = await TagLib.initialize({ forceWasmType: backend });
         const file = await tl.open(source.slice());
@@ -1494,18 +1537,25 @@ describe("properties() gives every value as text, and nothing else", () => {
         new Uint8Array(await readFile(FIXTURE_PATH.wv)),
         (file) => file.setProperties({ date: [], YEAR: [] }),
       );
+      const beside = async (year: string) =>
+        years(
+          await mp3(
+            id3(["TIT2", "T"], ["TXXX", "YEAR\u00001999"]),
+            block(year),
+          ),
+        );
       expect({
-        beside: await years(
-          await mp3(id3(["TIT2", "T"], ["TXXX", "YEAR\u00001999"]), odd),
-        ),
+        beside: await beside("????"),
+        besidePart: await beside("199?"),
         // APEv2 has one place for a date and a YEAR.
         written: await years(
-          await edited(cat(wavpack, odd), (file) =>
+          await edited(cat(wavpack, block("199?")), (file) =>
             file.setProperties({ YEAR: ["1999"] }),
           ),
         ),
       }).toStrictEqual({
         beside: [1999, "1999", 1999],
+        besidePart: [1999, "1999", 1999],
         written: [1999, "1999", 1999],
       });
     });

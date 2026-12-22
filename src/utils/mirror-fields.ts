@@ -20,13 +20,13 @@ export function parseLeadingInt(raw: string): number | undefined {
 /**
  * The year a raw date names: its leading digits, or the first four of a
  * longer run, as TagLib's ID3v2 and INFO year() read a date's first four
- * characters ("1975-10-31" and the compact "19751031" are both 1975).
- * `undefined` when the value does not start with a digit.
+ * characters ("1975-10-31" and the compact "19751031" are both 1975). Fewer than
+ * four digits are a year only when nothing follows: "199?" names none.
+ * `undefined` when the value names no year.
  */
 export function parseYear(raw: string): number | undefined {
-  const digits = /^\s*(\d+)/.exec(raw)?.[1];
-  if (digits === undefined) return undefined;
-  return Number.parseInt(digits.length > 4 ? digits.slice(0, 4) : digits, 10);
+  const digits = /^\s*(\d{4}|\d{1,3}\s*$)/.exec(raw)?.[1];
+  return digits === undefined ? undefined : Number.parseInt(digits, 10);
 }
 
 /** Stringify a primitive scalar; non-primitive values yield "". */

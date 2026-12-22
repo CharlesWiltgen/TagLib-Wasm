@@ -43,7 +43,7 @@ export interface MutableTag {
   readonly comment: string;
   /** Genre (empty string when absent) */
   readonly genre: string;
-  /** Year: the date's leading digits, at most four ("19751031" is 1975); 0 when absent */
+  /** Year: the first four digits of the date ("19751031" is 1975); 0 when it has none ("199?") */
   readonly year: number;
   /** Full release date, e.g. "1975-10-31" or "1975", falling back to a legacy `YEAR` (`undefined` when absent). Lossless companion to {@link year}. */
   readonly date: string | undefined;

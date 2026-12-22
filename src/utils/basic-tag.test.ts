@@ -31,6 +31,17 @@ describe("basicTagFromProperties", () => {
     });
   });
 
+  it("reads a year from a date that starts with one, and from no part of one", () => {
+    const dates = ["1999-02", "19751031", " 1999", "99", "99 "];
+    const none = ["199?", "19xx", "1 99", "7-1-1999", "c1999", ""];
+    const year = (date: string) =>
+      basicTagFromProperties({ DATE: [date] }).year;
+    expect([dates.map(year), none.map(year)]).toStrictEqual([
+      [1999, 1975, 1999, 99, 99],
+      none.map(() => 0),
+    ]);
+  });
+
   it("joins multiple values the way TagLib's typed getters do", () => {
     expect(
       basicTagFromProperties({ ARTIST: ["A1", "A2"], TITLE: [] }),
