@@ -3164,6 +3164,33 @@ describe("an edit that differs little from what was read is made", () => {
       });
     });
 
+    it(`[${backend}] a new total of a later value is an edit`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const { mp3, flac, wma } = FIXTURE_PATH;
+      for (const path of [mp3, flac, wma]) {
+        const file = await tl.open(new Uint8Array(await readFile(path)));
+        const states = [];
+        for (const pairs of [
+          ["3/12", "4/12"],
+          ["3/12", "4/13"],
+          ["3/12", "5/13"],
+          ["3/12", "5/12"],
+        ]) {
+          file.setProperties({ trackNumber: pairs, discNumber: pairs });
+          file.save();
+          const { trackNumber, discNumber } = file.properties();
+          states.push([trackNumber, discNumber]);
+        }
+        file.dispose();
+        expect(states, path).toStrictEqual(
+          ["4/12", "4/13", "5/13", "5/12"].map((second) => [
+            ["3/12", second],
+            ["3/12", second],
+          ]),
+        );
+      }
+    });
+
     it(`[${backend}] a pair given as "n/t" reaches every tag as one value`, async () => {
       // taglib-mfmy.49.8, ruling (b): with either half new, each tag that holds
       // a number takes both. A bare number keeps each tag's own total.

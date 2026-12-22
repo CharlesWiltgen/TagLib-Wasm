@@ -410,9 +410,31 @@ struct PartedEdit {
     TagLib::PropertyMap asShown;
 };
 
+/**
+ * Whether each total that \a numbers state is the one \a current shows for that
+ * number: its total field, or what stands in the number itself. \a shown is
+ * stated_fields(current).
+ */
+inline bool states_shown_totals(const TagLib::StringList& numbers,
+                                const pair_totals_detail::PairKeys& pair,
+                                const TagLib::PropertyMap& current,
+                                const TagLib::PropertyMap& shown) {
+    using namespace pair_totals_detail;
+    const TagLib::StringList held = current.value(pair.numberKey);
+    const TagLib::StringList separate = shown.value(pair.totalKey);
+    const bool apart = shows_total(by_field(current).value(pair.totalKey));
+    for (unsigned int i = 0; i < numbers.size(); ++i) {
+        if (!has_slash(numbers[i])) continue;
+        const TagLib::String total = !apart && i < held.size() && has_slash(held[i])
+                                         ? denominator_of(held[i])
+                                         : first_non_empty(separate);
+        if (stated(denominator_of(numbers[i])) != stated(total)) return false;
+    }
+    return true;
+}
+
 inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
                             const TagLib::PropertyMap& current) {
-    using pair_totals_detail::first_non_empty;
     const TagLib::PropertyMap shown = stated_fields(current);
     PartedEdit edit;
     for (const auto& [key, values] : delta) {
@@ -436,13 +458,10 @@ inline PartedEdit part_edit(const TagLib::PropertyMap& delta,
         stated[key] = values;
         stated = stated_fields(stated);
         const TagLib::StringList number = stated.value(key);
-        const TagLib::StringList total = stated.value(pair->totalKey);
         if (number == shown.value(key) &&
-            first_non_empty(total) ==
-                pair_totals_detail::stated(
-                    first_non_empty(shown.value(pair->totalKey)))) {
+            states_shown_totals(values, *pair, current, shown)) {
             edit.asShown[key] = number;
-            edit.asShown[pair->totalKey] = total;
+            edit.asShown[pair->totalKey] = stated.value(pair->totalKey);
         } else {
             edit.changed[key] = values;
         }
