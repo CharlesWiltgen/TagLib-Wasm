@@ -11,6 +11,7 @@ import type {
   WasiOpenOptions,
 } from "./wasi-fs-provider.ts";
 import { identityFromStat } from "../utils/file-identity.ts";
+import { openNodeFd } from "../utils/node-fs.ts";
 
 type NodeFs = typeof import("node:fs");
 
@@ -72,26 +73,8 @@ export async function createNodeFsProvider(): Promise<FileSystemProvider> {
 
   return {
     openSync(path: string, options: WasiOpenOptions): WasiFileHandle {
-      const flags = mapOpenFlags(options);
-      const fd = fs.openSync(path, flags);
-      try {
-        if (fs.fstatSync(fd).isDirectory()) {
-          throw Object.assign(
-            new Error(`EISDIR: is a directory, open '${path}'`),
-            {
-              code: "EISDIR",
-            },
-          );
-        }
-        return createNodeFileHandle(fs, fd);
-      } catch (error) {
-        try {
-          fs.closeSync(fd);
-        } catch {
-          // The descriptor could not be closed here.
-        }
-        throw error;
-      }
+      const fd = openNodeFd(fs, path, mapOpenFlags(options));
+      return createNodeFileHandle(fs, fd);
     },
     async readFile(path: string): Promise<Uint8Array> {
       return new Uint8Array(await fsp.readFile(path));

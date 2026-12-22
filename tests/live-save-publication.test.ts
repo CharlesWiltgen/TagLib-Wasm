@@ -432,23 +432,49 @@ describe("a file system that does a part, or fails late", () => {
         expect(file.isValid()).toBe(false);
       }));
 
-    it(`[${backend}] leaves a file alone that took the place of an unfinished one`, () =>
+    it(`[${backend}] refuses a folder before the save starts, also where it opens like a file`, () =>
       inFolder(async (dir, src, tl) => {
-        const target = join(dir, "new.mp3");
-        const other = enc.encode("the file of another program");
-        await writeFile(`${target}.other`, other);
-        using file = await tl.open(src);
+        using file = await tl.open(src, { partial: false });
+        file.save({ id3v1: "write" });
         await withCalls(
-          () => ({
-            writeSync() {
-              renameSync(`${target}.other`, target);
-              throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
-            },
+          // As on Windows.
+          ({ openSync }) => ({
+            openSync: (path, flags) =>
+              openSync(path, path === dir ? "r" : flags),
           }),
-          () => expectRejects(() => file.saveToFile(target), "IO_FAILED"),
+          () =>
+            expectRejects(
+              () => file.saveToFile(dir, { id3v1: "remove" }),
+              "IO_FAILED",
+            ),
         );
-        expect(await bytesAt(target)).toStrictEqual(other);
+        const copy = join(dir, "copy.mp3");
+        await file.saveToFile(copy);
+        const id3v1 = (await bytesAt(copy)).subarray(-128, -125);
+        expect(new TextDecoder().decode(id3v1)).toBe("TAG");
       }));
+
+    // Windows does not let a file take the place of an open one.
+    it.skipIf(process.platform === "win32")(
+      `[${backend}] leaves a file alone that took the place of an unfinished one`,
+      () =>
+        inFolder(async (dir, src, tl) => {
+          const target = join(dir, "new.mp3");
+          const other = enc.encode("the file of another program");
+          await writeFile(`${target}.other`, other);
+          using file = await tl.open(src);
+          await withCalls(
+            () => ({
+              writeSync() {
+                renameSync(`${target}.other`, target);
+                throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+              },
+            }),
+            () => expectRejects(() => file.saveToFile(target), "IO_FAILED"),
+          );
+          expect(await bytesAt(target)).toStrictEqual(other);
+        }),
+    );
   }
 
   it("compares with the whole of what the file has, also after a read of a part", async () => {
@@ -636,7 +662,7 @@ describe.skipIf(process.platform === "win32")(
           };
           fs.fstatSync = (fd, options) => {
             const info = fstatSync(fd, options);
-            return fd === written ? { ...info, ino: 0n } : info;
+            return fd === written ? Object.assign(info, { ino: 0n }) : info;
           };
           try {
             await expectRejects(

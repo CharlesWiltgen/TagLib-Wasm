@@ -36,6 +36,36 @@ export function nodeRealpathSync(
     : realpath(path);
 }
 
+type NodeFsOpening = {
+  openSync(path: string, flags: string): number;
+  fstatSync(fd: number): { isDirectory(): boolean };
+  closeSync(fd: number): void;
+};
+
+/** Open a file. Windows opens a folder like one, so that is refused here as elsewhere. */
+export function openNodeFd(
+  fs: NodeFsOpening,
+  path: string,
+  flags: string,
+): number {
+  const fd = fs.openSync(path, flags);
+  try {
+    if (fs.fstatSync(fd).isDirectory()) {
+      throw Object.assign(new Error(`EISDIR: is a directory, open '${path}'`), {
+        code: "EISDIR",
+      });
+    }
+    return fd;
+  } catch (error) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // The first error is the one to tell.
+    }
+    throw error;
+  }
+}
+
 type ProcessLike = {
   getBuiltinModule?: (id: string) => unknown;
 };

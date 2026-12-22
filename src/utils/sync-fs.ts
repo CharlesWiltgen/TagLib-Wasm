@@ -9,7 +9,12 @@ import {
   type FileStatSnapshot,
   identityFromStat,
 } from "./file-identity.ts";
-import { getNodeFsSync, type NodeFsLike, nodeRealpathSync } from "./node-fs.ts";
+import {
+  getNodeFsSync,
+  type NodeFsLike,
+  nodeRealpathSync,
+  openNodeFd,
+} from "./node-fs.ts";
 
 /** A file open for writing. */
 export type SyncFile = {
@@ -83,6 +88,7 @@ function readAll(
 type NodeFs = NodeFsLike & {
   lstatSync(path: string): { isSymbolicLink(): boolean };
   openSync(path: string, flags: string): number;
+  fstatSync(fd: number): { isDirectory(): boolean };
   fstatSync(fd: number, options: { bigint: true }): FileStatSnapshot;
   ftruncateSync(fd: number, size: number): void;
   fsyncSync(fd: number): void;
@@ -124,7 +130,7 @@ function hasNodeSyncFs(fs: NodeFsLike | null): fs is NodeFs {
 }
 
 function openNodeFile(fs: NodeFs, path: string, flags: string): SyncFile {
-  const fd = fs.openSync(path, flags);
+  const fd = openNodeFd(fs, path, flags);
   return {
     identity: () => identityFromStat(fs.fstatSync(fd, { bigint: true })),
     read: (held, at) =>
