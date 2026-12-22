@@ -1,10 +1,6 @@
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
-import {
-  bindPath,
-  readFileAcquisition,
-  resolveAbsolutePath,
-} from "../utils/file.ts";
+import { bindPath, readFileAcquisition } from "../utils/file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
 import {
   openPrivateBufferWithHint,
@@ -14,7 +10,8 @@ import {
 import { saveToDestination } from "../taglib/audio-file-impl.ts";
 import { captureDestinationExpectation } from "../utils/publish.ts";
 import {
-  noteDestination,
+  type FileEdit,
+  noteEdit,
   type SaveDestination,
 } from "../utils/save-destinations.ts";
 import { getTagLib } from "./config.ts";
@@ -101,17 +98,12 @@ export async function withAudioFileSave(
   );
 }
 
-/** Edits a file in place. */
+/** Edits a file in place that was noted before the first await. */
 export async function withAudioFileSaveToFile(
-  file: string,
+  bound: string,
   fn: (audioFile: AudioFile) => unknown,
-  noted?: SaveDestination,
+  destination: SaveDestination,
 ): Promise<void> {
-  const bound = resolveAbsolutePath(file);
-  // Bind the destination generation (or absence) before the first await: the
-  // open and the publication both verify against this binding.
-  const destination =
-    noted ?? noteDestination(captureDestinationExpectation(bound));
   const taglib = await getTagLib();
   const audioFile = await openWithDestinationExpectation(
     taglib,
@@ -122,4 +114,15 @@ export async function withAudioFileSaveToFile(
     await fn(audioFile);
     await saveToDestination(audioFile, bound, destination);
   });
+}
+
+/** Edits a file in place, after the edits of it that are under way. `fn` is our own code. */
+export function editFileInTurn(
+  bound: string,
+  fn: (audioFile: AudioFile) => unknown,
+  { destination, inTurn }: FileEdit = noteEdit(
+    captureDestinationExpectation(bound),
+  ),
+): Promise<void> {
+  return inTurn(() => withAudioFileSaveToFile(bound, fn, destination));
 }

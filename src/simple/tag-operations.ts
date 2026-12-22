@@ -21,7 +21,7 @@ import { getTagLib } from "./config.ts";
 import {
   withAudioFile,
   withAudioFileSave,
-  withAudioFileSaveToFile,
+  editFileInTurn,
 } from "./with-audio-file.ts";
 
 /**
@@ -112,7 +112,7 @@ export async function applyTagsToFile(
   }
 
   let notStored: string[] = [];
-  await withAudioFileSaveToFile(resolveAbsolutePath(file), (audioFile) => {
+  await editFileInTurn(resolveAbsolutePath(file), (audioFile) => {
     notStored = mergeTagUpdates(audioFile, tags, options);
   });
   return { notStored };

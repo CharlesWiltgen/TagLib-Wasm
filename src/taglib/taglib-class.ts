@@ -22,7 +22,7 @@ import {
   openWasiPath,
 } from "./open-audio-file.ts";
 import type { FileIdentity } from "../utils/file-identity.ts";
-import { noteDestination } from "../utils/save-destinations.ts";
+import { noteDestination, noteEdit } from "../utils/save-destinations.ts";
 import {
   captureDestinationExpectation,
   type PublishExpectation,
@@ -272,19 +272,23 @@ export class TagLib {
     options?: PropertyWriteOptions,
   ): Promise<TagWriteResult> {
     const bound = resolveAbsolutePath(path);
-    const destination = noteDestination(captureDestinationExpectation(bound));
-    const file = await openWithDestinationExpectation(
-      this,
-      bound,
-      destination.expectation(),
+    const { destination, inTurn } = noteEdit(
+      captureDestinationExpectation(bound),
     );
-    try {
-      const notStored = mergeTagUpdates(file, tags, options);
-      await saveToDestination(file, bound, destination);
-      return { notStored };
-    } finally {
-      file.dispose();
-    }
+    return inTurn(async () => {
+      const file = await openWithDestinationExpectation(
+        this,
+        bound,
+        destination.expectation(),
+      );
+      try {
+        const notStored = mergeTagUpdates(file, tags, options);
+        await saveToDestination(file, bound, destination);
+        return { notStored };
+      } finally {
+        file.dispose();
+      }
+    });
   }
 
   /**

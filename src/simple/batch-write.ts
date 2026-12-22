@@ -17,8 +17,9 @@ import {
   type PublishExpectation,
 } from "../utils/publish.ts";
 import {
-  createSaveDestinations,
-  type SaveDestination,
+  createEditQueue,
+  type FileEdit,
+  noteEdit,
 } from "../utils/save-destinations.ts";
 import { writeTagUpdate } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
@@ -59,8 +60,8 @@ type WriteSlot = { readonly index: number; readonly displayPath: string };
 type BoundWriteTarget = {
   boundPath: string;
   slot: WriteSlot;
-  /** The destination, noted at invocation. */
-  destination: SaveDestination;
+  /** The edit, noted at invocation. */
+  edit: FileEdit;
 };
 
 type TagUpdateTarget = BoundWriteTarget & { update: WriteTagUpdate };
@@ -76,7 +77,7 @@ type FailedWriteTarget = {
  * await) and capture its destination generation or absence.
  */
 function bindTarget(
-  destinationOf: (captured: PublishExpectation) => SaveDestination,
+  note: (captured: PublishExpectation) => FileEdit,
   index: number,
   displayPath: string,
 ): BoundWriteTarget | FailedWriteTarget {
@@ -87,7 +88,7 @@ function bindTarget(
     return {
       boundPath: binding.bound,
       slot,
-      destination: destinationOf(captureDestinationExpectation(binding.bound)),
+      edit: note(captureDestinationExpectation(binding.bound)),
     };
   } catch (error) {
     return { slot, error: unexpectedError(error, "write") };
@@ -97,9 +98,8 @@ function bindTarget(
 function bindWriteTargets(
   updates: WriteTagUpdate[],
 ): (TagUpdateTarget | FailedWriteTarget)[] {
-  const destinationOf = createSaveDestinations();
   return updates.map((update, index) => {
-    const target = bindTarget(destinationOf, index, update.path);
+    const target = bindTarget(noteEdit, index, update.path);
     return "error" in target ? target : { ...target, update };
   });
 }
@@ -107,34 +107,20 @@ function bindWriteTargets(
 function bindEditTargets(
   files: string[],
 ): (BoundWriteTarget | FailedWriteTarget)[] {
-  const destinationOf = createSaveDestinations();
+  // The mutator is the caller's code, so these take turns among themselves only.
+  const note = createEditQueue();
   return files.map((displayPath, index) =>
-    bindTarget(destinationOf, index, displayPath),
+    bindTarget(note, index, displayPath),
   );
-}
-
-/** Runs `run` for all targets at once, but those of one file one after another. */
-function inOrderPerFile<T extends BoundWriteTarget | FailedWriteTarget>(
-  targets: readonly T[],
-  run: (target: T) => Promise<void>,
-): Promise<void>[] {
-  const last = new Map<string, Promise<void>>();
-  return targets.map((target) => {
-    const key = "error" in target ? undefined : target.destination.key;
-    if (key === undefined) return run(target);
-    const current = last.get(key)?.then(() => run(target)) ?? run(target);
-    last.set(key, current);
-    return current;
-  });
 }
 
 /**
  * shared batch-write driver: the read-side executeBatch contract applied to
  * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
  * chunks (never mid-save), progress per input slot in completion order, and
- * results in input order. Entries for one file run one after another, in input
- * order; with `continueOnError: false`, those behind a failed one do not run. Each save changes
- * the file where it is, as saveToFile() does.
+ * results in input order. Entries for one file take turns, in input order; with
+ * `continueOnError: false`, none starts once another has failed. Each save changes the file
+ * where it is, as saveToFile() does.
  */
 async function executeWriteBatch<
   T extends BoundWriteTarget,
@@ -146,6 +132,14 @@ async function executeWriteBatch<
   writer: (target: T) => Promise<D>,
   errorOf: (error: unknown) => TagLibError | E,
 ): Promise<BatchResult<D, TagLibError | E>> {
+  // An abort or a failure leaves entries that never get their turn.
+  using _noted = {
+    [Symbol.dispose]() {
+      for (const target of targets) {
+        if ("edit" in target) target.edit[Symbol.dispose]();
+      }
+    },
+  };
   const total = targets.length;
   if (total === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
@@ -161,15 +155,24 @@ async function executeWriteBatch<
   } = options;
   const items: BatchItem<D, TagLibError | E>[] = [];
   let processed = 0;
+  let stoppedBy: { readonly error: unknown } | undefined;
 
   for (let i = 0; i < targets.length; i += concurrency) {
     signal?.throwIfAborted();
     const chunk = targets.slice(i, i + concurrency);
     await Promise.all(
-      inOrderPerFile(chunk, async (target) => {
+      chunk.map(async (target) => {
         try {
           if ("error" in target) throw target.error;
-          const data = await writer(target);
+          const data = await target.edit.inTurn(async () => {
+            if (stoppedBy !== undefined) throw stoppedBy.error;
+            try {
+              return await writer(target);
+            } catch (error) {
+              if (!continueOnError) stoppedBy = { error };
+              throw error;
+            }
+          });
           items[target.slot.index] = {
             status: "ok",
             path: target.slot.displayPath,
@@ -222,14 +225,14 @@ export async function writeTagsBatch(
   return executeWriteBatch(
     bindWriteTargets(updates),
     options,
-    async ({ boundPath, update, destination }) => {
+    async ({ boundPath, update, edit }) => {
       let notStored: string[] = [];
       await withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
           notStored = writeTagUpdate(audioFile, update, options);
         },
-        destination,
+        edit.destination,
       );
       return { notStored };
     },
@@ -264,11 +267,11 @@ export async function editTagsBatch(
   return executeWriteBatch(
     bindEditTargets(files),
     options,
-    ({ boundPath, slot, destination }) =>
+    ({ boundPath, slot, edit }) =>
       withAudioFileSaveToFile(
         boundPath,
         (audioFile) => mutator(audioFile, slot.displayPath),
-        destination,
+        edit.destination,
       ),
     // What the mutator throws is the caller's own.
     (error) => (error instanceof Error ? error : new Error(String(error))),

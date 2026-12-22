@@ -32,10 +32,12 @@ import {
   type FileContent,
 } from "../src/utils/publish.ts";
 import { TagLibError } from "../src/errors.ts";
-import { writeTagsBatch } from "../src/simple.ts";
+import { importCoverArt } from "../src/file-utils/index.ts";
+import { applyTagsToFile, readTags, writeTagsBatch } from "../src/simple.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
+import { TEST_PICTURES } from "./test-utils.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 const { mp3: MP3 } = FIXTURE_PATH;
@@ -668,6 +670,42 @@ for (const backend of BACKENDS) {
         expect(saves.length).toBe(4);
         file.dispose();
         expect(await titleAt(fresh)).toBe("Queued");
+      }));
+
+    it("makes every edit of one file that is asked for at the same time", () =>
+      inFolder(async (dir) => {
+        await useSimpleBackend(backend === "emscripten");
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        const [path, art] = [join(dir, "song.mp3"), join(dir, "art.png")];
+        await writeFile(path, await bytesAt(MP3));
+        await writeFile(art, TEST_PICTURES.frontCover.data);
+        const outcomes = await Promise.allSettled([
+          applyTagsToFile(path, { title: "One" }),
+          applyTagsToFile(join(dir, ".", "song.mp3"), { artist: "Two" }),
+          applyTagsToFile(path, { year: Number.NaN }),
+          taglib.updateFile(path, { album: "Three" }),
+          importCoverArt(path, art),
+          writeTagsBatch([
+            { path, tags: { comment: "Five" } },
+            { path, tags: { genre: "Six" } },
+          ]),
+          applyTagsToFile(path, { composer: "Seven" }),
+        ]);
+        expect(outcomes.map(({ status }) => status)).toStrictEqual([
+          "fulfilled",
+          "fulfilled",
+          "rejected",
+          ...Array.from({ length: 4 }, () => "fulfilled"),
+        ]);
+        const { title, artist, album, comment, genre, composer, pictures } =
+          await readTags(path);
+        expect([
+          [title, artist, album, comment, genre, composer].flat(),
+          pictures?.map(({ data }) => data),
+        ]).toStrictEqual([
+          ["One", "Two", "Three", "Five", "Six", "Seven"],
+          [TEST_PICTURES.frontCover.data],
+        ]);
       }));
 
     it("goes on with the next entry of a file whose save in a batch stopped partway", () =>

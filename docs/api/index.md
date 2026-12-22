@@ -223,6 +223,12 @@ const { bytes: modifiedBufferFromFile } = await applyTags(file, {
 
 Update metadata tags in an audio file and save changes to disk.
 
+Calls for the same file may run at the same time. They take turns, also with
+`TagLib.updateFile()`, `writeTagsBatch()` and the functions that import or copy
+cover art, so every edit reaches the file. Functions that run a callback of
+yours, `TagLib.edit()` and `editTagsBatch()`, do not wait for these: await one
+before you start the other.
+
 On MP4 a tag update changes only the atoms of the fields it names: a typed or
 binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
 every property write and clear, and only the exact-item methods

@@ -1,10 +1,10 @@
 import type { Picture } from "../types.ts";
 import { coverOf } from "../simple/picture-operations.ts";
 import {
-  withAudioFileSaveToFile,
+  editFileInTurn,
   withAudioFileWithIdentity,
 } from "../simple/with-audio-file.ts";
-import { noteDestination } from "../utils/save-destinations.ts";
+import { noteEdit } from "../utils/save-destinations.ts";
 import {
   readFileData,
   requireFileIdentity,
@@ -55,13 +55,13 @@ export async function copyCoverArt(
   const copied = options.copyAll ? pictures : asFrontCover(coverOf(pictures));
   if (copied.length === 0) return 0;
   let held = 0;
-  await withAudioFileSaveToFile(
+  await editFileInTurn(
     boundTarget,
     (audioFile) => {
       audioFile.setPictures(copied);
       held = audioFile.getPictures().length;
     },
-    noteDestination({ kind: "existing", identity }),
+    noteEdit({ kind: "existing", identity }),
   );
   return held;
 }

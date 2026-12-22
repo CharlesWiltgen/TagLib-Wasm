@@ -4,14 +4,15 @@ Version 3.0 tells you what happened: errors have codes, writes report what a fil
 store, and a save that did not happen throws. This page lists what to change. The import
 paths are the same as in 2.x.
 
-Start with the compiler. It finds most of the first part. The second part lists what
-compiles but behaves differently.
+Start with the compiler: it finds the first part. The second part lists what compiles but
+behaves differently, with the most likely first.
 
 ## What the compiler finds
 
 ### `applyTags()` resolves to an object
 
-It has the file as `bytes`, and `notStored`, the fields that the file could not store.
+It has the file as `bytes`, and `notStored`, the fields that the file could not store. The
+compiler says, for example, "Property 'length' does not exist on type 'AppliedTags'".
 
 ```typescript
 // 2.x
@@ -27,14 +28,18 @@ if (notStored.length > 0) console.warn("Not stored:", notStored);
 ```
 
 Plain JavaScript gets no compile error here: code that writes the result to a file must
-change too. `applyTagsToFile()`, `updateFile()` and `copyWithTags()` resolved to nothing and
-now resolve to `{ notStored }`. `setProperties()` returns the names of what was not stored,
-and each result of `writeTagsBatch()` has them in `data.notStored`. With
-`{ strict: true }` these functions throw instead, and write nothing.
+change too. `clearTags()`, `applyCoverArt()` and the other functions for pictures still
+resolve to the bytes.
+
+`applyTagsToFile()`, `updateFile()` and `copyWithTags()` resolved to nothing and now resolve to
+`{ notStored }`. `setProperties()` returns the names of what was not stored, and each result of
+`writeTagsBatch()` has them in `data.notStored`. With `{ strict: true }` these functions throw
+instead, and write nothing.
 
 ### Errors have codes instead of classes
 
-Every error is a `TagLibError`. Its `code` says what happened.
+Every error is a `TagLibError`. Its `code` says what happened. The old classes are gone
+("has no exported member 'InvalidFormatError'").
 
 ```typescript
 // 2.x
@@ -76,30 +81,22 @@ These classes and their guards are gone:
 
 The codes `FILE_OPERATION`, `METADATA`, `UNSUPPORTED_FORMAT`, `MEMORY`, `WASM_MEMORY`,
 `MODULE_LOAD` and `WASI_HOST` are gone too. A `switch` over them needs the new ones. The
-message texts are new: compare codes, not texts. `TagLibError` can no longer be constructed.
+message texts are new: compare codes, not texts. Do not construct a `TagLibError`. A test can
+make one with `TagLibError.from()`, from what `toJSON()` gives.
+
+A call with a wrong kind of input, such as `applyTagsToFile(bytes)`, now gives
+`INVALID_ARGUMENT` and no longer `FILE_OPERATION`.
+
+Errors of the system have these codes too. For a folder that does not exist, `scanFolder()`
+threw an error of Node.js with the code `ENOENT`. Now the code is `FILE_NOT_FOUND`, and
+`error.cause` is the error of Node.js. A comparison with `"ENOENT"` compiles, but is never true.
+
 [Error handling](../concepts/error-handling.md) lists every code.
-
-### A picture that is not there is no error
-
-`exportCoverArt()` and `exportPictureByType()` resolve to `undefined` where 2.x threw a
-`MetadataError`, and to the path, type and size of the picture otherwise. `copyCoverArt()`
-resolves to the number of pictures that it copied, which can be 0.
-
-```typescript
-import { exportCoverArt } from "taglib-wasm";
-
-const picture = await exportCoverArt("song.mp3", "cover.jpg");
-if (picture === undefined) console.log("The song has no cover");
-```
 
 ### Smaller changes of types
 
-- **`save()`** – It returns `true` or throws. Remove `if (!file.save())`, and catch the error
-  where you handled `false`.
-- **`getProperty()`** – It gives `string[] | undefined` for every property, also for one such
-  as `bpm` whose values look like numbers. That is what it gave in 2.x, too.
-- **`tag()`** – No field is `undefined`. A missing text is `""` and a missing number is `0`, as
-  before at run time.
+- **`getProperty("compilation")`** – It is typed as `string[]`, no longer as `boolean[]`. The
+  values were always text: compare with `"1"`.
 - **`appleGaplessInfo`** – It is no field for `applyTags()` any more, because it describes the
   audio of one file. Write it with `file.setProperty("appleGaplessInfo", value)`.
 - **`ExtendedTag.id3v2Frames`** – It is gone. It was never filled. Use `getId3v2Frames()`.
@@ -109,8 +106,12 @@ if (picture === undefined) console.log("The song has no cover");
 ### A file that changed on disk is not overwritten
 
 A save throws `FILE_CHANGED` when another program, or another open file of your own, changed
-the file since it was opened. In 2.x, the later save won and the earlier change was lost.
-Reopen the file and make the edit again. Two open files of one song are the usual cause:
+the file since it was opened. In 2.x, the later save could win and the earlier change was
+lost. Reopen the file and make the edit again.
+
+A usual cause is two `edit()` calls or two open files for one song at the same time. Await one
+after the other. Functions that take no callback, such as `applyTagsToFile()` and
+`updateFile()`, wait for each other by themselves.
 
 ```typescript
 import { isTagLibError, TagLib } from "taglib-wasm";
@@ -129,6 +130,42 @@ try {
 }
 ```
 
+### A new year beside the old date is written
+
+`readTags()` gives both `year` and `date`. In 2.x, `date` always counted, so
+`applyTagsToFile("song.mp3", { ...tags, year: 1999 })` changed nothing. In 3.0, the one that you
+changed counts, and the date becomes `1999`.
+
+In a copy to **another** file both are new, and `date` counts, as in 2.x. There, `notStored`
+names a `year` that says something else. The same holds for `track` beside `trackNumber`, and
+`advisory` beside `itunesAdvisory`. To copy tags with another year, set both:
+
+```typescript
+import { applyTagsToFile, readTags } from "taglib-wasm/simple";
+
+const tags = await readTags("song.mp3");
+await applyTagsToFile("copy.flac", { ...tags, year: 1999, date: "1999" });
+```
+
+### A picture that is not there is no error
+
+`exportCoverArt()` and `exportPictureByType()` resolve to `undefined` where 2.x threw a
+`MetadataError`, and to the path, type and size of the picture otherwise. `copyCoverArt()`
+resolves to the number of pictures that it copied, which can be 0. Code that used `catch` to
+learn that there is no cover must check for these instead.
+
+```typescript
+import { exportCoverArt } from "taglib-wasm";
+
+const picture = await exportCoverArt("song.mp3", "cover.jpg");
+if (picture === undefined) console.log("The song has no cover");
+```
+
+### `save()` never returns `false`
+
+It returns `true` or throws. Remove `if (!file.save())`, which still compiles, and catch the
+error where you handled `false`. A save without an edit leaves the file as it is.
+
 ### An MP3 save adds no ID3v1 tag
 
 In 2.x, each save of an MP3 added one. In 3.0, a save updates an ID3v1 tag that is there and
@@ -136,15 +173,15 @@ adds none. For players that read only ID3v1, ask for it with `save({ id3v1: "wri
 
 ### Wrong values are refused
 
-These calls throw `INVALID_ARGUMENT` and leave the file as it was. In 2.x, they stored
-something else, or nothing:
+These calls throw `INVALID_ARGUMENT` and leave the file as it was:
 
 | Call                                                                 | 2.x                                                    |
 | -------------------------------------------------------------------- | ------------------------------------------------------ |
 | `setProperty("artist", "A\0B")`                                      | Two artists in an MP3, only `A` in a FLAC              |
 | `setPictures()` with an empty `Uint8Array`, or with an `ArrayBuffer` | Replaced the cover with an empty picture               |
 | `applyTags(file, { year: null })`, `{ bpm: NaN }`                    | Stored a value that is no number                       |
-| `setTitle(undefined)`, `setYear("2020")`                             | Removed the title or kept it, depending on the backend |
+| `setTitle(undefined)`                                                | Removed the title or kept it, depending on the backend |
+| `setYear("2020")`                                                    | Stored 2020: use `Number(value)`                       |
 | `setRating(NaN)`                                                     | Set the rating to 0                                    |
 
 Give several values as a list, `["A", "B"]`, and wrap a buffer as `new Uint8Array(buffer)`.
@@ -154,27 +191,14 @@ Give several values as a list, `["A", "B"]`, and wrap a buffer as `new Uint8Arra
 ### Names that are no field are reported, not written
 
 `applyTags(file, { ALBUM: "X" })` wrote the album in 2.x. In 3.0, `ALBUM` is in `notStored`,
-and the field is `album`. Names of your own in capitals, such as `MYCUSTOM`, are written as
-before.
-
-### A year that differs from the date is reported
-
-`readTags()` gives both `year` and `date`, and in a copy to another file `date` counts, as in
-2.x. In 3.0, `notStored` names a `year` that says something else. The same holds for `track`
-beside `trackNumber`, and `advisory` beside `itunesAdvisory`. To copy tags with another year, set
-both:
-
-```typescript
-import { applyTagsToFile, readTags } from "taglib-wasm/simple";
-
-const tags = await readTags("song.mp3");
-await applyTagsToFile("copy.flac", { ...tags, year: 1999, date: "1999" });
-```
+and the field is `album`. Names of your own are written as before if they are in capitals, such
+as `MYCUSTOM`. In 2.x, `myCustom` was written as `MYCUSTOM`. Now it is in `notStored`, too.
+`setProperties()` still takes names such as `ALBUM`.
 
 ### `applyTags()` writes text, and nothing else
 
 Pictures, ratings and chapters in the tags are left out in every format. In 2.x, an MP4 file
-took them and other formats did not. Use `setPictures()`, `setRatings()` and `setChapters()`.
+took them on the WASI backend. Use `setPictures()`, `setRatings()` and `setChapters()`.
 A copy of tags also leaves out what a file says about its own audio, such as the bit rate mode
 of a WMA. [`applyTags()`](../api/index.md#applytags) has the list.
 
@@ -192,8 +216,14 @@ it. So a file can show an artist or a cover that 2.x did not. See
 - **Several artists, on the WASI backend** – `tag().artist` gives `A / B`. In 2.x, it gave `A`.
 - **`save()` of a file opened by path, on the Emscripten backend** – It writes the file. In 2.x,
   it changed only the data in memory.
-- **The time of a save by path** – It waits until the disk has the data, which takes 5 to 10
-  milliseconds on an SSD.
+- **The time of a save by path** – It waits until the disk has the data, which takes about 10
+  milliseconds more on an SSD.
+- **`applyTags(file, { year: 0 })`** – It removes the year. In 2.x, it stored `0`. The same holds
+  for `track`.
+- **`tag()`** – No field is typed as `undefined`. A missing text is `""` and a missing number is
+  `0`, as before at run time, so `tag().title ?? "none"` needs `||`.
+- **`readProperties()`, on the WASI backend** – It gives `bitrateMode`, as on the Emscripten
+  backend.
 - **`clearTags()`** – It leaves what the file says about its own audio, such as the data for
   gapless playback.
 - **`PROPERTIES` and `FormatMappings`** – The track number of a WAV is `IPRT`, no longer `ITRK`.
