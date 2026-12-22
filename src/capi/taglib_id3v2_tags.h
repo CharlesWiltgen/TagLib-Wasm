@@ -3,9 +3,8 @@
  *
  * MP3, TrueAudio and FLAC files can start with several ID3v2 tags. They are
  * folded into the first at open (taglib_later_id3v2.h), so every read and write
- * here meets one tag. While the fold reads them, id3v2_tags() lists them all, and
- * shown_frames() picks what the folded tag takes: from the first tag that holds a
- * field.
+ * here meets one tag. shown_frames() picks what the folded tag takes: from the first
+ * tag that holds a field.
  *
  * What counts as one field is frame_field(). A frame TagLib cannot represent is
  * a field of its own.
@@ -70,8 +69,6 @@ class StackedId3v2Tags {
 public:
     virtual ~StackedId3v2Tags() = default;
 
-    /** The later tags, only while they are folded into the first. */
-    std::vector<TagLib::ID3v2::Tag*> folding;
     /** Whether the file starts with more than one tag. */
     bool stacked = false;
     /** Where the first tag starts, and its version. */
@@ -87,21 +84,6 @@ public:
     /** What the folded tag held right after the fold. */
     TagLib::ByteVector content;
 };
-
-/**
- * \a file's live ID3v2 tags, in the file's order; none when it has none. More
- * than one only while the fold reads them (StackedId3v2Tags::folding).
- */
-inline std::vector<TagLib::ID3v2::Tag*> id3v2_tags(TagLib::File* file) {
-    std::vector<TagLib::ID3v2::Tag*> tags;
-    auto* first = file == nullptr ? nullptr : file_id3v2_tag(file, false);
-    if (first == nullptr) return tags;
-    tags.push_back(first);
-    if (const auto* stack = dynamic_cast<const StackedId3v2Tags*>(file)) {
-        tags.insert(tags.end(), stack->folding.begin(), stack->folding.end());
-    }
-    return tags;
-}
 
 namespace id3v2_tags_detail {
 
@@ -252,9 +234,8 @@ struct ShownFrame {
     std::string field;
 };
 
-/** The frames of \a tags with \a id, or all, that a read of them shows: what the fold takes. */
-inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
-                                            const ByteVector& id) {
+/** The frames of \a tags that a read of them shows: what the fold takes. */
+inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags) {
     std::vector<ShownFrame> shown;
     std::set<std::string> held;
     TagLib::PropertyMap heldProperties;
@@ -286,9 +267,7 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags,
                     continue;
                 }
             }
-            if (id.isEmpty() || frame->frameID() == id) {
-                shown.push_back({frame, field});
-            }
+            shown.push_back({frame, field});
         }
         held.merge(own);
         if (tag == tags.back()) break;

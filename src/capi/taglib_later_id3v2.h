@@ -546,16 +546,14 @@ inline std::map<const pair_totals_detail::PairKeys*, const Tag*> pair_owners(
     return owners;
 }
 
-/** Fold \a later into \a first, \a file's first tag; see the file comment. */
-inline void fold(TagLib::File* file, Tag* first, const LaterTags& later,
-                 StackedId3v2Tags& stack) {
+/** Fold \a later into \a first, a file's first tag; see the file comment. */
+inline void fold(Tag* first, const LaterTags& later) {
     using namespace tag_removal_detail;
     std::vector<Tag*> tags{first};
     for (const auto& parsed : later.parsed) tags.push_back(parsed->tag());
-    stack.folding.assign(tags.begin() + 1, tags.end());
-    const TagLib::PropertyMap before = read_properties(file);
-    const std::vector<ShownFrame> shown = shown_frames(tags, {});
-    stack.folding.clear();
+    // Of these tags alone: a field another kind of tag repeats must stay in them.
+    const TagLib::PropertyMap before = read_tags({tags.begin(), tags.end()});
+    const std::vector<ShownFrame> shown = shown_frames(tags);
     std::map<Frame*, Tag*> owners;
     for (Tag* tag : tags) {
         for (Frame* frame : frames_of(tag)) owners[frame] = tag;
@@ -595,7 +593,7 @@ inline void fold(TagLib::File* file, Tag* first, const LaterTags& later,
             }
         }
     }
-    const TagLib::PropertyMap lost = lost_fields(before, read_properties(file));
+    const TagLib::PropertyMap lost = lost_fields(before, read_tags({first}));
     if (!lost.isEmpty()) give_fields(first, lost, before);
 }
 
@@ -624,7 +622,7 @@ inline void fold_later_id3v2_tags(TagLib::File* file) {
     if (first == nullptr) return;
     LaterTags later = read_later_tags(file, first, *stack);
     if (!stack->stacked) return;
-    fold(file, first, later, *stack);
+    fold(first, later);
     note_folded(file, first, later, *stack);
 }
 

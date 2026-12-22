@@ -1261,10 +1261,14 @@ describe("a file that starts with several ID3v2 tags", () => {
         (f) => f.setProperty("artist", "New"),
         { id3v1: "write" },
       );
-      // "200" names no genre, so it shows nothing and goes when the tags fold.
-      expect([tagsOf(saved), saved[saved.length - 1]]).toStrictEqual([
-        [["TIT2=T", "TPE1=New"]],
+      const file = await tl.open(saved.slice());
+      const genre = file.getProperty("genre");
+      file.dispose();
+      // "200" names no genre, so ID3v1's shows; the fold keeps both.
+      expect([tagsOf(saved), saved[saved.length - 1], genre]).toStrictEqual([
+        [["TIT2=T", "TCON=200", "TPE1=New"]],
         17,
+        ["Rock"],
       ]);
     });
 
@@ -1895,6 +1899,32 @@ describe("a file that starts with several ID3v2 tags", () => {
         zeroNumber: ["0/14", "TRCK=0/14"],
         renumbered: ["4/12", "TRCK=4/12"],
       });
+    });
+
+    it(`[${backend}] a field another kind of tag repeats stays in ID3v2 when the tags fold`, async () => {
+      const tl = await init();
+      const v1 = new Uint8Array(128);
+      v1.set(enc.encode("TAGT"));
+      v1.set([0, 2, 255], 125);
+      const audio = await audioOf("mp3");
+      const pairs: Record<string, [Frame[], Frame[]]> = {
+        "total first": [[total("12")], [number("2/12")]],
+        "another total first": [[total("14")], [number("2")]],
+        "number first": [[number("2")], [total("12")]],
+      };
+      for (const [name, [first, second]] of Object.entries(pairs)) {
+        const source = cat(id3v2([title, ...first]), id3v2(second), audio);
+        const about = async (behind: Uint8Array) =>
+          tagsOf(
+            await edited(tl, cat(source, behind), (f) =>
+              f.setProperty("composer", "New"),
+            ),
+          );
+        // What ID3v2 holds does not depend on what ID3v1 repeats.
+        const alone = await about(new Uint8Array());
+        expect(alone[0].join(" "), name).toMatch(/TRCK=2/);
+        expect(await about(v1), name).toStrictEqual(alone);
+      }
     });
 
     it(`[${backend}] many fields are written back in good time`, async () => {

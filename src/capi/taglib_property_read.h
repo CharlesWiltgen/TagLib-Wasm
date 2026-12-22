@@ -15,9 +15,7 @@
  * holds a non-empty value. A field counts as held under any of its spellings
  * (taglib_property_spellings.h), so the first tag's ALBUM ARTIST is not replaced
  * by a lower one's ALBUMARTIST, and a total also when it stands in the number.
- * Stacked ID3v2 tags are folded into one at open (taglib_later_id3v2.h); while
- * the fold reads them, the union knows the first, and the others follow right
- * behind it.
+ * Stacked ID3v2 tags are folded into one at open (taglib_later_id3v2.h).
  * Each value read is text, and none is empty. TagLib gives nothing for some values
  * that have a text form; tag_properties() and add_unread_text() give that. A field stored without text (an
  * empty TPE1, a binary MP4 atom) keeps its key here with no values, so that
@@ -30,7 +28,6 @@
 
 #include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
-#include "taglib_id3v2_tags.h"
 #include "taglib_mp4_properties.h"
 #include "taglib_pair_totals.h"
 #include "taglib_property_spellings.h"
@@ -314,29 +311,17 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file,
         return native;
     }
     std::vector<const TagLib::Tag*> tags;
-    const auto id3v2 = id3v2_tags(file);
     for (int index = 0; index < kUnionSlots; ++index) {
         const TagLib::Tag* tag = tagUnion->tag(index);
-        if (tag == nullptr || tag == without) continue;
-        tags.push_back(tag);
-        if (!id3v2.empty() && tag == id3v2.front()) {
-            tags.insert(tags.end(), id3v2.begin() + 1, id3v2.end());
-        }
+        if (tag != nullptr && tag != without) tags.push_back(tag);
     }
     TagLib::PropertyMap merged = merged_properties(tags);
     for (const auto& id : native.unsupportedData()) merged.addUnsupportedData(id);
     return merged;
 }
 
-}  // namespace property_read_detail
-
-/**
- * The property map a read of \a file reports; see the file comment. With \a
- * without, one of the tags it unites, the read is as it would be without it.
- */
-inline TagLib::PropertyMap read_properties(TagLib::File* file,
-                                           const TagLib::Tag* without = nullptr) {
-    TagLib::PropertyMap held = property_read_detail::file_properties(file, without);
+/** The property map \a held as a read reports it: without what is no text. */
+inline TagLib::PropertyMap as_read(TagLib::PropertyMap held) {
     for (auto& [key, values] : held) {
         TagLib::StringList texts;
         for (const auto& value : values) {
@@ -354,7 +339,7 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file,
         if (key.to8Bit(true).empty()) continue;
         if (has_text_value(values)) {
             shown[key] = values;
-        } else if (!property_read_detail::has_value(fields, canonical_spelling(key))) {
+        } else if (!has_value(fields, canonical_spelling(key))) {
             // Beside a filled spelling, or a total in a number, an empty one would
             // hide it.
             shown[key] = values;
@@ -362,6 +347,23 @@ inline TagLib::PropertyMap read_properties(TagLib::File* file,
     }
     for (const auto& id : held.unsupportedData()) shown.addUnsupportedData(id);
     return without_zero_totals(shown);
+}
+
+}  // namespace property_read_detail
+
+/** What \a tags, the one that counts first, state together, as a read reports it. */
+inline TagLib::PropertyMap read_tags(const std::vector<const TagLib::Tag*>& tags) {
+    return property_read_detail::as_read(merged_properties(tags));
+}
+
+/**
+ * The property map a read of \a file reports; see the file comment. With \a
+ * without, one of the tags it unites, the read is as it would be without it.
+ */
+inline TagLib::PropertyMap read_properties(TagLib::File* file,
+                                           const TagLib::Tag* without = nullptr) {
+    return property_read_detail::as_read(
+        property_read_detail::file_properties(file, without));
 }
 
 }  // namespace taglib_wasm
