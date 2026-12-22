@@ -1,4 +1,3 @@
-import { TagLibError } from "./base.ts";
 import {
   EnvironmentError,
   FileOperationError,
@@ -7,10 +6,6 @@ import {
   MetadataError,
   UnsupportedFormatError,
 } from "./classes.ts";
-
-export function isTagLibError(error: unknown): error is TagLibError {
-  return error instanceof TagLibError;
-}
 
 export function isInvalidFormatError(
   error: unknown,

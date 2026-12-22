@@ -32,3 +32,5 @@ export {
   createPictureGallery,
   displayPicture,
 } from "./dom-integration.ts";
+export { isTagLibError } from "../errors.ts";
+export type { TagLibErrorCategory, TagLibErrorCode } from "../errors.ts";

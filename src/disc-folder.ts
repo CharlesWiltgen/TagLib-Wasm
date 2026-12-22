@@ -29,3 +29,5 @@ export type {
   GroupAlbumsOptions,
 } from "./folder-api/album-types.ts";
 export type { FolderScanResult } from "./folder-api/types.ts";
+export { isTagLibError } from "./errors.ts";
+export type { TagLibErrorCategory, TagLibErrorCode } from "./errors.ts";

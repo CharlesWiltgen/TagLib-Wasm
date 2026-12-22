@@ -1,5 +1,11 @@
-export { SUPPORTED_FORMATS, TagLibError } from "./base.ts";
-export type { TagLibErrorCode } from "./base.ts";
+export { isTagLibError, SUPPORTED_FORMATS, TagLibError } from "./base.ts";
+export type { SerializedTagLibError, TagLibErrorOf } from "./base.ts";
+export type {
+  SaveRefusal,
+  TagLibErrorCategory,
+  TagLibErrorCode,
+  TagLibErrorDetails,
+} from "./catalog.ts";
 export {
   EnvironmentError,
   errorMessage,
@@ -16,6 +22,5 @@ export {
   isInvalidFormatError,
   isMemoryError,
   isMetadataError,
-  isTagLibError,
   isUnsupportedFormatError,
 } from "./guards.ts";

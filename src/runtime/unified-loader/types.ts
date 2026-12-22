@@ -3,23 +3,14 @@ import type { WasiModule } from "../wasi-adapter/types.ts";
 import type { TagLibModule } from "../../wasm.ts";
 import { TagLibError } from "../../errors/base.ts";
 
-export class UnifiedLoaderError extends TagLibError {
-  constructor(message: string, cause?: unknown) {
-    super("MODULE_LOAD", message, cause ? { cause } : undefined);
-    this.name = "UnifiedLoaderError";
-    if (cause) this.cause = cause;
-  }
-}
-
 export class ModuleLoadError extends TagLibError {
   constructor(
     message: string,
     public readonly wasmType: "wasi" | "emscripten",
     cause?: unknown,
   ) {
-    super("MODULE_LOAD", message, cause ? { cause, wasmType } : { wasmType });
+    super("MODULE_LOAD", message, "runtime", { cause, details: { wasmType } });
     this.name = "ModuleLoadError";
-    if (cause) this.cause = cause;
   }
 }
 

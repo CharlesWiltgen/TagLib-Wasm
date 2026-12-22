@@ -13,3 +13,5 @@
  */
 
 export * from "./utils/rating.ts";
+export { isTagLibError } from "./errors.ts";
+export type { TagLibErrorCategory, TagLibErrorCode } from "./errors.ts";

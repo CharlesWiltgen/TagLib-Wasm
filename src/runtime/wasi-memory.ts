@@ -220,7 +220,7 @@ export class WasmArena {
 export class WasmMemoryError extends TagLibError {
   constructor(
     message: string,
-    public readonly operation: string,
+    operation: string,
     public readonly errorCode?: number,
   ) {
     super(
@@ -228,6 +228,8 @@ export class WasmMemoryError extends TagLibError {
       `${operation}: ${message}${
         errorCode === undefined ? "" : ` (code ${errorCode})`
       }`,
+      "internal",
+      { operation },
     );
     this.name = "WasmMemoryError";
   }

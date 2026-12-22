@@ -58,3 +58,11 @@ export type {
   TagWriteResult,
 } from "../types.ts";
 export { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";
+export { isTagLibError, TagLibError } from "../errors.ts";
+export type {
+  SerializedTagLibError,
+  TagLibErrorCategory,
+  TagLibErrorCode,
+  TagLibErrorDetails,
+  TagLibErrorOf,
+} from "../errors.ts";

@@ -19,6 +19,11 @@ export function fromPopm(value: PopmRating): NormalizedRating;
 // @public
 export function fromStars(stars: number, maxStars?: number): NormalizedRating;
 
+// Warning: (ae-forgotten-export) The symbol "TagLibErrorOf" needs to be exported by the entry point rating.d.ts
+//
+// @public
+export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error: unknown, ...codes: C[]): error is TagLibErrorOf<C>;
+
 // @public
 export function isValid(rating: number): rating is NormalizedRating;
 
@@ -52,6 +57,28 @@ export const RatingUtils: {
     readonly isValid: typeof isValid;
     readonly POPM_STAR_VALUES: readonly [0, 1, 64, 128, 196, 255];
 };
+
+// @public
+export type TagLibErrorCategory =
+/** Skip or report this file. */
+"input"
+/** Check the path or the permissions; reopen after another program's change. */
+| "file"
+/** The save was not completed; the code says whether anything was written. */
+| "save"
+/** Reopen the file. */
+| "handle"
+/** The calling code is wrong. */
+| "argument"
+/** This environment cannot do it. */
+| "runtime"
+/** A defect in TagLib-Wasm: please report it. */
+| "internal";
+
+// Warning: (ae-forgotten-export) The symbol "TagLibErrorDetails" needs to be exported by the entry point rating.d.ts
+//
+// @public
+export type TagLibErrorCode = keyof TagLibErrorDetails;
 
 // @public
 export function toNormalized(value: PopmRating): NormalizedRating;

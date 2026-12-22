@@ -15,9 +15,8 @@ import type { OpenedFileIdentity } from "../wasi-fs-provider.ts";
  */
 export class WasiExecutionError extends TagLibError {
   constructor(message: string, cause?: unknown) {
-    super("WASM_MEMORY", message, cause ? { cause } : undefined);
+    super("WASM_MEMORY", message, "internal", { cause });
     this.name = "WasiExecutionError";
-    if (cause) this.cause = cause;
   }
 }
 

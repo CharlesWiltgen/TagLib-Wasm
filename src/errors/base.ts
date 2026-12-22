@@ -1,3 +1,10 @@
+import {
+  ERROR_CATALOG,
+  type TagLibErrorCategory,
+  type TagLibErrorCode,
+  type TagLibErrorDetails,
+} from "./catalog.ts";
+
 /**
  * List of audio formats supported by TagLib-Wasm.
  *
@@ -44,39 +51,219 @@ export const SUPPORTED_FORMATS = [
   "MKA",
 ] as const;
 
-/**
- * Error codes for programmatic error handling
- */
-export type TagLibErrorCode =
-  | "INITIALIZATION"
-  | "INVALID_FORMAT"
+/** The codes that the catalog replaces, until their last place is converted. */
+export type LegacyErrorCode =
   | "UNSUPPORTED_FORMAT"
   | "FILE_OPERATION"
   | "METADATA"
-  /** `strict` only: no tag of the file can store `details.keys`. */
-  | "PROPERTY_NOT_STORED"
   | "MEMORY"
-  | "ENVIRONMENT"
   | "WASM_MEMORY"
   | "MODULE_LOAD"
   | "WASI_HOST";
 
+/** What an error can carry beside its code. */
+interface ErrorFields {
+  readonly details?: Readonly<Record<string, unknown>> | undefined;
+  /** The error that led to this one. */
+  readonly cause?: unknown;
+  /** The path of the file, as the caller wrote it. */
+  readonly path?: string | undefined;
+  /** What was being done. */
+  readonly operation?: string | undefined;
+}
+
+/** A TagLibError as plain data, for a log or another thread. */
+export interface SerializedTagLibError {
+  readonly name: "TagLibError";
+  readonly code: string;
+  readonly category: TagLibErrorCategory;
+  readonly message: string;
+  readonly details: Readonly<Record<string, unknown>>;
+  readonly path?: string;
+  readonly operation?: string;
+  readonly stack?: string;
+  readonly cause?: unknown;
+}
+
+// Each browser bundle has a copy of this class, and so has each realm, so
+// `instanceof` cannot tell. The symbol is the same everywhere.
+const BRAND = Symbol.for("taglib-wasm.TagLibError");
+
+const NAME = "TagLibError";
+
 /**
- * Base error class for all TagLib-Wasm errors
+ * The one error class of TagLib-Wasm. Use {@link isTagLibError} to recognize one, and
+ * `code` or `category` to decide what to do.
  */
 export class TagLibError extends Error {
-  /**
-   * Creates a new TagLibError
-   * @param code - Error code for programmatic handling
-   * @param message - Human-readable error message
-   * @param details - Additional context about the error
-   */
+  /** What to do about it, as a group of codes. */
+  readonly category: TagLibErrorCategory;
+  /** What this code says beside the message; see `TagLibErrorDetails`. */
+  readonly details: Readonly<Record<string, unknown>>;
+  /** The path of the file, as the caller wrote it. */
+  readonly path?: string;
+  /** What was being done. */
+  readonly operation?: string;
+
+  /** @internal Raise one with taglibError(). */
   constructor(
-    public readonly code: TagLibErrorCode,
+    /** What happened. */
+    readonly code: TagLibErrorCode | LegacyErrorCode,
     message: string,
-    public readonly details?: Record<string, unknown>,
+    category: TagLibErrorCategory,
+    { details = {}, cause, path, operation }: ErrorFields = {},
   ) {
-    super(message);
-    this.name = "TagLibError";
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = NAME;
+    this.category = category;
+    this.details = details;
+    if (path !== undefined) this.path = path;
+    if (operation !== undefined) this.operation = operation;
+    Object.defineProperty(this, BRAND, { value: true });
   }
+
+  /** This error as plain data; {@link TagLibError.from} makes it an error again. */
+  toJSON(): SerializedTagLibError {
+    return {
+      name: NAME,
+      code: this.code,
+      category: this.category,
+      message: this.message,
+      details: this.details,
+      ...(this.path !== undefined ? { path: this.path } : {}),
+      ...(this.operation !== undefined ? { operation: this.operation } : {}),
+      ...(this.stack !== undefined ? { stack: this.stack } : {}),
+      ...(this.cause !== undefined ? { cause: plainCause(this.cause) } : {}),
+    };
+  }
+
+  /**
+   * The error of a value that {@link TagLibError.toJSON} made, such as one that a
+   * Worker posted.
+   */
+  static from(value: unknown): TagLibError {
+    if (!isSerialized(value)) {
+      throw taglibError(
+        "INVALID_ARGUMENT",
+        "TagLibError.from() takes what toJSON() gives",
+        { argument: "value", received: typeof value },
+      );
+    }
+    const error = new TagLibError(
+      value.code as TagLibErrorCode,
+      value.message,
+      value.category,
+      {
+        details: value.details,
+        cause: revivedCause(value.cause),
+        path: value.path,
+        operation: value.operation,
+      },
+    );
+    if (value.stack !== undefined) error.stack = value.stack;
+    return error;
+  }
+}
+
+function plainCause(cause: unknown): unknown {
+  if (isTagLibError(cause)) return cause.toJSON();
+  if (!(cause instanceof Error)) {
+    // A Wasm exception is no Error, and its tag says what it is.
+    return typeof cause === "object" || typeof cause === "function"
+      ? Object.prototype.toString.call(cause)
+      : cause;
+  }
+  const { name, message, stack } = cause;
+  const { code } = cause as { code?: unknown };
+  return {
+    name,
+    message,
+    ...(typeof code === "string" ? { code } : {}),
+    ...(stack !== undefined ? { stack } : {}),
+  };
+}
+
+function revivedCause(cause: unknown): unknown {
+  if (isSerialized(cause)) return TagLibError.from(cause);
+  if (typeof cause !== "object" || cause === null) return cause;
+  const { name, message, code, stack } = cause as Partial<
+    Record<"name" | "message" | "code" | "stack", unknown>
+  >;
+  const error = new Error(String(message));
+  if (typeof name === "string") error.name = name;
+  if (typeof stack === "string") error.stack = stack;
+  return typeof code === "string" ? Object.assign(error, { code }) : error;
+}
+
+function isSerialized(value: unknown): value is SerializedTagLibError {
+  if (typeof value !== "object" || value === null) return false;
+  const { name, code, category, message, details } =
+    value as Partial<SerializedTagLibError>;
+  return (
+    name === NAME &&
+    typeof code === "string" &&
+    typeof category === "string" &&
+    typeof message === "string" &&
+    typeof details === "object" &&
+    details !== null
+  );
+}
+
+/** A TagLibError with one of the codes `C`, and so with that code's details. */
+export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown
+  ? TagLibError & {
+      readonly code: C;
+      readonly details: TagLibErrorDetails[C];
+    }
+  : never;
+
+/**
+ * Whether `error` is an error of TagLib-Wasm, and has one of `codes` if any are given.
+ * It also knows an error of another copy of the library, which `instanceof` does not.
+ */
+export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(
+  error: unknown,
+  ...codes: C[]
+): error is TagLibErrorOf<C> {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    (error as { [BRAND]?: unknown })[BRAND] === true &&
+    (codes.length === 0 || codes.includes((error as { code: C }).code))
+  );
+}
+
+/** What taglibError() takes beside the details. */
+export type ErrorContext = Omit<ErrorFields, "details">;
+
+/**
+ * The error of `code`, with the catalog's words around `reason`, the sentence of the
+ * place that raises it. The only way for library code to make one.
+ */
+export function taglibError<C extends TagLibErrorCode>(
+  code: C,
+  reason: string,
+  details: TagLibErrorDetails[C],
+  context: ErrorContext = {},
+): TagLibErrorOf<C> {
+  const { category, summary, remedy } = ERROR_CATALOG[code];
+  const where = context.path === undefined ? "." : `. Path: ${context.path}`;
+  return new TagLibError(
+    code,
+    `${summary}: ${reason.replace(/\.$/, "")}. ${remedy}${where}`,
+    category,
+    { ...context, details },
+  ) as TagLibErrorOf<C>;
+}
+
+/** The error of a strict write, by the names its caller used. */
+export function propertyNotStored(
+  keys: readonly string[],
+  format: string,
+): TagLibError {
+  return taglibError(
+    "PROPERTY_NOT_STORED",
+    `No tag of this ${format} file holds ${keys.join(", ")}`,
+    { keys, format },
+  );
 }

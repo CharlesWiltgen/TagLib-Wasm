@@ -33,6 +33,11 @@ export function displayPicture(picture: Picture, imgElement: HTMLImageElement): 
 // @public
 export function imageFileToPicture(file: File, type?: PictureType, description?: string): Promise<Picture>;
 
+// Warning: (ae-forgotten-export) The symbol "TagLibErrorOf" needs to be exported by the entry point web.d.ts
+//
+// @public
+export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error: unknown, ...codes: C[]): error is TagLibErrorOf<C>;
+
 // @public
 export function pictureToDataURL(picture: Picture): string;
 
@@ -43,6 +48,28 @@ export function setCoverArtFromCanvas(file: string | Uint8Array | ArrayBuffer | 
     type?: PictureType;
     description?: string;
 }): Promise<Uint8Array>;
+
+// @public
+export type TagLibErrorCategory =
+/** Skip or report this file. */
+"input"
+/** Check the path or the permissions; reopen after another program's change. */
+| "file"
+/** The save was not completed; the code says whether anything was written. */
+| "save"
+/** Reopen the file. */
+| "handle"
+/** The calling code is wrong. */
+| "argument"
+/** This environment cannot do it. */
+| "runtime"
+/** A defect in TagLib-Wasm: please report it. */
+| "internal";
+
+// Warning: (ae-forgotten-export) The symbol "TagLibErrorDetails" needs to be exported by the entry point web.d.ts
+//
+// @public
+export type TagLibErrorCode = keyof TagLibErrorDetails;
 
 // Warnings were encountered during analysis:
 //

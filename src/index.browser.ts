@@ -48,7 +48,14 @@ export {
   TagLibInitializationError,
   UnsupportedFormatError,
 } from "./errors.ts";
-export type { TagLibErrorCode } from "./errors.ts";
+export type {
+  SaveRefusal,
+  SerializedTagLibError,
+  TagLibErrorCategory,
+  TagLibErrorCode,
+  TagLibErrorDetails,
+  TagLibErrorOf,
+} from "./errors.ts";
 
 // Deno compile support. The embedding helpers (initializeForDenoCompile,
 // prepareWasmForEmbedding) resolve Deno.mainModule and file URLs to embed a Wasm

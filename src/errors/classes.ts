@@ -27,7 +27,8 @@ export class TagLibInitializationError extends TagLibError {
     super(
       "INITIALIZATION",
       createErrorMessage("Failed to initialize TagLib Wasm module", message),
-      details,
+      "runtime",
+      { details },
     );
     this.name = "TagLibInitializationError";
   }
@@ -59,9 +60,8 @@ export class InvalidFormatError extends TagLibError {
       }
     }
 
-    super("INVALID_FORMAT", errorDetails.join(". "), {
-      ...details,
-      bufferSize,
+    super("INVALID_FORMAT", errorDetails.join(". "), "input", {
+      details: { ...details, bufferSize },
     });
     this.name = "InvalidFormatError";
   }
@@ -87,7 +87,8 @@ export class UnsupportedFormatError extends TagLibError {
       `Unsupported audio format: ${format}. Supported formats: ${supportedFormats.join(
         ", ",
       )}`,
-      { ...details, format, supportedFormats },
+      "input",
+      { details: { ...details, format, supportedFormats } },
     );
     this.name = "UnsupportedFormatError";
   }
@@ -105,9 +106,9 @@ export class FileOperationError extends TagLibError {
    * @param details - Additional context about the error
    */
   constructor(
-    public readonly operation: "read" | "write" | "save" | "stat",
+    operation: "read" | "write" | "save" | "stat",
     message: string,
-    public readonly path?: string,
+    path?: string,
     details?: Record<string, unknown>,
   ) {
     const errorDetails = [`Failed to ${operation} file`];
@@ -116,8 +117,8 @@ export class FileOperationError extends TagLibError {
     }
     errorDetails.push(message);
 
-    super("FILE_OPERATION", errorDetails.join(". "), {
-      ...details,
+    super("FILE_OPERATION", errorDetails.join(". "), "file", {
+      details: { ...details, operation, path },
       operation,
       path,
     });
@@ -137,7 +138,7 @@ export class MetadataError extends TagLibError {
    * @param details - Additional context about the error
    */
   constructor(
-    public readonly operation: "read" | "write",
+    operation: "read" | "write",
     message: string,
     public readonly field?: string,
     details?: Record<string, unknown>,
@@ -148,10 +149,9 @@ export class MetadataError extends TagLibError {
     }
     errorDetails.push(message);
 
-    super("METADATA", errorDetails.join(". "), {
-      ...details,
+    super("METADATA", errorDetails.join(". "), "argument", {
+      details: { ...details, operation, field },
       operation,
-      field,
     });
     this.name = "MetadataError";
   }
@@ -170,7 +170,8 @@ export class MemoryError extends TagLibError {
     super(
       "MEMORY",
       createErrorMessage("Memory allocation failed", message),
-      details,
+      "runtime",
+      { details },
     );
     this.name = "MemoryError";
   }
@@ -194,7 +195,7 @@ export class EnvironmentError extends TagLibError {
     const message = requiredFeature
       ? `Environment '${environment}' ${reason}. Required feature: ${requiredFeature}.`
       : `Environment '${environment}' ${reason}.`;
-    super("ENVIRONMENT", message);
+    super("ENVIRONMENT", message, "runtime");
     this.name = "EnvironmentError";
   }
 }

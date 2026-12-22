@@ -24,7 +24,9 @@ import {
 
 describe("Error Classes", () => {
   it("TagLibError - base error class", () => {
-    const error = new TagLibError("MEMORY", "Test message", { foo: "bar" });
+    const error = new TagLibError("MEMORY", "Test message", "runtime", {
+      details: { foo: "bar" },
+    });
 
     expect(error.name).toStrictEqual("TagLibError");
     expect(error.code).toStrictEqual("MEMORY");
@@ -233,9 +235,9 @@ describe("Error Classes", () => {
 
 describe("Type Guards", () => {
   it("isTagLibError - type guard for base error", () => {
-    expect(isTagLibError(new TagLibError("MEMORY", "message"))).toStrictEqual(
-      true,
-    );
+    expect(
+      isTagLibError(new TagLibError("MEMORY", "message", "runtime")),
+    ).toStrictEqual(true);
     expect(
       isTagLibError(new TagLibInitializationError("failed")),
     ).toStrictEqual(true);
@@ -271,7 +273,7 @@ describe("Type Guards", () => {
     ).toStrictEqual(true);
 
     expect(
-      isInvalidFormatError(new TagLibError("MEMORY", "msg")),
+      isInvalidFormatError(new TagLibError("MEMORY", "msg", "runtime")),
     ).toStrictEqual(false);
     expect(
       isInvalidFormatError(new UnsupportedFormatError("WMA")),
@@ -292,7 +294,7 @@ describe("Type Guards", () => {
       isUnsupportedFormatError(new InvalidFormatError("bad")),
     ).toStrictEqual(false);
     expect(
-      isUnsupportedFormatError(new TagLibError("MEMORY", "msg")),
+      isUnsupportedFormatError(new TagLibError("MEMORY", "msg", "runtime")),
     ).toStrictEqual(false);
     expect(isUnsupportedFormatError(new Error("regular"))).toStrictEqual(false);
     expect(isUnsupportedFormatError(null)).toStrictEqual(false);
@@ -307,7 +309,7 @@ describe("Type Guards", () => {
     ).toStrictEqual(true);
 
     expect(
-      isFileOperationError(new TagLibError("MEMORY", "msg")),
+      isFileOperationError(new TagLibError("MEMORY", "msg", "runtime")),
     ).toStrictEqual(false);
     expect(
       isFileOperationError(new MetadataError("read", "failed")),
@@ -327,9 +329,9 @@ describe("Type Guards", () => {
     expect(
       isMetadataError(new FileOperationError("read", "failed")),
     ).toStrictEqual(false);
-    expect(isMetadataError(new TagLibError("MEMORY", "msg"))).toStrictEqual(
-      false,
-    );
+    expect(
+      isMetadataError(new TagLibError("MEMORY", "msg", "runtime")),
+    ).toStrictEqual(false);
     expect(isMetadataError("not an error")).toStrictEqual(false);
   });
 
@@ -339,9 +341,9 @@ describe("Type Guards", () => {
       isMemoryError(new MemoryError("allocation failed", { size: 1024 })),
     ).toStrictEqual(true);
 
-    expect(isMemoryError(new TagLibError("MEMORY", "msg"))).toStrictEqual(
-      false,
-    );
+    expect(
+      isMemoryError(new TagLibError("MEMORY", "msg", "runtime")),
+    ).toStrictEqual(false);
     expect(isMemoryError(new Error("regular"))).toStrictEqual(false);
     expect(isMemoryError({})).toStrictEqual(false);
   });
@@ -354,9 +356,9 @@ describe("Type Guards", () => {
       isEnvironmentError(new EnvironmentError("Worker", "missing", "fs")),
     ).toStrictEqual(true);
 
-    expect(isEnvironmentError(new TagLibError("MEMORY", "msg"))).toStrictEqual(
-      false,
-    );
+    expect(
+      isEnvironmentError(new TagLibError("MEMORY", "msg", "runtime")),
+    ).toStrictEqual(false);
     expect(isEnvironmentError(123)).toStrictEqual(false);
   });
 });

@@ -217,8 +217,6 @@ describe("Error Handling", () => {
           case "INVALID_FORMAT":
             expect(error.code).toStrictEqual("INVALID_FORMAT");
             break;
-          case "UNSUPPORTED_FORMAT":
-            break;
           default:
             throw new Error("Unexpected error code");
         }

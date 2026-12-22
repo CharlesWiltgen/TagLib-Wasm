@@ -4,7 +4,7 @@
  * merge preserves every untouched native spelling.
  */
 
-import { hasCode, propertyNotStored } from "../errors/catalog.ts";
+import { isTagLibError, propertyNotStored } from "../errors/base.ts";
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { PropertyMap, PropertyWriteOptions, TagInput } from "../types.ts";
 import { legacyKeyRemoval } from "./basic-tag.ts";
@@ -52,7 +52,7 @@ export function writeTagUpdate(
     const edit = Object.fromEntries([...typed, ...raw]);
     return asWritten(file.setProperties(edit, options));
   } catch (error) {
-    if (!hasCode(error, "PROPERTY_NOT_STORED")) throw error;
+    if (!isTagLibError(error, "PROPERTY_NOT_STORED")) throw error;
     const { keys, format } = error.details;
     throw propertyNotStored(asWritten(keys), format);
   }

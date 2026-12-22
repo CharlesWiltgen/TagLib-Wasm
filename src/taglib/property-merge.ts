@@ -16,7 +16,7 @@ import {
   toTagLibKey,
 } from "../constants/properties.ts";
 import { MetadataError } from "../errors.ts";
-import { propertyNotStored } from "../errors/catalog.ts";
+import { propertyNotStored } from "../errors/base.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodePropertyMap } from "../msgpack/encoder.ts";
 import type { PropertyInput, PropertyWriteOptions } from "../types/tags.ts";

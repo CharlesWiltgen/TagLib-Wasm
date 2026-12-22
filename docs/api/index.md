@@ -2796,22 +2796,83 @@ initialization throws rather than silently serving the other backend.
 
 #### TagLibErrorCode
 
-The `code` carried by every `TagLibError`, for programmatic error handling.
+The `code` of a `TagLibError`: what happened, named for what to do about it. Each code
+belongs to one `TagLibErrorCategory`. See
+[Error Handling](/concepts/error-handling) for what each one means.
 
 ```typescript
+type TagLibErrorCategory =
+  | "input" // skip or report this file
+  | "file" // check the path or permissions; reopen after another program's change
+  | "save" // the save was not completed; the code says whether anything was written
+  | "handle" // reopen the file
+  | "argument" // the calling code is wrong
+  | "runtime" // this environment cannot do it
+  | "internal"; // a defect in TagLib-Wasm: please report it
+
 type TagLibErrorCode =
-  | "INITIALIZATION"
-  | "INVALID_FORMAT"
-  | "UNSUPPORTED_FORMAT"
-  | "FILE_OPERATION"
-  | "METADATA"
+  | "INVALID_FORMAT" // input
+  | "AMBIGUOUS_FORMAT"
   | "PROPERTY_NOT_STORED"
-  | "MEMORY"
+  | "UNSUPPORTED_OPERATION"
+  | "FILE_NOT_FOUND" // file
+  | "PERMISSION_DENIED"
+  | "PATH_OUTSIDE_SANDBOX"
+  | "FILE_CHANGED"
+  | "IO_FAILED"
+  | "SAVE_REFUSED" // save
+  | "SAVE_FAILED"
+  | "HANDLE_DISPOSED" // handle
+  | "HANDLE_INVALIDATED"
+  | "INVALID_ARGUMENT" // argument
+  | "INITIALIZATION" // runtime
   | "ENVIRONMENT"
-  | "WASM_MEMORY"
-  | "MODULE_LOAD"
-  | "WASI_HOST";
+  | "OUT_OF_MEMORY"
+  | "INTERNAL"; // internal
 ```
+
+#### isTagLibError()
+
+```typescript
+function isTagLibError<C extends TagLibErrorCode>(
+  error: unknown,
+  ...codes: C[]
+): error is TagLibErrorOf<C>;
+```
+
+Whether `error` is an error of TagLib-Wasm and, with codes given, has one of them. Every
+entry point exports it. Use it rather than `instanceof`, which does not recognize an
+error of another browser bundle, an iframe or a Worker.
+
+`TagLibErrorOf<C>` is a `TagLibError` with the code `C` and that code's `details`, as
+`TagLibErrorDetails` lists them:
+
+| Code                    | `details`                                                                    |
+| ----------------------- | ---------------------------------------------------------------------------- |
+| `INVALID_FORMAT`        | `bufferSize?`                                                                |
+| `PROPERTY_NOT_STORED`   | `keys`, `format`                                                             |
+| `UNSUPPORTED_OPERATION` | `format`, `supportedFormats`                                                 |
+| `SAVE_REFUSED`          | `reason`, a `SaveRefusal`: `"partial-load"`, `"no-path"`, `"unsafe-content"` |
+| `INVALID_ARGUMENT`      | `argument`, `received?`                                                      |
+
+#### TagLibError
+
+```typescript
+class TagLibError extends Error {
+  readonly code: TagLibErrorCode;
+  readonly category: TagLibErrorCategory;
+  readonly details: Readonly<Record<string, unknown>>;
+  readonly path?: string; // as the caller wrote it
+  readonly operation?: string;
+  // `message` and `cause` as on every Error
+  toJSON(): SerializedTagLibError;
+  static from(value: unknown): TagLibError;
+}
+```
+
+`postMessage()` and `structuredClone()` keep only the message of an error. To send one to
+another thread, post `error.toJSON()`, a `SerializedTagLibError`, and make it an error
+there with `TagLibError.from(data)`.
 
 #### TagName
 

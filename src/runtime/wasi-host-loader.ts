@@ -25,9 +25,8 @@ export interface WasiHostLoaderConfig {
 
 export class WasiHostLoadError extends TagLibError {
   constructor(message: string, cause?: unknown) {
-    super("WASI_HOST", message, cause ? { cause } : undefined);
+    super("WASI_HOST", message, "runtime", { cause });
     this.name = "WasiHostLoadError";
-    if (cause) this.cause = cause;
   }
 }
 

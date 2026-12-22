@@ -142,6 +142,11 @@ export interface GroupAlbumsOptions {
     scanRoot?: string;
 }
 
+// Warning: (ae-forgotten-export) The symbol "TagLibErrorOf" needs to be exported by the entry point folder.d.ts
+//
+// @public
+export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error: unknown, ...codes: C[]): error is TagLibErrorOf<C>;
+
 // @public
 export function scanFolder(folderPath: string, options?: FolderScanOptions): Promise<FolderScanResult>;
 
@@ -150,6 +155,28 @@ export function scanForAlbums(folderPath: string, options?: ScanForAlbumsOptions
 
 // @public (undocumented)
 export type ScanForAlbumsOptions = FolderScanOptions & GroupAlbumsOptions;
+
+// @public
+export type TagLibErrorCategory =
+/** Skip or report this file. */
+"input"
+/** Check the path or the permissions; reopen after another program's change. */
+| "file"
+/** The save was not completed; the code says whether anything was written. */
+| "save"
+/** Reopen the file. */
+| "handle"
+/** The calling code is wrong. */
+| "argument"
+/** This environment cannot do it. */
+| "runtime"
+/** A defect in TagLib-Wasm: please report it. */
+| "internal";
+
+// Warning: (ae-forgotten-export) The symbol "TagLibErrorDetails" needs to be exported by the entry point folder.d.ts
+//
+// @public
+export type TagLibErrorCode = keyof TagLibErrorDetails;
 
 // (No @packageDocumentation comment for this package)
 

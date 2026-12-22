@@ -471,11 +471,7 @@ export interface FileMetadata {
 
 // @public
 export class FileOperationError extends TagLibError {
-    constructor(operation: "read" | "write" | "save" | "stat", message: string, path?: string | undefined, details?: Record<string, unknown>);
-    // (undocumented)
-    readonly operation: "read" | "write" | "save" | "stat";
-    // (undocumented)
-    readonly path?: string | undefined;
+    constructor(operation: "read" | "write" | "save" | "stat", message: string, path?: string, details?: Record<string, unknown>);
 }
 
 // @public
@@ -665,8 +661,8 @@ export function isMetadataError(error: unknown): error is MetadataError;
 // @public (undocumented)
 export function isNamedAudioInput(input: AudioFileInput): input is NamedAudioInput;
 
-// @public (undocumented)
-export function isTagLibError(error: unknown): error is TagLibError;
+// @public
+export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error: unknown, ...codes: C[]): error is TagLibErrorOf<C>;
 
 // @public (undocumented)
 export function isUnsupportedFormatError(error: unknown): error is UnsupportedFormatError;
@@ -752,8 +748,6 @@ export class MetadataError extends TagLibError {
     constructor(operation: "read" | "write", message: string, field?: string | undefined, details?: Record<string, unknown>);
     // (undocumented)
     readonly field?: string | undefined;
-    // (undocumented)
-    readonly operation: "read" | "write";
 }
 
 // @public
@@ -976,6 +970,15 @@ export interface SaveOptions {
 export function savePictureToFile(picture: Picture, imagePath: string): Promise<void>;
 
 // @public
+export type SaveRefusal =
+/** The file was opened in part; use `saveToFile()`. */
+"partial-load"
+/** The file was opened from data or a name, so there is no path to save to. */
+| "no-path"
+/** The file holds something that would be lost or damaged by a save. */
+| "unsafe-content";
+
+// @public
 export function scanFolder(folderPath: string, options?: FolderScanOptions): Promise<FolderScanResult>;
 
 // @public
@@ -983,6 +986,28 @@ export function scanForAlbums(folderPath: string, options?: ScanForAlbumsOptions
 
 // @public (undocumented)
 export type ScanForAlbumsOptions = FolderScanOptions & GroupAlbumsOptions;
+
+// @public
+export interface SerializedTagLibError {
+    // (undocumented)
+    readonly category: TagLibErrorCategory;
+    // (undocumented)
+    readonly cause?: unknown;
+    // (undocumented)
+    readonly code: string;
+    // (undocumented)
+    readonly details: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly name: "TagLibError";
+    // (undocumented)
+    readonly operation?: string;
+    // (undocumented)
+    readonly path?: string;
+    // (undocumented)
+    readonly stack?: string;
+}
 
 // @public (undocumented)
 export function setBufferMode(enabled: boolean): void;
@@ -1144,17 +1169,85 @@ export class TagLib {
 
 // @public
 export class TagLibError extends Error {
-    constructor(code: TagLibErrorCode, message: string, details?: Record<string, unknown> | undefined);
-    // (undocumented)
-    readonly code: TagLibErrorCode;
-    // (undocumented)
-    readonly details?: Record<string, unknown> | undefined;
+    // Warning: (ae-forgotten-export) The symbol "ErrorFields" needs to be exported by the entry point index.d.ts
+    //
+    // @internal
+    constructor(
+    code: TagLibErrorCode | LegacyErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
+    readonly category: TagLibErrorCategory;
+    // Warning: (ae-forgotten-export) The symbol "LegacyErrorCode" needs to be exported by the entry point index.d.ts
+    readonly code: TagLibErrorCode | LegacyErrorCode;
+    readonly details: Readonly<Record<string, unknown>>;
+    static from(value: unknown): TagLibError;
+    readonly operation?: string;
+    readonly path?: string;
+    toJSON(): SerializedTagLibError;
 }
 
 // @public
-export type TagLibErrorCode = "INITIALIZATION" | "INVALID_FORMAT" | "UNSUPPORTED_FORMAT" | "FILE_OPERATION" | "METADATA"
-/** `strict` only: no tag of the file can store `details.keys`. */
-| "PROPERTY_NOT_STORED" | "MEMORY" | "ENVIRONMENT" | "WASM_MEMORY" | "MODULE_LOAD" | "WASI_HOST";
+export type TagLibErrorCategory =
+/** Skip or report this file. */
+"input"
+/** Check the path or the permissions; reopen after another program's change. */
+| "file"
+/** The save was not completed; the code says whether anything was written. */
+| "save"
+/** Reopen the file. */
+| "handle"
+/** The calling code is wrong. */
+| "argument"
+/** This environment cannot do it. */
+| "runtime"
+/** A defect in TagLib-Wasm: please report it. */
+| "internal";
+
+// @public
+export type TagLibErrorCode = keyof TagLibErrorDetails;
+
+// @public
+export interface TagLibErrorDetails {
+    // Warning: (ae-forgotten-export) The symbol "NoDetails" needs to be exported by the entry point index.d.ts
+    AMBIGUOUS_FORMAT: NoDetails;
+    ENVIRONMENT: NoDetails;
+    FILE_CHANGED: NoDetails;
+    // (undocumented)
+    FILE_NOT_FOUND: NoDetails;
+    HANDLE_DISPOSED: NoDetails;
+    HANDLE_INVALIDATED: NoDetails;
+    INITIALIZATION: NoDetails;
+    INTERNAL: NoDetails;
+    // (undocumented)
+    INVALID_ARGUMENT: {
+        readonly argument: string;
+        readonly received?: string;
+    };
+    INVALID_FORMAT: {
+        readonly bufferSize?: number;
+    };
+    IO_FAILED: NoDetails;
+    // (undocumented)
+    OUT_OF_MEMORY: NoDetails;
+    PATH_OUTSIDE_SANDBOX: NoDetails;
+    PERMISSION_DENIED: NoDetails;
+    PROPERTY_NOT_STORED: {
+        readonly keys: readonly string[];
+        readonly format: string;
+    };
+    SAVE_FAILED: NoDetails;
+    SAVE_REFUSED: {
+        readonly reason: SaveRefusal;
+    };
+    UNSUPPORTED_OPERATION: {
+        readonly format: string;
+        readonly supportedFormats: readonly string[];
+    };
+}
+
+// @public
+export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown ? TagLibError & {
+    readonly code: C;
+    readonly details: TagLibErrorDetails[C];
+} : never;
 
 // @public
 export class TagLibInitializationError extends TagLibError {
