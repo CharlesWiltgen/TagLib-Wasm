@@ -20,6 +20,7 @@
 #include "taglib_mp4_ilst.h"
 #include "taglib_pictures_support.h"
 #include "taglib_shim_common.h"
+#include "taglib_xiph_fields.h"
 
 #include <apefile.h>
 #include <aifffile.h>
@@ -200,6 +201,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     taglib_wasm::read_whole_id3v2_tag(file.get());
     taglib_wasm::restore_id3v23_text(file.get());
     taglib_wasm::fold_later_id3v2_tags(file.get());
+    taglib_wasm::keep_unread_xiph_fields(file.get(), after_id3v2_tags(stream));
     taglib_wasm::settle_legacy_cover_art(file.get());
     SelectedFile out;
     out.format = format;

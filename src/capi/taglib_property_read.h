@@ -39,6 +39,7 @@
 #include <textidentificationframe.h>
 #include <tfile.h>
 #include <tpropertymap.h>
+#include <xiphcomment.h>
 
 #include <algorithm>
 #include <set>
@@ -73,13 +74,19 @@ inline TagLib::String odd_id3v1_year(const TagLib::Tag* tag) {
  * What \a tag projects, with a podcast flag as "1", as in MP4: the PCST frame has
  * no text of its own (podcastframe.cpp asProperties). An ASF tag adds the text
  * attributes TagLib names only as unsupported (taglib_asf_properties.h). An ID3v1
- * year that is no number is left out: add_unread_text() gives it as it is stored.
+ * year that is no number is left out: add_unread_text() gives it as it is stored. So
+ * is a picture of a Vorbis comment that cannot be decoded (taglib_xiph_fields.h).
  */
 inline TagLib::PropertyMap tag_properties(const TagLib::Tag* tag) {
     using namespace TagLib;
     PropertyMap props = tag->properties();
     if (const auto* asf = dynamic_cast<const ASF::Tag*>(tag)) {
         merge_asf_reads(asf, props);
+        return props;
+    }
+    if (dynamic_cast<const Ogg::XiphComment*>(tag) != nullptr) {
+        props.erase("METADATA_BLOCK_PICTURE");
+        props.erase("COVERART");
         return props;
     }
     if (!odd_id3v1_year(tag).isEmpty()) props.erase("DATE");
@@ -303,7 +310,8 @@ inline TagLib::PropertyMap file_properties(TagLib::File* file,
         merge_mp4_reads(mp4, native);
         return native;
     }
-    if (dynamic_cast<const TagLib::ASF::Tag*>(file->tag()) != nullptr) {
+    if (dynamic_cast<const TagLib::ASF::Tag*>(file->tag()) != nullptr ||
+        dynamic_cast<const TagLib::Ogg::XiphComment*>(file->tag()) != nullptr) {
         return tag_properties(file->tag());
     }
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());

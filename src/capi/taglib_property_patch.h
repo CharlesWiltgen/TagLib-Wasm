@@ -47,6 +47,7 @@
 #include "taglib_pair_totals.h"
 #include "taglib_property_read.h"
 #include "taglib_property_spellings.h"
+#include "taglib_xiph_fields.h"
 
 #include <apefile.h>
 #include <apeitem.h>
@@ -391,6 +392,20 @@ inline void apply_matroska_delta(TagLib::Matroska::Tag* tag,
     }
 }
 
+/**
+ * Apply \a delta to a Vorbis comment field by field. XiphComment::setProperties() would
+ * also remove the text without a name, which a PropertyMap cannot carry
+ * (taglib_xiph_fields.h).
+ */
+inline void apply_xiph_delta(TagLib::Ogg::XiphComment* tag,
+                             const TagLib::PropertyMap& delta) {
+    for (const auto& [key, values] : delta) {
+        if (tag->fieldListMap().value(key) == values) continue;
+        tag->removeFields(key);
+        for (const auto& value : values) tag->addField(key, value, false);
+    }
+}
+
 /** Patch the tag's own projection and write it back only when it changed. */
 inline void apply_tag_map_delta(TagLib::Tag* tag,
                                 const TagLib::PropertyMap& delta) {
@@ -423,6 +438,8 @@ inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
         apply_ape_delta(ape, delta, current);
     } else if (auto* mkv = dynamic_cast<TagLib::Matroska::Tag*>(tag)) {
         apply_matroska_delta(mkv, delta);
+    } else if (auto* xiph = dynamic_cast<TagLib::Ogg::XiphComment*>(tag)) {
+        apply_xiph_delta(xiph, delta);
     } else {
         apply_tag_map_delta(tag, delta);
     }
@@ -708,7 +725,7 @@ inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
         return fields.contains(key) ? Fit::Part : Fit::None;
     }
     if (dynamic_cast<const TagLib::Ogg::XiphComment*>(tag) != nullptr) {
-        return scratch_fit<TagLib::Ogg::XiphComment>(key, values);
+        return xiph_holds(key, values) ? Fit::All : Fit::None;
     }
     if (dynamic_cast<const TagLib::RIFF::Info::Tag*>(tag) != nullptr) {
         return scratch_fit<TagLib::RIFF::Info::Tag>(key, values);

@@ -572,6 +572,21 @@ full, and leaves such a field as it was. With `{ strict: true }` it throws `PROP
 
 **Tests.** `tests/not-stored.test.ts`.
 
+## FLAC and Ogg: an edit deletes the fields that TagLib does not read
+
+**TagLib.** When it reads a Vorbis comment, TagLib leaves out a field whose name has a `~`
+or a letter outside ASCII, text without a `=`, and a picture that it cannot decode. It
+reads a value that is not UTF-8 as empty, and cuts one at a NUL. A save writes the
+fields that were read, so an edit of the title deleted all the others. Where the comment
+states more fields than it has, nothing was read, and the edit deleted everything.
+
+**TagLib-Wasm.** Such a field stays in the file, in FLAC, Ogg Vorbis, Opus, Speex and
+FLAC in Ogg. One with a name is shown and can be removed, but not changed, as TagLib does
+not write its name. Text that is not UTF-8 is read as Latin-1, and a NUL separates two
+values. Text without a name and a damaged picture are kept, but not shown.
+
+**Tests.** `tests/vorbis-comment-unread.test.ts`.
+
 ## FLAC: the first edit loses a track number, or a block that is too large
 
 **TagLib.** `FLAC::File::save()` fills a new Vorbis comment from the other tags, as short
