@@ -57,9 +57,9 @@ import {
   mp4ChapterTimeMaxMs,
 } from "./wire-time.ts";
 
-/** Normalize to the documented 0..1 scale; NaN maps to unrated. */
+/** Normalize to the documented 0..1 scale. */
 function sanitizeRatingValue(value: number): number {
-  if (Number.isNaN(value) || value <= 0) return 0;
+  if (value <= 0) return 0;
   if (value >= 1) return 1;
   return value;
 }
@@ -345,7 +345,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
 
   setRatings(ratings: Rating[]): void {
     for (const r of ratings) {
-      if (typeof (r.rating as unknown) !== "number") {
+      if (typeof (r.rating as unknown) !== "number" || Number.isNaN(r.rating)) {
         throw invalidArgument("rating", "A rating is a number from 0 to 1", {
           operation: "write",
         });

@@ -667,6 +667,7 @@ const tags = await readTags("song.mp3");
 await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 // Every text field, custom names ("MYCUSTOM") and lyrics go along. Pictures, ratings
 // and chapters do not: write them with setPictures(), setRatings(), setChapters().
+// Their text forms (RATING, CHAPTER001NAME) are in notStored where nothing else has them.
 // What belongs to the audio stays with it: gapless info and a FLAC's speaker layout.
 ```
 

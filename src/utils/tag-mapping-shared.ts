@@ -66,25 +66,29 @@ export const INTRINSIC_PROPERTIES: readonly string[] = [
   "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
 ];
 
-/** How Vorbis comments and MP4 state a rating, and Vorbis comments chapters, as text. */
-const STRUCTURED_AS_TEXT = /^(RATING|CHAPTER\d+(NAME|URL)?)$/;
+const isIntrinsic = (field: string): boolean =>
+  INTRINSIC_PROPERTIES.includes(toTagLibKey(field));
 
-/** Whether `field` is of the one file, so that a copy of its tags does not have it. */
-const staysWithFile = (field: string): boolean =>
-  INTRINSIC_PROPERTIES.includes(toTagLibKey(field)) ||
-  STRUCTURED_AS_TEXT.test(field);
+/**
+ * The field that `field` is a text form of, if any: some formats state a rating and
+ * chapters as text. As such it would replace those of the file it is written to.
+ */
+function structuredForm(field: string): "ratings" | "chapters" | undefined {
+  if (field === "RATING") return "ratings";
+  return /^CHAPTER\d+(NAME|URL)?$/.test(field) ? "chapters" : undefined;
+}
 
 const OLD_NAMES: readonly string[] = Object.values(LEGACY_SCALAR_KEYS);
 
 /**
  * Whether `field` is written as text: a property of PROPERTIES, another form of one, or
  * a name of its own as a file stores it ("MYCUSTOM"). These are the text fields that
- * readTags() gives, without those that stay with their file. Another spelling of a
+ * readTags() gives, without those that belong to the audio, a rating or chapters. Another spelling of a
  * property ("ALBUM", "YEAR") is none, and neither is a name in small letters that is no
  * property, which is likely misspelled.
  */
 export function isTextField(field: string): boolean {
-  if (staysWithFile(field)) return false;
+  if (isIntrinsic(field) || structuredForm(field) !== undefined) return false;
   if (Object.hasOwn(PROPERTIES, field) || Object.hasOwn(FORMS, field)) {
     return true;
   }
@@ -109,11 +113,20 @@ const STRUCTURED_FIELDS: {
   appleGaplessInfo: true,
 };
 
-/** Whether `field` is a name of a tag field at all. */
-export function isTagField(field: string): boolean {
+/**
+ * Whether `field` of `tags` is written, or left to a method of its own as documented.
+ * The text of a rating or of chapters is so only beside the field that states the same:
+ * without that, nothing else tells the caller that it is not written.
+ */
+export function isTagField(
+  field: string,
+  tags: Readonly<Record<string, unknown>>,
+): boolean {
+  const structured = structuredForm(field);
+  if (structured !== undefined) return tags[structured] !== undefined;
   return (
     isTextField(field) ||
-    staysWithFile(field) ||
+    isIntrinsic(field) ||
     Object.hasOwn(STRUCTURED_FIELDS, field)
   );
 }

@@ -53,7 +53,7 @@ export function writeTagUpdate(
       .map(([field]) => field)
       .filter((field) => {
         const key = storedKey(field);
-        if (!isTagField(field)) return !asRead.has(field);
+        if (!isTagField(field, tags)) return !asRead.has(field);
         return refused.has(key) && !rawKeys.has(key);
       });
     return [...fields, ...[...rawKeys].filter((key) => refused.has(key))];
@@ -155,6 +155,7 @@ function r128Text(field: string, value: unknown): string {
 }
 
 function bpmText(value: unknown): string {
+  if (value === "") return "";
   const bpm = Math.trunc(Number(numberText("bpm", value)));
   if (!Number.isFinite(bpm)) throw wrongType("bpm", "a number");
   return String(bpm);

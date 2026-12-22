@@ -150,7 +150,9 @@ but no artist. `notStored` is empty when everything is stored. See
 
 The result of `readTags()` can be given as it is. Its text fields, custom names and
 lyrics are written; pictures, ratings and chapters have methods of their own
-(`setPictures()`, `setRatings()`, `setChapters()`). What belongs to the audio of the file it
+(`setPictures()`, `setRatings()`, `setChapters()`). Some formats state a rating or chapters
+as text, such as `RATING` or `CHAPTER001NAME`: `notStored` names these unless `tags.ratings`
+or `tags.chapters` has the same, and `setProperty()` writes them. What belongs to the audio of the file it
 was read from is not written either: Apple's gapless information (`iTunSMPB`) and a FLAC's
 speaker layout. To write such a value yourself, use `setProperty()`.
 

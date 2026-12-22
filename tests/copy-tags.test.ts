@@ -107,8 +107,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
       const names = [
         "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
         "appleGaplessInfo",
+        "RATING",
         "CHAPTER001",
         "CHAPTER001NAME",
+        "CHAPTER001URL",
         "composer",
       ];
       const own = async (path: string, name: string, rating: number) => {
@@ -123,17 +125,22 @@ for (const backend of ["wasi", "emscripten"] as const) {
       const tags = await readTags(await own(flac, "source", 0.4));
       for (const target of [flac, ogg, m4a, mp3]) {
         const before = await own(target, "target", 1);
-        const { bytes, notStored } = await applyTags(before, tags, {
-          strict: true,
-        });
+        using old = await tl.open(before);
+        const { bytes, notStored } = await applyTags(before, tags);
         using file = await tl.open(bytes);
-        const values = names.map((key) => file.getProperty(key)?.[0]);
+        const values = names.map((key) => file.getProperty(key));
+        // tags.ratings has the rating; nothing else has the chapters.
         expect([notStored, file.getRating(), values]).toStrictEqual([
-          [],
-          1,
-          ["target", "target", "target", "target", "source"],
+          ["CHAPTER001", "CHAPTER001NAME", "CHAPTER001URL"],
+          old.getRating(),
+          names.map((key) =>
+            key === "composer" ? ["source"] : old.getProperty(key),
+          ),
         ]);
       }
+      const { ratings: _, ...unrated } = tags;
+      const { notStored } = await applyTags(ogg, unrated);
+      expect(notStored).toContain("RATING");
     });
 
     it("name a field that Matroska reads as another", async () => {
@@ -179,6 +186,23 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expect(seen).toStrictEqual(
         wrong.map((tags) => [tags, "INVALID_ARGUMENT"]),
       );
+    });
+
+    it("take a number as text, and an empty text as a removal", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const numbers = { discNumber: "2", totalTracks: "09", bpm: "120" };
+      const { bytes } = await applyTags(flac, numbers as object);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const read = async (from: Uint8Array) => {
+        using file = await tl.open(from);
+        return Object.keys(numbers).map((key) => file.getProperty(key));
+      };
+      const none = { discNumber: "", totalTracks: "", bpm: "" };
+      const removed = await applyTags(bytes, none as object);
+      expect([await read(bytes), await read(removed.bytes)]).toStrictEqual([
+        [["2"], ["09"], ["120"]],
+        [undefined, undefined, undefined],
+      ]);
     });
 
     it("say no to YEAR, another spelling of the date", async () => {
