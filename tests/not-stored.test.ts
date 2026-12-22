@@ -410,10 +410,19 @@ for (const backend of ["wasi", "emscripten"] as const) {
           "ALBUM",
           "foo",
         ]);
-        const read = await readTags(path);
-        expect(
-          (await applyTags(path, read, { strict: true })).notStored,
-        ).toStrictEqual([]);
+        // Each has a field that readTags() gives and TagInput does not have.
+        for (const source of [mp3, m4a, FIXTURE_PATH.opus, wv, mod]) {
+          const { bytes, notStored } = await applyTags(
+            source,
+            await readTags(source),
+            { strict: true },
+          );
+          expect([
+            source,
+            notStored,
+            Buffer.compare(bytes, await readFile(source)),
+          ]).toStrictEqual([source, [], 0]);
+        }
       }));
 
     it("comes from applyTagsToFile(), and a strict one leaves the file", () =>

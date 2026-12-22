@@ -35,7 +35,9 @@ export function writeTagUpdate(
 ): string[] {
   const raw = Object.entries(properties).filter(([, v]) => v !== undefined);
   const rawKeys = new Set(raw.map(([key]) => key));
-  const typed = Object.entries(tagInputEdit(tags, file.properties())).filter(
+  const current = file.properties();
+  const asRead = fieldsAsRead(tags, current);
+  const typed = Object.entries(tagInputEdit(tags, current, asRead)).filter(
     ([key]) => !rawKeys.has(key),
   );
   const asWritten = (keys: readonly string[]) => {
@@ -45,7 +47,8 @@ export function writeTagUpdate(
       .map(([field]) => field)
       .filter((field) => {
         const key = storedKey(field);
-        return !isTagField(field) || (refused.has(key) && !rawKeys.has(key));
+        if (!isTagField(field)) return !asRead.has(field);
+        return refused.has(key) && !rawKeys.has(key);
       });
     return [...fields, ...[...rawKeys].filter((key) => refused.has(key))];
   };
@@ -81,22 +84,38 @@ const STORED_KEYS: Readonly<Record<string, string>> = {
 
 const storedKey = (field: string) => STORED_KEYS[field] ?? field;
 
+/** The fields of `tags` that are what readTags() gives for a file of these properties. */
+function fieldsAsRead(
+  tags: Partial<TagInput>,
+  current: PropertyMap,
+): ReadonlySet<string> {
+  const read = mapPropertiesToExtendedTag(current) as Record<string, unknown>;
+  return new Set(
+    Object.entries(tags)
+      .filter(
+        ([field, value]) =>
+          Object.hasOwn(read, field) && sameValue(value, read[field]),
+      )
+      .map(([field]) => field),
+  );
+}
+
 /**
  * The property edit `tags` makes over the file's `current` properties. A field
- * that is what readTags() gives for this file goes as it is stored ("01/02", not
+ * `asRead` goes as it is stored ("01/02", not
  * the 1 it reads as), which the native layer takes for no edit (ADR-012). Where
  * two fields state one property, the one that changed counts.
  */
 function tagInputEdit(
   tags: Partial<TagInput>,
   current: PropertyMap,
+  asRead: ReadonlySet<string>,
 ): PropertyMap {
-  const read = mapPropertiesToExtendedTag(current) as Record<string, unknown>;
   const changed: Record<string, unknown> = {};
   const props: Record<string, string[]> = {};
   for (const [field, value] of Object.entries(tags)) {
     if (value === undefined) continue;
-    if (!Object.hasOwn(read, field) || !sameValue(value, read[field])) {
+    if (!asRead.has(field)) {
       changed[field] = value;
       continue;
     }
