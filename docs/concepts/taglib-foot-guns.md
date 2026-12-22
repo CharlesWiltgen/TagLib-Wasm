@@ -747,6 +747,24 @@ the field is updated too: an attribute named after the property (a raw
 **Tests.** `tests/asf-unknown-attributes.test.ts` and
 `tests/asf-physical-records.test.ts`.
 
+## WMA: several values of one field change order with every save
+
+**TagLib.** A WMA file keeps its attributes in up to three places, and
+`ASF::File::save()` writes the first value of an attribute to one of them and the
+rest to another. In most files the second one is read first, so the genres
+`Pop, Rock, Jazz` came back as `Rock, Jazz, Pop`, and moved on with each further
+save, whatever was edited. Covers changed places in the same way.
+
+**TagLib-Wasm.** Values, and covers, keep the order they were given in or read
+in, in every layout, through any number of saves. A value is stored where TagLib
+stores it, except where that cannot give the order, as with a small cover before
+one of more than 64 KB: then all values of that attribute go to the place
+(the Metadata Library) that holds the large one
+(`src/capi/taglib_asf_value_order.h`).
+
+**Tests.** `tests/asf-physical-records.test.ts` and
+`tests/multi-value-tags.test.ts`.
+
 ## Comments: the comment you read is not always the one you write
 
 **TagLib.** The typed comment accessors (`tag().comment`) do not agree with

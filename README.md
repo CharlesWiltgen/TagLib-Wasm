@@ -845,9 +845,6 @@ under every bundler:
   the window options unless the path takes the host-buffer fallback (for
   example a POSIX path with `..` or a backslash). See the
   [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
-- **ASF multi-value attribute order** – Saves go through TagLib's own ASF
-  serializer, which may reorder multi-value attributes when a header-object
-  order separates them.
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
   mitigates this)
 

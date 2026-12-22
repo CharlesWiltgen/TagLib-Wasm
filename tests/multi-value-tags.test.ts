@@ -239,8 +239,7 @@ const BACKENDS = ["wasi", "emscripten"] as const;
 // Formats whose multi-value genre must round-trip in EXACT order. TagLib's ASF
 // render splits a multi-value attribute across the Extended Content
 // Description and Metadata Library objects, which parse back rotated
-// (taglib-ilrg); the wma instances need the layout-aware guard of slice 4
-// (taglib-mfmy.13).
+// (src/capi/taglib_asf_value_order.h).
 const ORDER_PRESERVING_FORMATS = [
   "mp3",
   "m4a",
@@ -257,35 +256,32 @@ const ORDER_PRESERVING_FORMATS = [
 describe("multi-genre round-trip per format (parity)", () => {
   for (const backend of BACKENDS) {
     for (const format of ORDER_PRESERVING_FORMATS) {
-      (format === "wma" ? it.fails : it)(
-        `[${backend}] ${format}: genre ["Pop","Rock"] round-trips in order${format === "wma" ? " [taglib-mfmy.13 4]" : ""}`,
-        async () => {
-          const tl = await TagLib.initialize({ forceWasmType: backend });
-          const src = new Uint8Array(await readFile(FIXTURE_PATH[format]));
-          const file = await tl.open(new Uint8Array(src));
-          file.setProperties({ genre: ["Pop", "Rock"] });
-          file.save();
-          const buf = file.getFileBuffer();
-          file.dispose();
+      it(`[${backend}] ${format}: genre ["Pop","Rock"] round-trips in order`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const src = new Uint8Array(await readFile(FIXTURE_PATH[format]));
+        const file = await tl.open(new Uint8Array(src));
+        file.setProperties({ genre: ["Pop", "Rock"] });
+        file.save();
+        const buf = file.getFileBuffer();
+        file.dispose();
 
-          // Read with the OTHER backend so the WASI same-handle cache can
-          // never echo un-persisted state.
-          const tlR = await TagLib.initialize({
-            forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
-          });
-          const reopened = await tlR.open(buf);
-          const props = reopened.properties() as Record<string, string[]>;
-          reopened.dispose();
-          expect(props.genre).toStrictEqual(["Pop", "Rock"]);
-        },
-      );
+        // Read with the OTHER backend so the WASI same-handle cache can
+        // never echo un-persisted state.
+        const tlR = await TagLib.initialize({
+          forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
+        });
+        const reopened = await tlR.open(buf);
+        const props = reopened.properties() as Record<string, string[]>;
+        reopened.dispose();
+        expect(props.genre).toStrictEqual(["Pop", "Rock"]);
+      });
     }
   }
 });
 
 describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] wma 3-value genre round-trips in exact order [taglib-mfmy.13 4]`, async () => {
+    it(`[${backend}] wma 3-value genre round-trips in exact order`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
       const file = await tl.open(new Uint8Array(src));
@@ -306,7 +302,7 @@ describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
     });
 
     // Each save reverses the two, so the order after both alone would look right.
-    it.fails(`[${backend}] wma saves keep multi-value order stable [taglib-mfmy.13 4]`, async () => {
+    it(`[${backend}] wma saves keep multi-value order stable`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
       const file = await tl.open(new Uint8Array(src));

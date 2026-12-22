@@ -334,7 +334,7 @@ describe("ASF unknown attributes (taglib-984r)", () => {
       expect(sameHandle["X-CUSTOM-TAG"]).toStrictEqual(["1"]);
     });
 
-    it.fails(`[${backend}] multi-value unknown attribute keeps order across a save [taglib-mfmy.13 4]`, async () => {
+    it(`[${backend}] multi-value unknown attribute keeps order across a save`, async () => {
       const { readBack } = await roundTrip(backend, {
         "X-CUSTOM-TAG": ["a", "b", "c"],
       });

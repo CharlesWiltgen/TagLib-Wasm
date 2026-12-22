@@ -3,13 +3,15 @@
  *
  * - Multi-value rotation compensation follows TagLib's actual serializer
  *   partitioning (first ECDO-eligible value, first Metadata-eligible value,
- *   rest to Metadata Library) and the file's actual header-object parse order.
+ *   rest to Metadata Library) and the file's actual header-object parse order
+ *   (src/capi/taglib_asf_value_order.h).
  * - The legacy numeric WM/Track attribute is owned by the track property on
  *   read and cleared with WM/TrackNumber.
  */
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
+import fc from "fast-check";
 import { TagLib } from "../src/taglib.ts";
 import { FileOperationError } from "../src/errors.ts";
 import { expectThrows } from "./_assert-helpers.ts";
@@ -159,6 +161,7 @@ function rebuildWma(
     ecdo?: Uint8Array;
     extension?: Uint8Array;
     ecdoFirst?: boolean;
+    ecdoMissing?: boolean;
   } = {},
 ): Uint8Array {
   const { objects, tail } = parseHeader(base);
@@ -177,6 +180,12 @@ function rebuildWma(
       const [ecdo] = objects.splice(e, 1);
       objects.splice(h, 0, ecdo);
     }
+  }
+  if (opts.ecdoMissing === true) {
+    objects.splice(
+      objects.findIndex((obj) => obj.guid === GUID.ecdo),
+      1,
+    );
   }
   const headerSize =
     30 + objects.reduce((sum, obj) => sum + obj.bytes.length, 0);
@@ -324,7 +333,7 @@ async function loadWma(): Promise<Uint8Array> {
 
 describe("ASF multi-value rotation follows serializer partitioning and parse order", () => {
   for (const backend of BACKENDS) {
-    it.fails(`[${backend}] mixed eligibility preserves order across consecutive saves [taglib-mfmy.13 4]`, async () => {
+    it(`[${backend}] mixed eligibility preserves order across consecutive saves`, async () => {
       const base = await loadWma();
       // All values live in the Metadata Library child; opening yields logical
       // order Alice, Bob, Carol. Alice and Carol are ECDO-eligible, Bob is
@@ -390,43 +399,128 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
       }
     });
 
-    it.fails(`[${backend}] refuses an unrepresentable mixed two-entry order instead of reordering [taglib-mfmy.13 4]`, async () => {
+    it(`[${backend}] any order of values survives saves in any layout`, async () => {
       const base = await loadWma();
-      // Header extension precedes ECDO (the fixture order) and the Metadata
-      // Library holds a mixed pair: Alice is ECDO-eligible, Bob is
-      // language-scoped (library-only), so no render order parses back to
-      // ["Alice", "Bob"].
-      const seed = rebuildWma(base, {
-        extension: extensionObject([
-          objectBlock(
-            LIBRARY_GUID,
-            cat(
-              u16(2),
-              libraryAttribute("X-CUSTOM-TAG", "Alice"),
-              libraryAttribute("X-CUSTOM-TAG", "Bob", { language: 1036 }),
-            ),
-          ),
-        ]),
-      });
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(seed);
-      let savedBefore: Uint8Array;
-      try {
-        expect(
-          propertyValues(file, "X-CUSTOM-TAG"),
-          `${backend}: seed logical order`,
-        ).toStrictEqual(["Alice", "Bob"]);
-        savedBefore = file.getFileBuffer();
-        file.setProperty("composer", "Edited");
-        expectThrows(
-          () => file.save(),
-          FileOperationError,
-          "order of the multi-value ASF attribute",
+      // TagLib writes the first plain value to the ECDO, the first with a stream
+      // to the Metadata object, and the rest, or one over 65535 bytes, to the
+      // Metadata Library; it reads them in file order.
+      const kinds = {
+        plain: {},
+        language: { language: 1036 },
+        stream: { stream: 1 },
+        both: { stream: 2, language: 1 },
+        long: {},
+      };
+      const kind = fc.constantFrom(
+        ...(Object.keys(kinds) as (keyof typeof kinds)[]),
+      );
+      const layout = fc.record({
+        ecdo: fc.constantFrom("first", "last", "missing"),
+        metadata: fc.constantFrom("before", "after", "missing"),
+      });
+      const stored = (bytes: Uint8Array) =>
+        physicalValues(bytes, "X-ORDER").map((value) =>
+          value.replace(/x+/, "x"),
         );
-        // Nothing was written: the handle still holds the original bytes.
-        expect(file.getFileBuffer()).toStrictEqual(savedBefore);
-      } finally {
+      await fc.assert(
+        fc.asyncProperty(
+          fc.array(kind, { minLength: 2, maxLength: 5 }),
+          layout,
+          async (values, { ecdo, metadata }) => {
+            const library = objectBlock(
+              LIBRARY_GUID,
+              cat(
+                u16(values.length),
+                ...values.map((name, i) =>
+                  libraryAttribute(
+                    "X-ORDER",
+                    `v${i}${name === "long" ? "x".repeat(33_000) : ""}`,
+                    kinds[name],
+                  ),
+                ),
+              ),
+            );
+            const own = objectBlock(METADATA_GUID, u16(0));
+            const seed = rebuildWma(base, {
+              ecdoFirst: ecdo === "first",
+              ecdoMissing: ecdo === "missing",
+              extension: extensionObject(
+                {
+                  before: [own, library],
+                  after: [library, own],
+                  missing: [library],
+                }[metadata],
+              ),
+            });
+            const file = await tl.open(seed);
+            try {
+              const order = [];
+              for (const composer of ["One", "Two"]) {
+                file.setProperty("composer", composer);
+                file.save();
+                order.push(
+                  propertyValues(file, "X-ORDER")?.map((v) => v.slice(0, 2)),
+                );
+              }
+              const expected = values.map((_, i) => `v${i}`);
+              expect({
+                order,
+                stored: stored(file.getFileBuffer()),
+              }).toStrictEqual({
+                order: [expected, expected],
+                stored: stored(seed),
+              });
+            } finally {
+              file.dispose();
+            }
+          },
+        ),
+        { numRuns: 150 }, // Each run is two saves; 9 layouts by the order of kinds.
+      );
+    });
+
+    it(`[${backend}] three saves keep values and covers in order in real files`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const data = "lib/taglib/tests/data";
+      const cover = (type: "FrontCover" | "BackCover", size: number) => ({
+        mimeType: "image/png",
+        data: new Uint8Array(size).fill(size % 251),
+        type,
+      });
+      for (const path of [
+        FIXTURE_PATH.wma,
+        `${data}/silence-1.wma`,
+        `${data}/lossless.wma`,
+        `${data}/real_example.wma`,
+      ]) {
+        const file = await tl.open(new Uint8Array(await readFile(path)));
+        const values = {
+          genre: ["Pop", "Rock", "Jazz"],
+          composer: ["B", "A"],
+        };
+        file.setProperties(values);
+        file.setPictures([
+          cover("FrontCover", 100),
+          cover("BackCover", 70_000),
+        ]);
+        const seen = [];
+        for (const title of ["1", "2", "3"]) {
+          file.setProperty("title", title);
+          file.save();
+          const saved = await tl.open(file.getFileBuffer());
+          seen.push([
+            saved.getProperty("genre"),
+            saved.getProperty("composer"),
+            saved.getPictures().map(({ data }) => data.length),
+            saved.audioProperties()?.duration,
+          ]);
+          saved.dispose();
+        }
+        const duration = file.audioProperties()?.duration;
         file.dispose();
+        const each = [values.genre, values.composer, [100, 70_000], duration];
+        expect(seen, path).toStrictEqual([each, each, each]);
       }
     });
 

@@ -80,20 +80,17 @@ describe("RELEASETYPE multi-value round-trip (taglib-ecy4)", () => {
   const FORMATS = ["mp3", "m4a", "wv", "mka", "opus", "wma", "flac"] as const;
   for (const backend of BACKENDS) {
     for (const format of FORMATS) {
-      (format === "wma" ? it.fails : it)(
-        `[${backend}] ${format}: album + EP survive save and read back on the other backend${format === "wma" ? " [taglib-mfmy.13 4]" : ""}`,
-        async () => {
-          const { readBack, buffer } = await roundTrip(backend, format);
-          expect(readBack.releaseType).toStrictEqual(["album", "EP"]);
-          const wire = WIRE_BYTES[format];
-          if (wire) {
-            expect(
-              new TextDecoder().decode(buffer).includes(wire),
-              `${format} bytes should carry ${wire}`,
-            ).toBeTruthy();
-          }
-        },
-      );
+      it(`[${backend}] ${format}: album + EP survive save and read back on the other backend`, async () => {
+        const { readBack, buffer } = await roundTrip(backend, format);
+        expect(readBack.releaseType).toStrictEqual(["album", "EP"]);
+        const wire = WIRE_BYTES[format];
+        if (wire) {
+          expect(
+            new TextDecoder().decode(buffer).includes(wire),
+            `${format} bytes should carry ${wire}`,
+          ).toBeTruthy();
+        }
+      });
     }
   }
 

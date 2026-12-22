@@ -16,7 +16,8 @@
  *   - in a fragmented MP4, every fragment but the first keeps stating where its
  *     audio was before (taglib_mp4_fragments.h);
  *   - the APEv2 tag is written over whatever size its footer claims
- *     (taglib_ape_tag.h).
+ *     (taglib_ape_tag.h);
+ *   - the values of a WMA attribute keep their order (taglib_asf_value_order.h).
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
  * start cannot be proven (taglib_ape_tag.h), when TagLib does not find all parts of an
@@ -29,6 +30,7 @@
 #pragma once
 
 #include "taglib_ape_tag.h"
+#include "taglib_asf_value_order.h"
 #include "taglib_id3_duplicate.h"
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v23_text.h"
@@ -219,6 +221,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         options.id3v2Version == 0) {
         options.id3v2Version = 4;
     }
+    auto* asf = dynamic_cast<TagLib::ASF::File*>(established);
+    const int asfStandIn = asf != nullptr ? taglib_wasm::arrange_asf_values(asf) : 0;
     Kept kept;
     taglib_wasm::StackedId3v2Save stacked;
     if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty(), version,
@@ -228,6 +232,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     taglib_wasm::settle_stacked_id3v2(established, stacked);
     taglib_wasm::settle_ape_tag(established, ape);
     taglib_wasm::settle_id3v1(established, id3v1);
+    taglib_wasm::settle_asf_values(established, asfStandIn);
     if (!reparse() || ref == nullptr) return outcome;
     if (kept && !(settle_kept(ref->file(), *kept) && reparse())) {
         return outcome;
