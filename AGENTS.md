@@ -121,7 +121,7 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // the key; no empty-string carrier). Both apply in ONE save. Entries for
 // one file, however it is spelled, apply in input order, each on top of the one
 // before, also when concurrency > 1; a change by another program in between
-// makes the next entry fail. An update with no fields still re-saves.
+// makes the next entry fail. An update that changes nothing leaves the file alone.
 await writeTagsBatch([
   { path: "song.mp3", tags: { title: "New" } },
   {

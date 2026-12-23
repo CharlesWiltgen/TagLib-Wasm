@@ -180,7 +180,8 @@ has `ratings` or `chapters`, and `setProperty()` writes them.
 What a file says about its own audio is not written either, for it would be wrong in another
 file: with the gapless information of a shorter song, players cut the sound. The file keeps
 what it says itself, and `leftOut` names each such field for which the tags have another
-value. That is no failure, and `{ strict: true }` does not throw for it. To write such a value
+value. That is no failure, and `{ strict: true }` does not throw for it. An empty value
+removes such a field. To write such a value
 yourself, use `setProperty()`:
 
 | Written by          | Fields                                                                                                                                                                            |
@@ -1574,8 +1575,8 @@ integer `BARCODE`) survives every property write and clear; use
 `setProperty()` and `removeProperty()`.
 
 When one map names a field under two spellings, the later entry wins, so
-`{ ...file.properties(), UPC: ["2"] }` sets the barcode. An empty entry never
-erases a value given under the other spelling.
+`{ ...file.properties(), UPC: ["2"] }` sets the barcode. An empty entry does
+not erase a value given under an alias, such as `"ALBUM ARTIST"` beside `albumArtist`.
 
 A value containing an embedded NUL throws `INVALID_ARGUMENT` before anything
 changes, as in every method that writes text: no tag can store one. Write
@@ -1602,7 +1603,8 @@ if (notStored.length > 0) console.warn("Not in the file:", notStored);
 ```
 
 A map does not say which file it is from. So to bring back a file's own values after you
-changed or removed them, write what is in `leftOut` by name:
+changed or removed them, write what is in `leftOut` by name. Each of these fields has one
+value, and `setProperty()` writes one:
 
 ```typescript
 const before = file.properties();

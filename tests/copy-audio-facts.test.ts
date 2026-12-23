@@ -20,6 +20,8 @@ import { INTRINSIC_PROPERTIES } from "../src/utils/tag-mapping-shared.ts";
 import { sameValue } from "../src/utils/same-value.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
+import type { PropertyInput } from "../src/types/tags.ts";
+import { writeTagUpdate } from "../src/utils/tag-mapping-write.ts";
 
 const OLD = " 00000000 00000240 00000180 0000000000015888";
 const OWN = " 00000000 00000210 00000A2C 000000000006BAA8";
@@ -173,6 +175,46 @@ describe.each(["wasi", "emscripten"] as const)(
         },
         [],
       ]);
+    });
+
+    it("is decided alike for a map, for tags and for raw properties", async () => {
+      const seeded = (
+        await edited(await fixture(FILES.mp3), (file) =>
+          file.setProperty("appleGaplessInfo", OWN),
+        )
+      ).data;
+      const left = (key: string) => [{ notStored: [], leftOut: [key] }, [OWN]];
+      const none = { notStored: [], leftOut: [] };
+      const cases: [PropertyInput, unknown][] = [
+        [{ appleGaplessInfo: OWN }, [none, [OWN]]],
+        [{ ITUNSMPB: [OWN] }, [none, [OWN]]],
+        [{ appleGaplessInfo: OLD }, left("appleGaplessInfo")],
+        [{ ITUNSMPB: [OLD] }, left("ITUNSMPB")],
+        [{ appleGaplessInfo: [] }, [none, undefined]],
+        [{ ITUNSMPB: "" }, [none, undefined]],
+      ];
+      for (const [given, expected] of cases) {
+        const seen = [];
+        for (const write of [
+          (file: AudioFile) => file.setProperties(given),
+          (file: AudioFile) =>
+            writeTagUpdate(file, { tags: given as Record<string, never> }),
+          (file: AudioFile) =>
+            writeTagUpdate(file, {
+              properties: given as Record<string, string[]>,
+            }),
+        ]) {
+          const { data, result } = await edited(seeded, write);
+          seen.push([
+            result,
+            await read(data, (file) => file.getProperty("appleGaplessInfo")),
+          ]);
+        }
+        expect([given, seen]).toStrictEqual([
+          given,
+          [expected, expected, expected],
+        ]);
+      }
     });
 
     it("tells it apart from what the file cannot store", async () => {

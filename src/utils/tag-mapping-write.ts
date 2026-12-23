@@ -12,6 +12,7 @@ import {
 } from "../constants/properties.ts";
 import type { UnsyncedLyrics } from "../constants/complex-properties.ts";
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
+import type { PropertyInput } from "../types/tags.ts";
 import type {
   PropertyMap,
   PropertyWriteOptions,
@@ -50,8 +51,8 @@ interface GivenField extends ResolvedField {
  * by the names the caller used and in that order: what no tag of it can hold, a name that
  * is no tag field ("ALBUM", a misspelling), and a field that loses against another one of
  * its property (a year beside a date of another year). In strict mode it throws with them
- * instead, and `file` must be dropped, for it has the edit. `leftOut` has the fields that
- * say something about the audio of another file.
+ * instead, and `file` must be dropped, for it has the edit. Which fields say something about
+ * the audio of another file (`leftOut`) is for setProperties() to tell.
  */
 export function writeTagUpdate(
   file: AudioFile,
@@ -71,7 +72,16 @@ export function writeTagUpdate(
     ),
     ...changed,
   };
-  const result = file.setProperties({ ...typed, ...Object.fromEntries(raw) });
+  const ofTheAudio: PropertyInput = Object.fromEntries(
+    edited
+      .filter(({ property }) => INTRINSIC_PROPERTIES.includes(property))
+      .map(({ field, value }) => [field, value as string | string[]] as const),
+  );
+  const result = file.setProperties({
+    ...typed,
+    ...ofTheAudio,
+    ...Object.fromEntries(raw),
+  });
   const refused = new Set(result.notStored);
   const written = mapPropertiesToExtendedTag(typed) as Record<string, unknown>;
   const refusedProperties = new Set([...refused].map(canonicalPropertyKey));
@@ -93,15 +103,8 @@ export function writeTagUpdate(
       .map(reasonOf);
     throw propertyNotStored(notStored, file.getFormat(), reasons);
   }
-  const leftOut = edited
-    .filter(({ property }) => INTRINSIC_PROPERTIES.includes(property))
-    .filter(({ field, value }) => !isAbsence(value) || file.getProperty(field))
-    .map(({ field }) => field);
-  return { notStored, leftOut: [...leftOut, ...result.leftOut] };
+  return { notStored, leftOut: result.leftOut };
 }
-
-const isAbsence = (value: unknown): boolean =>
-  value === "" || (Array.isArray(value) && !value.some(Boolean));
 
 const inputOf = (fields: readonly GivenField[]): Partial<TagInput> =>
   Object.fromEntries(fields.map(({ field, value }) => [field, value]));
