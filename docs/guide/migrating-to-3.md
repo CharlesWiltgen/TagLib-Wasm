@@ -4,8 +4,46 @@ Version 3.0 tells you what happened: errors have codes, writes report what a fil
 store, and a save that did not happen throws. This page lists what to change. The import
 paths are the same as in 2.x.
 
-Start with the compiler: it finds the first part. The second part lists what compiles but
-behaves differently, with the most likely first.
+## Checklist
+
+1. Install 3.0, run the TypeScript compiler, and fix what it finds with the first table.
+2. Search the code for each row of the second table. The compiler reports nothing new there:
+   the code still compiles, or it got past the types with `any` or a cast. In plain
+   JavaScript, search for the rows of both tables.
+3. Run the tests, and look at tests that compare error texts or whole files.
+
+| The compiler finds                                                                                | Change to                                                                         |
+| ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| The result of `applyTags()` used as bytes                                                         | [`const { bytes } = await applyTags(…)`](#applytags-resolves-to-an-object)        |
+| `InvalidFormatError`, `isFileOperationError()` and the other classes and guards                   | [`isTagLibError(error, "INVALID_FORMAT")`](#errors-have-codes-instead-of-classes) |
+| `error.code` compared with `"FILE_OPERATION"`, `"METADATA"`, `"MEMORY"` or `"UNSUPPORTED_FORMAT"` | [The new codes](#errors-have-codes-instead-of-classes)                            |
+| `error.bufferSize`, `error.format`                                                                | [`error.details`](#errors-have-codes-instead-of-classes)                          |
+| `new TagLibError(…)` in a test                                                                    | [`TagLibError.from(…)`](#errors-have-codes-instead-of-classes)                    |
+| `getProperty("compilation")` used as a boolean                                                    | [Compare the text with `"1"`](#smaller-changes-of-types)                          |
+| `appleGaplessInfo` in `applyTags()`                                                               | [`file.setProperty("appleGaplessInfo", value)`](#smaller-changes-of-types)        |
+| `id3v2Frames` of a tag                                                                            | [`file.getId3v2Frames()`](#smaller-changes-of-types)                              |
+
+| Search for                                                                         | Change to                                                                                               |
+| ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `if (!file.save())`, or any test of what `save()` returns                          | [`try` and `catch`](#save-never-returns-false)                                                          |
+| `catch` around `exportCoverArt()`, `exportPictureByType()` or `copyCoverArt()`     | [A check for `undefined`, or for `0`](#a-picture-that-is-not-there-is-no-error)                         |
+| `"ENOENT"`, or a comparison with `error.message`                                   | [`isTagLibError(error, "FILE_NOT_FOUND")`](#errors-have-codes-instead-of-classes)                       |
+| `Promise.all()` or two open files that edit one song                               | [One `edit()` for all changes, or one after the other](#a-file-that-changed-on-disk-is-not-overwritten) |
+| `{ ...tags, year }` written to another file                                        | [Set `date` too](#a-new-year-beside-the-old-date-is-written)                                            |
+| `save()` of an MP3 for players that read only ID3v1                                | [`save({ id3v1: "write" })`](#an-mp3-save-adds-no-id3v1-tag)                                            |
+| `"\0"` between values                                                              | [`setProperties({ artist: ["A", "B"] })`](#wrong-values-are-refused)                                    |
+| An `ArrayBuffer` as picture data                                                   | [`new Uint8Array(buffer)`](#wrong-values-are-refused)                                                   |
+| `setYear()` or `setTrack()` with a string, `null`, `undefined` or `NaN` as a value | [A number or a text, or leave the call out](#wrong-values-are-refused)                                  |
+| `setRating()` for a WavPack or WMA file                                            | [Expect `UNSUPPORTED_OPERATION`](#wrong-values-are-refused)                                             |
+| `applyTags()` with names such as `ALBUM` or `myCustom`                             | [`album`, `MYCUSTOM`](#names-that-are-no-field-are-reported-not-written)                                |
+| `applyTags()` with `pictures`, `ratings` or `chapters`                             | [`setPictures()`, `setRatings()`, `setChapters()`](#applytags-writes-text-and-nothing-else)             |
+| `applyTags()` with `year: 0` or `track: 0`                                         | [Expect the field to be removed](#smaller-changes-at-run-time)                                          |
+| `tag().title ?? "none"`                                                            | [`tag().title \|\| "none"`](#smaller-changes-at-run-time)                                               |
+| `tag().artist` compared with one name                                              | [`getProperty("artist")`, a list](#smaller-changes-at-run-time)                                         |
+| `ITRK`, `involvedPeople` or `producer` from `PROPERTIES` or `FormatMappings`       | [The new names](#smaller-changes-at-run-time)                                                           |
+
+The rest of this page explains each change, first what the compiler finds, then what behaves
+differently, with the most likely first. Every row links to its section.
 
 ## What the compiler finds
 
@@ -34,7 +72,7 @@ resolve to the bytes.
 `applyTagsToFile()`, `updateFile()` and `copyWithTags()` resolved to nothing and now resolve to
 `{ notStored }`. `setProperties()` returns the names of what was not stored, and each result of
 `writeTagsBatch()` has them in `data.notStored`. With `{ strict: true }` these functions throw
-instead, and write nothing.
+instead, and write nothing. Use it where a file with a field missing is worse than no change.
 
 ### Errors have codes instead of classes
 
@@ -91,7 +129,11 @@ Errors of the system have these codes too. For a folder that does not exist, `sc
 threw an error of Node.js with the code `ENOENT`. Now the code is `FILE_NOT_FOUND`, and
 `error.cause` is the error of Node.js. A comparison with `"ENOENT"` compiles, but is never true.
 
-[Error handling](../concepts/error-handling.md) lists every code.
+The category `file` has more than missing files, such as `PERMISSION_DENIED`. Where 2.x code
+means "the file is missing", compare with `FILE_NOT_FOUND`.
+
+The type `TagLibErrorCode` and the page
+[Error handling](https://charleswiltgen.github.io/TagLib-Wasm/concepts/error-handling.html) list every code.
 
 ### Smaller changes of types
 
@@ -109,8 +151,8 @@ A save throws `FILE_CHANGED` when another program, or another open file of your 
 the file since it was opened. In 2.x, the later save could win and the earlier change was
 lost. Reopen the file and make the edit again.
 
-A usual cause is two `edit()` calls or two open files for one song at the same time. Await one
-after the other. Functions that take no callback, such as `applyTagsToFile()` and
+A usual cause is two `edit()` calls or two open files for one song at the same time. Make all
+changes in one `edit()`, or await one after the other. Functions that take no callback, such as `applyTagsToFile()` and
 `updateFile()`, wait for each other by themselves.
 
 ```typescript
@@ -169,7 +211,8 @@ error where you handled `false`. A save without an edit leaves the file as it is
 ### An MP3 save adds no ID3v1 tag
 
 In 2.x, each save of an MP3 added one. In 3.0, a save updates an ID3v1 tag that is there and
-adds none. For players that read only ID3v1, ask for it with `save({ id3v1: "write" })`.
+adds none. For players that read only ID3v1, ask for it with `save({ id3v1: "write" })`. That
+writes the tag from the current values, even if you changed nothing else.
 
 ### Wrong values are refused
 
@@ -184,7 +227,9 @@ These calls throw `INVALID_ARGUMENT` and leave the file as it was:
 | `setYear("2020")`                                                    | Stored 2020: use `Number(value)`                       |
 | `setRating(NaN)`                                                     | Set the rating to 0                                    |
 
-Give several values as a list, `["A", "B"]`, and wrap a buffer as `new Uint8Array(buffer)`.
+`setProperty()` takes one value. For several, use `setProperties({ artist: ["A", "B"] })`, which
+leaves the other properties alone, or `artist: ["A", "B"]` in `applyTags()`. Wrap a buffer as
+`new Uint8Array(buffer)`.
 `setRating()` on a format without ratings, such as WavPack or WMA, throws
 `UNSUPPORTED_OPERATION`. In 2.x, it did nothing.
 
@@ -192,7 +237,7 @@ Give several values as a list, `["A", "B"]`, and wrap a buffer as `new Uint8Arra
 
 `applyTags(file, { ALBUM: "X" })` wrote the album in 2.x. In 3.0, `ALBUM` is in `notStored`,
 and the field is `album`. Names of your own are written as before if they are in capitals, such
-as `MYCUSTOM`. In 2.x, `myCustom` was written as `MYCUSTOM`. Now it is in `notStored`, too.
+as `MYCUSTOM`. Check first whether there is a field for it: `mood`, for example, is one. In 2.x, `myCustom` was written as `MYCUSTOM`. Now it is in `notStored`, too.
 `setProperties()` still takes names such as `ALBUM`.
 
 ### `applyTags()` writes text, and nothing else
@@ -200,14 +245,14 @@ as `MYCUSTOM`. In 2.x, `myCustom` was written as `MYCUSTOM`. Now it is in `notSt
 Pictures, ratings and chapters in the tags are left out in every format. In 2.x, an MP4 file
 took them on the WASI backend. Use `setPictures()`, `setRatings()` and `setChapters()`.
 A copy of tags also leaves out what a file says about its own audio, such as the bit rate mode
-of a WMA. [`applyTags()`](../api/index.md#applytags) has the list.
+of a WMA. [`applyTags()`](https://charleswiltgen.github.io/TagLib-Wasm/api/#applytags) has the list.
 
 ### An edit reaches every tag in the file
 
 An MP3 can have an ID3v2 and an APEv2 tag, and a FLAC an ID3v2 tag beside its own. Reads now
 show values that only a second tag holds, and an edit changes the field in every tag that has
 it. So a file can show an artist or a cover that 2.x did not. See
-[Files with multiple tags](../concepts/files-with-multiple-tags.md).
+[Files with multiple tags](https://charleswiltgen.github.io/TagLib-Wasm/concepts/files-with-multiple-tags.html).
 
 ### Smaller changes at run time
 

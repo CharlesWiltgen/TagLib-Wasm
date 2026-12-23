@@ -35,6 +35,7 @@
   },
   "files": [
     "dist/**/*",
+    "docs/guide/migrating-to-3.md",
     "README.md",
     "LICENSE",
     "NOTICE",

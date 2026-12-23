@@ -542,6 +542,7 @@ jobs:
           cp -r dist publish-dir/
           cp package.json README.md LICENSE NOTICE publish-dir/
           cp -r legal publish-dir/
+          cp --parents docs/guide/migrating-to-3.md publish-dir/
           cd publish-dir
           echo "Contents of publish directory:"
           ls -la
@@ -712,6 +713,7 @@ jobs:
           cp -r dist publish-dir/
           cp package.json README.md LICENSE NOTICE publish-dir/
           cp -r legal publish-dir/
+          cp --parents docs/guide/migrating-to-3.md publish-dir/
 
       - name: Update package.json for GitHub
         run: |

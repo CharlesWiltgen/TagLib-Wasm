@@ -19,6 +19,11 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
 (TS|JS) platforms: **Node.js**, **Bun**, **Deno**, **browsers**,
 **Cloudflare Workers**, and **Electron** (via Node.js).
 
+**Code written for 2.x:** see
+[Migrating from 2.x to 3.0](https://charleswiltgen.github.io/TagLib-Wasm/guide/migrating-to-3.html).
+Its checklist says what to search for and what to change. The npm package has it as
+`docs/guide/migrating-to-3.md`.
+
 ## Features
 
 - **Local filesystem support** – On Node.js and Deno, WASI enables seek-based
@@ -97,7 +102,7 @@ renderer process, expose metadata through IPC:
 import { TagLib } from "taglib-wasm";
 ```
 
-See [Platform Examples](docs/guide/platform-examples.md#electron) for full IPC
+See [Platform Examples](https://charleswiltgen.github.io/TagLib-Wasm/guide/platform-examples.html#electron) for full IPC
 setup.
 
 ### Deno Compiled Binaries (Offline Support)
@@ -693,14 +698,14 @@ TypeScript reads the browser's types only if `tsconfig.json` names the condition
 
 `taglib-wasm` works across all major JavaScript runtimes:
 
-| Runtime                | Status  | Installation              | Notes                                                                                                                                                              |
-| ---------------------- | ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Node.js**            | Full    | `npm install taglib-wasm` | TypeScript via tsx                                                                                                                                                 |
-| **Bun**                | Partial | `bun add taglib-wasm`     | Import + init verified; covered by `pnpm run test:bun` and the cross-runtime smoke                                                                                 |
-| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                                                  |
-| **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                                   |
-| **Cloudflare Workers** | Full    | `npm install taglib-wasm` | Buffer-based (Emscripten) with a statically imported `taglib-web.wasm`; no filesystem, and no Simple API. See [Workers guide](docs/advanced/cloudflare-workers.md) |
-| **Electron**           | Node.js | `npm install taglib-wasm` | Main process; renderer via IPC                                                                                                                                     |
+| Runtime                | Status  | Installation              | Notes                                                                                                                                                                                                        |
+| ---------------------- | ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Node.js**            | Full    | `npm install taglib-wasm` | TypeScript via tsx                                                                                                                                                                                           |
+| **Bun**                | Partial | `bun add taglib-wasm`     | Import + init verified; covered by `pnpm run test:bun` and the cross-runtime smoke                                                                                                                           |
+| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                                                                                            |
+| **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                                                                             |
+| **Cloudflare Workers** | Full    | `npm install taglib-wasm` | Buffer-based (Emscripten) with a statically imported `taglib-web.wasm`; no filesystem, and no Simple API. See [Workers guide](https://charleswiltgen.github.io/TagLib-Wasm/advanced/cloudflare-workers.html) |
+| **Electron**           | Node.js | `npm install taglib-wasm` | Main process; renderer via IPC                                                                                                                                                                               |
 
 ## Known Limitations
 

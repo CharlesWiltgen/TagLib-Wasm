@@ -13,11 +13,12 @@ cd "$ROOT"
 # top-level entry (a vendored subtree, a stray build dir) must be a deliberate
 # edit here too — that is the point. Keep it equal to what the Publish
 # workflow's "Prepare publish directory" steps copy: `dist/` plus
-# package.json, README.md, LICENSE and NOTICE. A `files` entry that the workflow
+# package.json, README.md, LICENSE, NOTICE and the migration guide. A `files` entry that the workflow
 # does not stage ships in `npm pack` but never in the published package, which makes
 # every local tarball test a test of the wrong artifact.
 EXPECTED="$(printf '%s\n' \
-  'LICENSE' 'NOTICE' 'README.md' 'dist/**/*' 'legal/COPYING.LGPL' | LC_ALL=C sort)"
+  'LICENSE' 'NOTICE' 'README.md' 'dist/**/*' \
+  'docs/guide/migrating-to-3.md' 'legal/COPYING.LGPL' | LC_ALL=C sort)"
 ACTUAL="$(node -e 'process.stdout.write(require("./package.json").files.slice().sort().join("\n"))')"
 if [ "$EXPECTED" != "$ACTUAL" ]; then
   echo "::error::package.json \"files\" allowlist changed — update scripts/check-package-files.sh if intentional:"
@@ -45,7 +46,7 @@ if [ -n "$STRAY" ]; then
 fi
 
 # (c) The packed set is exactly what the publish workflow stages: everything
-# under dist/ plus package.json, README.md, LICENSE and NOTICE. This is the half (a)
+# under dist/ plus package.json, README.md, LICENSE, NOTICE and the migration guide. This is the half (a)
 # cannot see: (a) pins the allowlist text, this pins the resulting file set, so
 # an entry that makes `npm pack` ship files the workflow never copies fails
 # here instead of shipping a tarball nobody tested.
@@ -58,6 +59,7 @@ OUTSIDE="$(printf '%s' "$PACK" | node -e '
       "LICENSE",
       "NOTICE",
       "legal/COPYING.LGPL",
+      "docs/guide/migrating-to-3.md",
     ]);
     const files = JSON.parse(s)[0].files.map((f) => f.path);
     process.stdout.write(
@@ -72,7 +74,7 @@ if [ -n "$OUTSIDE" ]; then
   exit 1
 fi
 
-# (d) The license-bearing files must be IN the pack. `files` entries are
+# (d) These files must be IN the pack. `files` entries are
 # silently skipped when the path is missing, so the allowlist text pinned in (a)
 # cannot tell a shipped NOTICE from a forgotten one — this is the positive half
 # the JSR guard already carries.
@@ -85,6 +87,7 @@ REQUIRED_MISSING="$(printf '%s' "$PACK" | node -e '
       "LICENSE",
       "NOTICE",
       "legal/COPYING.LGPL",
+      "docs/guide/migrating-to-3.md",
     ];
     const files = new Set(JSON.parse(s)[0].files.map((f) => f.path));
     process.stdout.write(required.filter((f) => !files.has(f)).join("\n"));

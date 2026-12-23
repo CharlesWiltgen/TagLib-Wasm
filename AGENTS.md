@@ -3,7 +3,8 @@
 WebAssembly build of TagLib for reading/writing audio metadata in JS/TS.
 Works in Node.js, Bun, Deno, browsers, and Cloudflare Workers.
 
-Code written for 2.x: read [Migrating from 2.x to 3.0](docs/guide/migrating-to-3.md) first.
+Code written for 2.x: read [Migrating from 2.x to 3.0](docs/guide/migrating-to-3.md) first
+and work through its checklist. The npm package has it at the same path.
 
 ## Install
 
