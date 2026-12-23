@@ -1,0 +1,102 @@
+name: Build the WASI backend
+description: >-
+  Makes build/taglib-wasi.wasm, which is not committed. With `reuse`, a file that
+  an earlier run built from the same sources and tools is taken instead.
+
+inputs:
+  reuse:
+    description: >-
+      "true" takes the file of an earlier run with the same key. "false" installs
+      the tools and leaves the build to the caller: what is published is always
+      built by the run that publishes it.
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    # The one place in the workflows with the versions of these tools. The key
+    # below has them through the hash of this file, and
+    # scripts/check-toolchain-pins.sh compares them with build/setup-*.sh.
+    - name: Set the tool versions
+      shell: bash
+      run: |
+        echo 'WASI_VERSION=34.0' >> "$GITHUB_ENV"
+        echo 'BINARYEN=binaryen@132.0.0' >> "$GITHUB_ENV"
+
+    # Everything that the file is made from. No restore-keys: a file of other
+    # sources must never be taken.
+    - name: Look for the file of an earlier run
+      id: built
+      if: inputs.reuse == 'true'
+      uses: actions/cache@v6
+      with:
+        path: build/taglib-wasi.wasm
+        key: ${{ runner.os }}-wasi-file-${{ hashFiles('.github/actions/build-wasi/action.yml', 'build/build-wasi.sh', 'scripts/taglib-cxx20/**', 'src/capi/**', 'lib/taglib/**', 'lib/mpack/**') }}
+
+    # ~100MB tarball from GitHub Releases: cache the unpacked SDK so a transient
+    # download failure (429/503) can't red the pipeline.
+    - name: Cache WASI SDK
+      if: steps.built.outputs.cache-hit != 'true'
+      uses: actions/cache@v6
+      with:
+        path: build/wasi-sdk/wasi-sdk-${{ env.WASI_VERSION }}-x86_64-linux
+        key: ${{ runner.os }}-wasi-sdk-${{ env.WASI_VERSION }}
+
+    - name: Setup WASI SDK
+      if: steps.built.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        WASI_SDK_DIR="$(pwd)/build/wasi-sdk/wasi-sdk-${WASI_VERSION}-x86_64-linux"
+        if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
+          echo "Downloading WASI SDK ${WASI_VERSION}..."
+          mkdir -p build/wasi-sdk
+          cd build/wasi-sdk
+          WASI_URL="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_VERSION%%.*}/wasi-sdk-${WASI_VERSION}-x86_64-linux.tar.gz"
+          # Retry: GitHub release downloads from hosted runners occasionally
+          # 429/503; a transient fetch failure must not red the pipeline.
+          for attempt in 1 2 3; do
+            if curl --proto '=https' --tlsv1.2 -fL --retry 3 --retry-delay 5 --retry-all-errors -o wasi-sdk.tar.gz "$WASI_URL" \
+                && tar xf wasi-sdk.tar.gz; then
+              rm -f wasi-sdk.tar.gz
+              break
+            fi
+            echo "::warning::WASI SDK download attempt ${attempt} failed; retrying in 5s"
+            sleep 5
+          done
+          if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
+            echo "::error::Failed to download WASI SDK ${WASI_VERSION} (3 attempts)"
+            exit 1
+          fi
+        else
+          echo "WASI SDK ${WASI_VERSION} present (cache hit)"
+        fi
+        # The generated env script must contain literal $WASI_SDK_PATH
+        # expansions: only the %s is substituted here.
+        # shellcheck disable=SC2016
+        printf '#!/bin/bash\nexport WASI_SDK_PATH="%s"\nexport PATH="$WASI_SDK_PATH/bin:$PATH"\necho "WASI SDK environment configured"\n' "$WASI_SDK_DIR" > "$GITHUB_WORKSPACE/build/wasi-env.sh"
+
+    # npm is the installer for global CLI tools (its global bin dir is on PATH
+    # on every runner, and pnpm's is not). 132.0.0 is the newest binaryen on npm;
+    # it does not track emsdk's own copy, which the WASI build never uses.
+    - name: Install wasm-opt (binaryen) and ninja
+      if: steps.built.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        npm install -g --ignore-scripts "$BINARYEN"
+        # ninja ships on ubuntu-24.04 images; apt is only a fallback.
+        if ! command -v ninja >/dev/null 2>&1; then
+          sudo apt-get install -y ninja-build
+        fi
+
+    - name: Build with WASI SDK
+      if: inputs.reuse == 'true' && steps.built.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash build/build-wasi.sh
+
+    - name: Verify the WASI file
+      if: inputs.reuse == 'true'
+      shell: bash
+      run: |
+        file build/taglib-wasi.wasm
+        wc -c build/taglib-wasi.wasm

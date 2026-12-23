@@ -862,7 +862,7 @@ the shipped-Wasm resolver under Deno); the Publish workflow runs it on
 **The action artifacts are hand-offs, so they expire in a day.** Every
 `upload-artifact` step in `ci.yml` sets `retention-days: 1`: `embind-build` and
 `wasi-build` are consumed by jobs in the same run (`download-artifact`);
-`coverage-lcov` exists for a human download — SonarCloud computes its own lcov.
+the `coverage-lcov-*` files, one per test job, exist for a human download — SonarCloud computes its own lcov.
 Published bytes ship through npm/JSR/GitHub Releases,
 not through these, and the 90-day default had left 837 artifacts (476 MB) of
 superseded builds behind by 2026-10-12. A day covers the hand-off and a

@@ -15,12 +15,13 @@
 #              (emsdk install/activate). sonarcloud.yml carries no emsdk pin:
 #              that job runs the tests against the built WASI binary, not an
 #              Emscripten build.
-#   wasi-sdk — .github/workflows/{ci,publish-everywhere,sonarcloud,windows-tests}.yml
-#              (WASI_VERSION), build/setup-dev-env.sh (WASI_VERSION),
+#   wasi-sdk — .github/actions/build-wasi/action.yml (WASI_VERSION),
+#              build/setup-dev-env.sh (WASI_VERSION),
 #              build/setup-wasi-sdk.sh (WASI_SDK_VERSION_FULL)
-#   binaryen — .github/workflows/{ci,publish-everywhere,sonarcloud,windows-tests}.yml,
-#              build/setup-dev-env.sh (binaryen@), and mise.toml
-#              (npm:binaryen) when that local file exists
+#   binaryen — .github/actions/build-wasi/action.yml, build/setup-dev-env.sh
+#              (binaryen@), and mise.toml (npm:binaryen) when that local file
+#              exists. No workflow may name either version itself: each one
+#              gets the WASI tools from that action.
 #   deno     — .github/workflows/{ci,publish-everywhere,sonarcloud}.yml
 #              (deno-version:); every workflow is scanned, so a new file
 #              declaring a second version also fails
@@ -80,14 +81,14 @@ require_pin "emsdk (build/setup-dev-env.sh)" "$emsdk_dev"
 check_family "emsdk" "$emsdk_wf
 $emsdk_dev"
 
-WASI_WF_FILES=(.github/workflows/ci.yml .github/workflows/publish-everywhere.yml .github/workflows/sonarcloud.yml .github/workflows/windows-tests.yml)
-wasi_wf=""
-for f in "${WASI_WF_FILES[@]}"; do
-  value="$(grep -oE 'WASI_VERSION[:=][[:space:]]*"?[0-9]+\.[0-9]+' "$f" \
-    | head -1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
-  require_pin "wasi-sdk ($f)" "$value"
-  wasi_wf+="$value"$'\n'
-done
+WASI_ACTION=.github/actions/build-wasi/action.yml
+own_wasi_pins="$(grep -nE 'WASI_VERSION[:=]|binaryen@' .github/workflows/*.yml || true)"
+if [ -n "$own_wasi_pins" ]; then
+  fail "a workflow names a WASI tool version itself; use $WASI_ACTION: $own_wasi_pins"
+fi
+wasi_wf="$(grep -oE 'WASI_VERSION=[0-9]+\.[0-9]+' "$WASI_ACTION" \
+  | head -1 | grep -oE '[0-9]+\.[0-9]+$' || true)"
+require_pin "wasi-sdk ($WASI_ACTION)" "$wasi_wf"
 wasi_dev="$(grep -oE 'WASI_VERSION="[0-9]+\.[0-9]+"' build/setup-dev-env.sh \
   | head -1 | sed -E 's/.*"([0-9.]+)"/\1/' || true)"
 wasi_local="$(grep -oE 'WASI_SDK_VERSION_FULL="[0-9]+\.[0-9]+"' build/setup-wasi-sdk.sh \
@@ -110,12 +111,8 @@ else
   bin_mise=""
 fi
 
-bin_wf=""
-for f in "${WASI_WF_FILES[@]}"; do
-  value="$(grep -oE 'binaryen@[0-9]+\.[0-9]+\.[0-9]+' "$f" | sed 's/.*@//' || true)"
-  require_pin "binaryen ($f)" "$value"
-  bin_wf+="$value"$'\n'
-done
+bin_wf="$(grep -oE 'binaryen@[0-9]+\.[0-9]+\.[0-9]+' "$WASI_ACTION" | sed 's/.*@//' || true)"
+require_pin "binaryen ($WASI_ACTION)" "$bin_wf"
 bin_dev="$(grep -oE 'binaryen@[0-9]+\.[0-9]+\.[0-9]+' build/setup-dev-env.sh | sed 's/.*@//' || true)"
 require_pin "binaryen (build/setup-dev-env.sh)" "$bin_dev"
 check_family "binaryen" "$(printf '%s\n' "$bin_wf" "$bin_dev" "$bin_mise" | grep .)"

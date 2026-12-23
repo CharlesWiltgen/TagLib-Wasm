@@ -7,10 +7,12 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/**"
+      - ".github/actions/**"
       - "scripts/check-action-pins.sh"
   pull_request:
     paths:
       - ".github/workflows/**"
+      - ".github/actions/**"
       - "scripts/check-action-pins.sh"
   workflow_dispatch:
 

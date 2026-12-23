@@ -32,6 +32,7 @@ interface RunResult {
 /** Run the script against a throwaway repo root holding `files` as workflows. */
 async function runWithWorkflows(
   files: Record<string, string> | null,
+  localAction?: string,
 ): Promise<RunResult> {
   const root = await mkdtemp(join(tmpdir(), "check-action-pins-"));
   try {
@@ -41,6 +42,11 @@ async function runWithWorkflows(
       for (const [name, body] of Object.entries(files)) {
         await writeFile(join(dir, name), body);
       }
+    }
+    if (localAction !== undefined) {
+      const dir = join(root, ".github", "actions", "local");
+      await mkdir(dir, { recursive: true });
+      await writeFile(join(dir, "action.yml"), localAction);
     }
     try {
       const { stdout, stderr } = await execFileAsync(BASH, [
@@ -94,6 +100,16 @@ describe("check-action-pins", () => {
     });
     expect(result.code).toBe(1);
     expect(result.stdout).toContain("UNMANAGED");
+    expect(result.stdout).toContain("some/action@main");
+  });
+
+  it("fails an unpinned third-party action inside a local action", async () => {
+    const result = await runWithWorkflows(
+      { "ci.yml": workflow("./.github/actions/local") },
+      "runs:\n  using: composite\n  steps:\n    - uses: some/action@main\n",
+    );
+    expect(result.code).toBe(1);
+    expect(result.stdout).toContain("actions/local/action.yml");
     expect(result.stdout).toContain("some/action@main");
   });
 

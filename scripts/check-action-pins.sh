@@ -31,6 +31,7 @@ for arg in "$@"; do
 done
 root=${root:-$(cd "$(dirname "$0")/.." && pwd)}
 workflows="$root/.github/workflows"
+local_actions="$root/.github/actions"
 status=0
 
 if [ ! -d "$workflows" ]; then
@@ -53,7 +54,8 @@ resolve() {
   printf '%s' "$sha"
 }
 
-# Print `file:line:text` for every workflow line, omitting block-scalar bodies
+# Print `file:line:text` for every line of the workflows and of the local actions
+# they use, omitting block-scalar bodies
 # (`run: |`): a line inside one is text, not a `uses:` key. FILENAME:FNR keeps
 # the reported line numbers exact even though lines are skipped.
 scan_workflows() {
@@ -76,7 +78,14 @@ scan_workflows() {
         }
       }
     ' "$file"
-  done < <(find "$workflows" -type f \( -name '*.yml' -o -name '*.yaml' \) | sort)
+  done < <(
+    {
+      find "$workflows" -type f \( -name '*.yml' -o -name '*.yaml' \)
+      if [ -d "$local_actions" ]; then
+        find "$local_actions" -type f \( -name 'action.yml' -o -name 'action.yaml' \)
+      fi
+    } | sort
+  )
 }
 
 scanned=$(scan_workflows)

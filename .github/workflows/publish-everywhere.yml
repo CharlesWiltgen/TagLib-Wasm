@@ -76,11 +76,6 @@ jobs:
       contents: read
       actions: read # the CI gate below reads workflow runs via `gh run list/view`
       packages: read # the should-publish probe reads the GitHub Packages packument
-    env:
-      # Quoted on purpose: unquoted, 34.0 parses as a YAML float and the runner
-      # stringifies it to "34", which breaks the download URL. Keep in sync with
-      # ci.yml and sonarcloud.yml; scripts/check-toolchain-pins.sh enforces it.
-      WASI_VERSION: "34.0"
     outputs:
       version: ${{ steps.version.outputs.version }}
       should-publish: ${{ steps.check.outputs.should-publish }}
@@ -279,69 +274,11 @@ jobs:
             console.log('Updated versions to $VERSION');
           "
 
-      - name: Cache WASI SDK
+      - name: Install the WASI tools
         if: steps.check.outputs.should-publish == 'true'
-        uses: actions/cache@v6
+        uses: ./.github/actions/build-wasi
         with:
-          path: build/wasi-sdk/wasi-sdk-${{ env.WASI_VERSION }}-x86_64-linux
-          key: ${{ runner.os }}-wasi-sdk-${{ env.WASI_VERSION }}
-
-      - name: Setup WASI SDK
-        if: steps.check.outputs.should-publish == 'true'
-        run: |
-          set -euo pipefail
-          WASI_SDK_DIR="$(pwd)/build/wasi-sdk/wasi-sdk-${WASI_VERSION}-x86_64-linux"
-          if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
-            echo "Downloading WASI SDK ${WASI_VERSION}..."
-            mkdir -p build/wasi-sdk
-            cd build/wasi-sdk
-            WASI_URL="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_VERSION%%.*}/wasi-sdk-${WASI_VERSION}-x86_64-linux.tar.gz"
-            # Retry: GitHub release downloads from hosted runners occasionally
-            # 429/503; a transient fetch failure must not block a release.
-            for attempt in 1 2 3; do
-              if curl --proto '=https' --tlsv1.2 -fL --retry 3 --retry-delay 5 --retry-all-errors -o wasi-sdk.tar.gz "$WASI_URL" \
-                  && tar xf wasi-sdk.tar.gz; then
-                rm -f wasi-sdk.tar.gz
-                break
-              fi
-              echo "::warning::WASI SDK download attempt ${attempt} failed; retrying in 5s"
-              sleep 5
-            done
-            if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
-              echo "::error::Failed to download WASI SDK ${WASI_VERSION} (3 attempts)"
-              exit 1
-            fi
-          else
-            echo "WASI SDK ${WASI_VERSION} present (cache hit)"
-          fi
-          echo "WASI_SDK_PATH=$WASI_SDK_DIR" >> "$GITHUB_ENV"
-          echo "$WASI_SDK_DIR/bin" >> "$GITHUB_PATH"
-
-      - name: Install wasm-opt (binaryen) and ninja
-        if: steps.check.outputs.should-publish == 'true'
-        # binaryen is pinned so the shipped WASI binary carries the same
-        # optimized/stripped bytes CI produces. npm is the installer for global
-        # CLI tools; project dependencies are pnpm's.
-        run: |
-          npm install -g --ignore-scripts binaryen@132.0.0
-          if ! command -v ninja >/dev/null 2>&1; then
-            sudo apt-get install -y ninja-build
-          fi
-
-      - name: Cache WASI build
-        if: steps.check.outputs.should-publish == 'true'
-        uses: actions/cache@v6
-        with:
-          path: build/wasi
-          key: ${{ runner.os }}-wasi-${{ hashFiles('lib/taglib/**/*.cpp', 'lib/taglib/**/*.h', 'src/capi/**', 'build/build-wasi.sh') }}
-
-      - name: Configure the WASI build
-        if: steps.check.outputs.should-publish == 'true'
-        run: |
-          # The generated env script must contain literal $WASI_SDK_PATH
-          # expansions — only the %s is substituted here.
-          # shellcheck disable=SC2016
-          printf '#!/bin/bash\nexport WASI_SDK_PATH="%s"\nexport PATH="$WASI_SDK_PATH/bin:$PATH"\necho "WASI SDK environment configured"\n' "$WASI_SDK_PATH" > build/wasi-env.sh
+          reuse: "false" # The build below makes the published file.
 
       - name: Build project (both backends)
         if: steps.check.outputs.should-publish == 'true'
@@ -412,10 +349,10 @@ jobs:
 
   # Pre-publish Windows gate: ci.yml's per-push leg is ubuntu-only, so the
   # Windows suite runs here before any registry write (and nightly for drift).
+  # It needs nothing from prepare-and-build, so both run at the same time, and
+  # publish-jsr, the first registry write, waits for both.
   test-windows:
     name: Test (Windows)
-    needs: prepare-and-build
-    if: needs.prepare-and-build.outputs.should-publish == 'true'
     uses: ./.github/workflows/windows-tests.yml
 
   publish-jsr:

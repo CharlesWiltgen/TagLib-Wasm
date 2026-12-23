@@ -18,109 +18,15 @@ jobs:
   build-wasi:
     name: Build (WASI)
     # The binary is not committed, and without it the tests of the WASI backend
-    # skip. The same steps as in ci.yml.
+    # skip.
     runs-on: ubuntu-24.04
-    env:
-      # Single source for the SDK version in this job: cache path/key and the
-      # setup step below all read it, so a bump edits one line (the
-      # scripts/check-toolchain-pins.sh guard keeps it in sync with the other
-      # files that pin wasi-sdk, including the publish workflow).
-      # Quoted on purpose: unquoted, 34.0 parses as a YAML float and the
-      # runner stringifies it to "34", which breaks the download URL.
-      WASI_VERSION: "34.0"
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      # ~100MB tarball from GitHub Releases on every run: cache the unpacked
-      # SDK so a transient download failure (429/503) can't red the pipeline,
-      # and cache hits skip the download entirely. A version bump is a clean
-      # miss (exact key, no restore-keys).
-      - name: Cache WASI SDK
-        uses: actions/cache@v6
-        with:
-          path: build/wasi-sdk/wasi-sdk-${{ env.WASI_VERSION }}-x86_64-linux
-          key: ${{ runner.os }}-wasi-sdk-${{ env.WASI_VERSION }}
-
-      - name: Setup WASI SDK
-        run: |
-          set -euo pipefail
-          WASI_SDK_DIR="$(pwd)/build/wasi-sdk/wasi-sdk-${WASI_VERSION}-x86_64-linux"
-          if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
-            echo "Downloading WASI SDK ${WASI_VERSION}..."
-            mkdir -p build/wasi-sdk
-            cd build/wasi-sdk
-            WASI_URL="https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-${WASI_VERSION%%.*}/wasi-sdk-${WASI_VERSION}-x86_64-linux.tar.gz"
-            # Retry: GitHub release downloads from hosted runners occasionally
-            # 429/503; a transient fetch failure must not red the pipeline.
-            for attempt in 1 2 3; do
-              if curl --proto '=https' --tlsv1.2 -fL --retry 3 --retry-delay 5 --retry-all-errors -o wasi-sdk.tar.gz "$WASI_URL" \
-                  && tar xf wasi-sdk.tar.gz; then
-                rm -f wasi-sdk.tar.gz
-                break
-              fi
-              echo "::warning::WASI SDK download attempt ${attempt} failed; retrying in 5s"
-              sleep 5
-            done
-            if [ ! -x "$WASI_SDK_DIR/bin/clang++" ]; then
-              echo "::error::Failed to download WASI SDK ${WASI_VERSION} (3 attempts)"
-              exit 1
-            fi
-          else
-            echo "WASI SDK ${WASI_VERSION} present (cache hit)"
-          fi
-          echo "WASI_SDK_PATH=$WASI_SDK_DIR" >> "$GITHUB_ENV"
-          echo "$WASI_SDK_DIR/bin" >> "$GITHUB_PATH"
-
-      - name: Install wasm-opt (binaryen) and ninja
-        # binaryen is pinned at 132.0.0 — the newest npm release — for the
-        # WASI step's --strip-debug, keeping the tested bytes consistent with
-        # what the publish workflow ships. It does not track emsdk's vendored
-        # Binaryen: the WASI build never invokes emcc, and no npm binaryen newer
-        # than 132.0.0 exists.
-        #
-        # npm is the installer for global CLI tools (its global bin dir is on
-        # PATH on every runner, and pnpm's is not); project dependencies are
-        # pnpm's. The job's former ~/.npm cache step went with the npm lockfile
-        # it keyed on.
-        run: |
-          npm install -g --ignore-scripts binaryen@132.0.0
-          # ninja-build ships on ubuntu-24.04 images; apt is only a fallback
-          # so a runner-image change never hard-fails on a package fetch.
-          if ! command -v ninja >/dev/null 2>&1; then
-            sudo apt-get install -y ninja-build
-          fi
-
-      # The stock WASI SDK sysroot (33+) ships C++ exceptions (eh/ multilib), so
-      # the previous custom EH-sysroot build (build-eh-sysroot.sh) is no longer
-      # needed — build-wasi.sh links against the SDK's stock eh/ libs (taglib-sgh).
-
-      - name: Cache WASI build
-        uses: actions/cache@v6
-        with:
-          path: |
-            build/wasi
-          key: ${{ runner.os }}-wasi-${{ hashFiles('lib/taglib/**/*.cpp', 'lib/taglib/**/*.h', 'src/capi/**', 'build/build-wasi.sh') }}
-
-      - name: Build with WASI SDK
-        run: |
-          chmod +x build/build-wasi.sh
-          # The generated env script must contain literal $WASI_SDK_PATH
-          # expansions — only the %s is substituted here.
-          # shellcheck disable=SC2016
-          printf '#!/bin/bash\nexport WASI_SDK_PATH="%s"\nexport PATH="$WASI_SDK_PATH/bin:$PATH"\necho "WASI SDK environment configured"\n' "$WASI_SDK_PATH" > build/wasi-env.sh
-          ./build/build-wasi.sh
-
-      # There is no committed WASI binary to compare against. This artifact is
-      # the only copy: every job that needs the binary downloads it, and the
-      # publish workflow builds its own from the release commit for the package
-      # it ships.
-
-      - name: Verify WASI artifacts
-        run: |
-          file build/taglib-wasi.wasm
-          wc -c build/taglib-wasi.wasm
+      - name: Build the WASI backend
+        uses: ./.github/actions/build-wasi
 
       - name: Upload WASI artifacts
         uses: actions/upload-artifact@v7
