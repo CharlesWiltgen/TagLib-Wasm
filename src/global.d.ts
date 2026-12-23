@@ -25,7 +25,7 @@ declare global {
       truncateSync(len?: number): void;
       sync?(): Promise<void>;
       syncSync(): void;
-      close(): Promise<void>;
+      close(): void;
       stat(): Promise<{ size: number }>;
       statSync(): {
         size: number;
@@ -76,16 +76,16 @@ declare global {
     makeTempDir(options?: { dir?: string; prefix?: string }): Promise<string>;
     stat(path: string | URL): Promise<{
       size: number;
-      nlink?: number;
-      mode?: number;
+      nlink?: number | null;
+      mode?: number | null;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;
     }>;
     statSync(path: string | URL): {
       size: number;
-      nlink?: number;
-      mode?: number;
+      nlink?: number | null;
+      mode?: number | null;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;

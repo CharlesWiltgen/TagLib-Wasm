@@ -111,7 +111,7 @@ inline std::optional<Id3v2TagPlace> id3v2_tag_place(
 
 /** Give \a file's ID3v2 tag the frames TagLib passed over or cut. */
 inline void read_whole_id3v2_tag(TagLib::File* file) {
-    TagLib::ID3v2::Tag* tag = file_id3v2_tag(file, false);
+    TagLib::ID3v2::Tag* tag = file_id3v2_tag(*file, false);
     const auto place = id3v2_tag_place(file, tag);
     if (!place) return;
     const TagLib::ByteVector raw =

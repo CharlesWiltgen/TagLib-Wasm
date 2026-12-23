@@ -1211,7 +1211,7 @@ public:
         requireValid();
         if (id.size() < 3 || id.size() > 4) fail(TL_ERROR_INVALID_VALUE);
         TagLib::File* file = fileRef->file();
-        if (!taglib_wasm::file_carries_id3v2(file)) fail(TL_ERROR_WRONG_FORMAT);
+        if (!taglib_wasm::file_carries_id3v2(*file)) fail(TL_ERROR_WRONG_FORMAT);
 
         std::vector<TagLib::ByteVector> frames;
         const int length = bodies.isArray() ? bodies["length"].as<int>() : 0;

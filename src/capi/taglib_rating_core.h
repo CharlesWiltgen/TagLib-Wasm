@@ -170,7 +170,7 @@ inline TagLib::Ogg::XiphComment* ratings_comment(TagLib::File* file, bool create
  * FLAC's, taglib-mfmy.49.1). A copy is shown where the file's own holds none.
  */
 inline bool id3v2_copies_ratings(TagLib::File* file) {
-    return file_carries_id3v2(file) && !id3v2_is_own_tag(file);
+    return file_carries_id3v2(*file) && !id3v2_is_own_tag(*file);
 }
 
 /**
@@ -181,7 +181,7 @@ inline bool id3v2_copies_ratings(TagLib::File* file) {
 inline void collect_ratings(TagLib::File* file,
                             std::vector<RatingEntry>& out) {
     if (file == nullptr) return;
-    if (id3v2_is_own_tag(file)) {
+    if (id3v2_is_own_tag(*file)) {
         collect_id3v2_ratings(file, out);
         return;
     }
@@ -246,7 +246,7 @@ inline void apply_mp4_ratings(TagLib::MP4::File* file,
 /** Whether apply_ratings_to_file() without entries finds one to remove. */
 inline bool holds_ratings(TagLib::File* file) {
     const bool id3v2 = !shown_id3v2_frames(file, "POPM").empty();
-    if (id3v2_is_own_tag(file)) return id3v2;
+    if (id3v2_is_own_tag(*file)) return id3v2;
     if (const auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file)) {
         return mp4->tag() != nullptr &&
                std::any_of(std::begin(kMp4RatingKeys), std::end(kMp4RatingKeys),
@@ -260,7 +260,7 @@ inline bool holds_ratings(TagLib::File* file) {
 /** Make \a entries \a file's ratings: its own, and each copy's (collect_ratings()). */
 inline void apply_ratings_to_file(TagLib::File* file,
                                   const std::vector<RatingEntry>& entries) {
-    if (id3v2_is_own_tag(file)) {
+    if (id3v2_is_own_tag(*file)) {
         set_id3v2_frames(file, "POPM", popm_frames(entries));
         return;
     }

@@ -18,7 +18,7 @@ function wrapDenoFile(file: Deno.FsFile): WasiFileHandle {
     writeSync: (data) => file.writeSync(data),
     seekSync: (offset, whence) => file.seekSync(offset, whence),
     truncateSync: (size) => file.truncateSync(size),
-    close: () => void file.close(),
+    close: () => file.close(),
   };
 }
 
@@ -33,7 +33,7 @@ export function createDenoFsProvider(): FileSystemProvider {
         return handle;
       } catch (error) {
         try {
-          void file.close();
+          file.close();
         } catch {
           // The descriptor was already closed or never usable.
         }

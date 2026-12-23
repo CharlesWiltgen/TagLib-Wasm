@@ -252,7 +252,7 @@ inline TagLib::List<TagLib::VariantMap> id3v2_pictures(TagLib::File* file) {
 
 /** \a file's own pictures. */
 inline TagLib::List<TagLib::VariantMap> own_pictures(TagLib::File* file) {
-    return id3v2_is_own_tag(file) ? id3v2_pictures(file)
+    return id3v2_is_own_tag(*file) ? id3v2_pictures(file)
                                      : file->complexProperties("PICTURE");
 }
 
@@ -273,13 +273,13 @@ struct PictureCopy {
 inline std::vector<PictureCopy> picture_copies(TagLib::File* file) {
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
     std::vector<PictureCopy> copies;
-    if (tagUnion == nullptr || !file_carries_id3v2(file)) return copies;
+    if (tagUnion == nullptr || !file_carries_id3v2(*file)) return copies;
     for (int index = 0; index < property_read_detail::kUnionSlots; ++index) {
         TagLib::Tag* tag = tagUnion->tag(index);
         if (tag == nullptr) continue;
         if (dynamic_cast<TagLib::ID3v2::Tag*>(tag) == nullptr) {
             copies.push_back({false, tag});
-        } else if (!id3v2_is_own_tag(file)) {
+        } else if (!id3v2_is_own_tag(*file)) {
             copies.push_back({true, nullptr});
         }
     }
@@ -498,7 +498,7 @@ inline bool set_own_pictures(TagLib::File* file,
         return file->setComplexProperties("PICTURE", pictures);
     }
 
-    if (id3v2_is_own_tag(file)) {
+    if (id3v2_is_own_tag(*file)) {
         OwnedId3v2Frames frames;
         for (const auto& picture : pictures) {
             frames.emplace_back(picture_append_detail::id3v2_picture_frame(picture));
@@ -518,7 +518,7 @@ inline bool holds_pictures(TagLib::File* file) {
                           : copy.tag->complexPropertyKeys().contains("PICTURE");
     };
     const auto copies = picture_copies(file);
-    const bool own = id3v2_is_own_tag(file)
+    const bool own = id3v2_is_own_tag(*file)
                          ? !shown_id3v2_frames(file, "APIC").empty()
                          : file->complexPropertyKeys().contains("PICTURE");
     return own || holds_unread_pictures(file) ||
@@ -623,7 +623,7 @@ inline bool set_pictures(TagLib::File* file,
  * existing typed or raw records there. */
 inline bool add_own_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
     using namespace picture_append_detail;
-    if (id3v2_is_own_tag(file)) {
+    if (id3v2_is_own_tag(*file)) {
         add_id3v2_frame(file, std::unique_ptr<TagLib::ID3v2::Frame>(
                                   id3v2_picture_frame(picture)));
         return true;
@@ -663,7 +663,7 @@ inline bool add_own_picture(TagLib::File* file, const TagLib::VariantMap& pictur
 inline bool replace_own_picture(TagLib::File* file, const TagLib::VariantMap& picture) {
     using namespace picture_append_detail;
     const TagLib::String typeName = variant_string(picture, "pictureType");
-    if (id3v2_is_own_tag(file)) {
+    if (id3v2_is_own_tag(*file)) {
         replace_id3v2_field(file, std::unique_ptr<TagLib::ID3v2::Frame>(
                                       id3v2_picture_frame(picture)));
         return true;

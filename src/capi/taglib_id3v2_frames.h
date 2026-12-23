@@ -30,13 +30,13 @@
 namespace taglib_wasm {
 
 /** Whether \a file's TagLib class carries an ID3v2 tag. */
-inline bool file_carries_id3v2(TagLib::File* file) {
-    return dynamic_cast<TagLib::MPEG::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::FLAC::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::RIFF::WAV::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::TrueAudio::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::DSDIFF::File*>(file) != nullptr ||
-           dynamic_cast<TagLib::ID3v2::Tag*>(file->tag()) != nullptr;
+inline bool file_carries_id3v2(TagLib::File& file) {
+    return dynamic_cast<TagLib::MPEG::File*>(&file) != nullptr ||
+           dynamic_cast<TagLib::FLAC::File*>(&file) != nullptr ||
+           dynamic_cast<TagLib::RIFF::WAV::File*>(&file) != nullptr ||
+           dynamic_cast<TagLib::TrueAudio::File*>(&file) != nullptr ||
+           dynamic_cast<TagLib::DSDIFF::File*>(&file) != nullptr ||
+           dynamic_cast<TagLib::ID3v2::Tag*>(file.tag()) != nullptr;
 }
 
 /**
@@ -44,9 +44,9 @@ inline bool file_carries_id3v2(TagLib::File* file) {
  * new one goes. A FLAC's ID3v2 tag stands beside its own: its picture blocks (RFC
  * 9639, 8.8) and its Vorbis comment.
  */
-inline bool id3v2_is_own_tag(TagLib::File* file) {
+inline bool id3v2_is_own_tag(TagLib::File& file) {
     return file_carries_id3v2(file) &&
-           dynamic_cast<TagLib::FLAC::File*>(file) == nullptr;
+           dynamic_cast<TagLib::FLAC::File*>(&file) == nullptr;
 }
 
 /**
@@ -55,23 +55,23 @@ inline bool id3v2_is_own_tag(TagLib::File* file) {
  * allows it; nullptr when there is none. The live tag, not hasID3v2Tag():
  * a pending write lives on the in-memory tag before it is on disk.
  */
-inline TagLib::ID3v2::Tag* file_id3v2_tag(TagLib::File* file, bool create) {
-    if (auto* f = dynamic_cast<TagLib::MPEG::File*>(file)) {
+inline TagLib::ID3v2::Tag* file_id3v2_tag(TagLib::File& file, bool create) {
+    if (auto* f = dynamic_cast<TagLib::MPEG::File*>(&file)) {
         return f->ID3v2Tag(create);
     }
-    if (auto* f = dynamic_cast<TagLib::FLAC::File*>(file)) {
+    if (auto* f = dynamic_cast<TagLib::FLAC::File*>(&file)) {
         return f->ID3v2Tag(create);
     }
-    if (auto* f = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
+    if (auto* f = dynamic_cast<TagLib::RIFF::WAV::File*>(&file)) {
         return f->ID3v2Tag();
     }
-    if (auto* f = dynamic_cast<TagLib::TrueAudio::File*>(file)) {
+    if (auto* f = dynamic_cast<TagLib::TrueAudio::File*>(&file)) {
         return f->ID3v2Tag(create);
     }
-    if (auto* f = dynamic_cast<TagLib::DSDIFF::File*>(file)) {
+    if (auto* f = dynamic_cast<TagLib::DSDIFF::File*>(&file)) {
         return f->ID3v2Tag(create);
     }
-    return dynamic_cast<TagLib::ID3v2::Tag*>(file->tag());
+    return dynamic_cast<TagLib::ID3v2::Tag*>(file.tag());
 }
 
 /**

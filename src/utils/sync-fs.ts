@@ -182,7 +182,7 @@ function openDenoFile(path: string, options: Deno.OpenOptions): SyncFile {
     truncate: (size) => file.truncateSync(size),
     flush: () => flushWith(() => file.syncSync()),
     close() {
-      void file.close();
+      file.close();
     },
   };
 }

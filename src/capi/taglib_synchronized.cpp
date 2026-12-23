@@ -91,26 +91,27 @@ void encode_sylt(mpack_writer_t* writer, TagLib::File* file) {
 }
 
 void encode_etco(mpack_writer_t* writer, TagLib::File* file) {
-    for (const auto* etco : shown_as<EtcoFrame>(file, "ETCO")) {
-        const auto events = etco->synchedEvents();
-        mpack_write_cstr(writer, "eventTimingCodes");
+    const auto frames = shown_as<EtcoFrame>(file, "ETCO");
+    if (frames.empty()) return;
+
+    const auto* etco = frames.front(); // A tag holds at most one.
+    const auto events = etco->synchedEvents();
+    mpack_write_cstr(writer, "eventTimingCodes");
+    mpack_start_map(writer, 2);
+    mpack_write_cstr(writer, "timestampFormat");
+    mpack_write_uint(writer, static_cast<uint32_t>(etco->timestampFormat()));
+    mpack_write_cstr(writer, "events");
+    mpack_start_array(writer, static_cast<uint32_t>(events.size()));
+    for (const auto& event : events) {
         mpack_start_map(writer, 2);
-        mpack_write_cstr(writer, "timestampFormat");
-        mpack_write_uint(writer, static_cast<uint32_t>(etco->timestampFormat()));
-        mpack_write_cstr(writer, "events");
-        mpack_start_array(writer, static_cast<uint32_t>(events.size()));
-        for (const auto& event : events) {
-            mpack_start_map(writer, 2);
-            mpack_write_cstr(writer, "timeMs");
-            mpack_write_uint(writer, event.time);
-            mpack_write_cstr(writer, "type");
-            mpack_write_uint(writer, static_cast<uint32_t>(event.type));
-            mpack_finish_map(writer);
-        }
-        mpack_finish_array(writer);
+        mpack_write_cstr(writer, "timeMs");
+        mpack_write_uint(writer, event.time);
+        mpack_write_cstr(writer, "type");
+        mpack_write_uint(writer, static_cast<uint32_t>(event.type));
         mpack_finish_map(writer);
-        return; // At most one ETCO frame per tag.
     }
+    mpack_finish_array(writer);
+    mpack_finish_map(writer);
 }
 
 struct SyltLine {

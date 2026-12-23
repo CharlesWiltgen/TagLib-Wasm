@@ -474,7 +474,7 @@ inline bool has_chapters(const TagLib::ID3v2::Tag* tag) {
 
 /** The chapters \a file shows in ID3v2, those of its ID3v2 tag. */
 inline std::vector<ChapterEntry> shown_id3v2_chapters(TagLib::File* file) {
-    const auto* tag = file_id3v2_tag(file, false);
+    const auto* tag = file_id3v2_tag(*file, false);
     return tag != nullptr && chapter_edit_detail::has_chapters(tag)
                ? read_id3v2_chapters(tag)
                : std::vector<ChapterEntry>();
@@ -483,7 +483,7 @@ inline std::vector<ChapterEntry> shown_id3v2_chapters(TagLib::File* file) {
 /** Make \a entries, in their order, the chapters \a file shows in ID3v2. */
 inline void set_id3v2_chapters(TagLib::File* file,
                                const std::vector<ChapterEntry>& entries) {
-    write_id3v2_chapters(file_id3v2_tag(file, true), entries);
+    write_id3v2_chapters(file_id3v2_tag(*file, true), entries);
 }
 
 /** The chapters an MP4 file shows, and the structure they are from. */

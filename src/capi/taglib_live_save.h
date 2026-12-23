@@ -198,7 +198,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
                        taglib_wasm::keeps_stacked_id3v2(established, version);
     if (const std::string opaque =
             unpreservable_id3v2_frame(
-                taglib_wasm::file_id3v2_tag(established, false));
+                taglib_wasm::file_id3v2_tag(*established, false));
         !opaque.empty() && !keeps &&
         !taglib_wasm::first_id3v2_frames(established, version)) {
         outcome.status = LiveSaveStatus::Refused;
@@ -235,7 +235,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     const bool writesId3v2 = mpeg == nullptr || options.id3v2Version != 0;
     if (writesId3v2 && !keeps &&
         taglib_wasm::oversized_id3v2_tag(
-            taglib_wasm::file_id3v2_tag(established, false),
+            taglib_wasm::file_id3v2_tag(*established, false),
             static_cast<unsigned int>(version))) {
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =

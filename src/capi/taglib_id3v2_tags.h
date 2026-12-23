@@ -339,7 +339,7 @@ inline void write_field(Tag* tag, const ByteVector& id, const std::string& field
 inline std::vector<TagLib::ID3v2::Frame*> shown_id3v2_frames(
     TagLib::File* file, const TagLib::ByteVector& id = {}) {
     std::vector<TagLib::ID3v2::Frame*> frames;
-    const auto* tag = file == nullptr ? nullptr : file_id3v2_tag(file, false);
+    const auto* tag = file == nullptr ? nullptr : file_id3v2_tag(*file, false);
     if (tag == nullptr) return frames;
     for (auto* frame : frames_of(tag)) {
         if (id.isEmpty() || frame->frameID() == id) frames.push_back(frame);
@@ -372,7 +372,7 @@ inline void set_id3v2_frames(
     TagLib::File* file, const TagLib::ByteVector& id, OwnedId3v2Frames fresh,
     id3v2_tags_detail::FrameBytes bytes = id3v2_tags_detail::stated_bytes) {
     using namespace id3v2_tags_detail;
-    Tag* tag = file_id3v2_tag(file, !fresh.empty());
+    Tag* tag = file_id3v2_tag(*file, !fresh.empty());
     if (tag == nullptr) return;
     std::multimap<ByteVector, Frame*> old;
     for (Frame* frame : shown_id3v2_frames(file, id)) {
@@ -390,14 +390,14 @@ inline void set_id3v2_frames(
 inline void add_id3v2_frame(TagLib::File* file,
                             std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
     using namespace id3v2_tags_detail;
-    if (Frame* clone = clone_frame(fresh.get())) file_id3v2_tag(file, true)->addFrame(clone);
+    if (Frame* clone = clone_frame(fresh.get())) file_id3v2_tag(*file, true)->addFrame(clone);
 }
 
 /** Make \a fresh all that the ID3v2 tag of \a file has of its field. */
 inline void replace_id3v2_field(TagLib::File* file,
                                 std::unique_ptr<TagLib::ID3v2::Frame> fresh) {
     using namespace id3v2_tags_detail;
-    write_field(file_id3v2_tag(file, true), fresh->frameID(), frame_field(fresh.get()),
+    write_field(file_id3v2_tag(*file, true), fresh->frameID(), frame_field(fresh.get()),
                 {fresh.get()});
 }
 
@@ -410,7 +410,7 @@ inline void set_held_id3v2_field(TagLib::File* file, TagLib::ID3v2::Frame* probe
                                  const OwnedId3v2Frames& fresh) {
     using namespace id3v2_tags_detail;
     const std::string field = frame_field(probe);
-    Tag* tag = file_id3v2_tag(file, false);
+    Tag* tag = file_id3v2_tag(*file, false);
     if (tag == nullptr || !frames_by_field(tag).contains(field)) return;
     std::vector<Frame*> frames;
     for (const auto& frame : fresh) frames.push_back(frame.get());
@@ -429,7 +429,7 @@ inline bool set_raw_id3v2_frames(TagLib::File* file, const TagLib::ByteVector& i
         frames.emplace_back(create_id3v2_frame(id, body));
         if (frames.back() == nullptr) return false;
     }
-    if (!bodies.empty() && file_id3v2_tag(file, true) == nullptr) return false;
+    if (!bodies.empty() && file_id3v2_tag(*file, true) == nullptr) return false;
     set_id3v2_frames(file, id, std::move(frames),
                      id3v2_tags_detail::frame_bytes);
     return true;

@@ -23,7 +23,7 @@ tl_error_code read_id3v2_frames_to_msgpack(
     TagLib::File* file, const char* id_filter,
     uint8_t** out_buf, size_t* out_size)
 {
-    if (file == nullptr || !taglib_wasm::file_carries_id3v2(file)) {
+    if (file == nullptr || !taglib_wasm::file_carries_id3v2(*file)) {
         return TL_ERROR_WRONG_FORMAT;
     }
 
@@ -121,7 +121,7 @@ static tl_error_code apply_id3v2_frames_map(
     mpack_reader_t* reader, TagLib::File* file)
 {
     TagLib::File* id3v2File =
-        taglib_wasm::file_carries_id3v2(file) ? file : nullptr;
+        taglib_wasm::file_carries_id3v2(*file) ? file : nullptr;
     if (mpack_tag_t tag = mpack_peek_tag(reader); tag.type != mpack_type_map) {
         taglib_wasm::discard_value(reader);
         return TL_SUCCESS;

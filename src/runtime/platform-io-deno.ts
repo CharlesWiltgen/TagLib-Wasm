@@ -102,7 +102,7 @@ async function withVerifiedDescriptor<T>(
     verifyDescriptorAfter(path, expected, before, after);
     return result;
   } finally {
-    void file.close();
+    file.close();
   }
 }
 

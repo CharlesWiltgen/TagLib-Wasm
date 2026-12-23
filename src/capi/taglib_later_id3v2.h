@@ -623,7 +623,7 @@ inline void note_folded(TagLib::File* file, const Tag* first, LaterTags& later,
 inline void fold_later_id3v2_tags(TagLib::File* file) {
     using namespace later_id3v2_detail;
     auto* stack = dynamic_cast<StackedId3v2Tags*>(file);
-    auto* first = stack == nullptr ? nullptr : file_id3v2_tag(file, false);
+    auto* first = stack == nullptr ? nullptr : file_id3v2_tag(*file, false);
     if (first == nullptr) return;
     LaterTags later = read_later_tags(file, first, *stack);
     if (!stack->stacked) return;
@@ -646,7 +646,7 @@ inline StackedId3v2Tags* stacked_id3v2_tags(TagLib::File* file) {
 inline std::optional<TagLib::ByteVector> first_id3v2_frames(
     TagLib::File* file, TagLib::ID3v2::Version version) {
     using namespace later_id3v2_detail;
-    const Tag* tag = file_id3v2_tag(file, false);
+    const Tag* tag = file_id3v2_tag(*file, false);
     const auto place = id3v2_tag_place(file, tag);
     if (!place) return std::nullopt;
     const StackedId3v2Tags* stack = stacked_id3v2_tags(file);
@@ -672,7 +672,7 @@ inline constexpr const char* kHeldFrame = "ZZZZ";
  */
 inline std::optional<TagLib::ByteVector> hold_id3v2_frames(
     TagLib::File* file, TagLib::ID3v2::Version version) {
-    auto* tag = file_id3v2_tag(file, false);
+    auto* tag = file_id3v2_tag(*file, false);
     auto frames = first_id3v2_frames(file, version);
     if (!frames) {
         if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag);
@@ -696,7 +696,7 @@ inline std::optional<TagLib::ByteVector> hold_id3v2_frames(
  */
 inline bool settle_id3v2_frames(TagLib::File* file,
                                 const TagLib::ByteVector& frames) {
-    const auto place = id3v2_tag_place(file, file_id3v2_tag(file, false));
+    const auto place = id3v2_tag_place(file, file_id3v2_tag(*file, false));
     if (!place || place->size < frames.size()) return false;
     const auto at = place->location + TagLib::ID3v2::Header::size();
     if (read_at(file, at, 4) != kHeldFrame) return false;
@@ -711,7 +711,7 @@ inline bool settle_id3v2_frames(TagLib::File* file,
  */
 inline bool keeps_stacked_id3v2(TagLib::File* file, TagLib::ID3v2::Version version) {
     const StackedId3v2Tags* stack = stacked_id3v2_tags(file);
-    const auto* first = file_id3v2_tag(file, false);
+    const auto* first = file_id3v2_tag(*file, false);
     return stack != nullptr && first != nullptr &&
            stack->version == static_cast<unsigned int>(version) &&
            later_id3v2_detail::content_of(first) == stack->content;
@@ -733,7 +733,7 @@ inline StackedId3v2Save prepare_stacked_id3v2(TagLib::File* file,
                                               TagLib::ID3v2::Version version) {
     StackedId3v2Save save;
     const StackedId3v2Tags* stack = stacked_id3v2_tags(file);
-    auto* first = file_id3v2_tag(file, false);
+    auto* first = file_id3v2_tag(*file, false);
     if (stack == nullptr || first == nullptr) return save;
     save.active = true;
     save.whole = keeps_stacked_id3v2(file, version);
@@ -754,7 +754,7 @@ inline StackedId3v2Save prepare_stacked_id3v2(TagLib::File* file,
 inline void settle_stacked_id3v2(TagLib::File* file, const StackedId3v2Save& save) {
     using TagLib::ID3v2::Header;
     const StackedId3v2Tags* stack = stacked_id3v2_tags(file);
-    const auto* first = file_id3v2_tag(file, false);
+    const auto* first = file_id3v2_tag(*file, false);
     if (!save.active || stack == nullptr || first == nullptr) return;
     const TagLib::offset_t at = stack->location;
     const TagLib::ByteVector head = read_at(file, at, Header::size());
