@@ -4,8 +4,6 @@
 
 ```ts
 
-// Warning: (ae-forgotten-export) The symbol "AudioFileInput" needs to be exported by the entry point simple.d.ts
-//
 // @public
 export function addPicture(file: AudioFileInput, picture: Picture): Promise<Uint8Array>;
 
@@ -25,6 +23,89 @@ export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options
 
 // @public
 export function applyTagsToFile(file: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
+
+// @public
+export interface AudioFile {
+    [Symbol.dispose](): void;
+    addPicture(picture: Picture): void;
+    audioProperties(): AudioProperties | undefined;
+    dispose(): void;
+    // Warning: (ae-forgotten-export) The symbol "BroadcastAudioExtension" needs to be exported by the entry point simple.d.ts
+    getBext(): BroadcastAudioExtension | undefined;
+    getBextData(): Uint8Array | undefined;
+    // Warning: (ae-forgotten-export) The symbol "Chapter" needs to be exported by the entry point simple.d.ts
+    getChapters(): Chapter[];
+    // Warning: (ae-forgotten-export) The symbol "EventTimingCodes" needs to be exported by the entry point simple.d.ts
+    getEventTimingCodes(): EventTimingCodes | null;
+    getFileBuffer(): Uint8Array;
+    getFormat(): FileType;
+    // Warning: (ae-forgotten-export) The symbol "Id3v2Frame" needs to be exported by the entry point simple.d.ts
+    getId3v2Frames(id?: string): Id3v2Frame[];
+    getIxml(): string | undefined;
+    // Warning: (ae-forgotten-export) The symbol "UnsyncedLyrics" needs to be exported by the entry point simple.d.ts
+    getLyrics(): UnsyncedLyrics[];
+    // Warning: (ae-forgotten-export) The symbol "MP4FreeformItem" needs to be exported by the entry point simple.d.ts
+    getMP4FreeformItems(): MP4FreeformItem[];
+    getMP4Item(key: string): string | undefined;
+    getPictures(): Picture[];
+    // Warning: (ae-forgotten-export) The symbol "PropertyKey_2" needs to be exported by the entry point simple.d.ts
+    getProperty<K extends PropertyKey_2>(key: K): string[] | undefined;
+    getProperty(key: string): string[] | undefined;
+    // Warning: (ae-forgotten-export) The symbol "NormalizedRating" needs to be exported by the entry point simple.d.ts
+    getRating(): NormalizedRating | undefined;
+    // Warning: (ae-forgotten-export) The symbol "Rating" needs to be exported by the entry point simple.d.ts
+    getRatings(): Rating[];
+    // Warning: (ae-forgotten-export) The symbol "SynchronizedLyrics" needs to be exported by the entry point simple.d.ts
+    getSynchronizedLyrics(): SynchronizedLyrics[];
+    hasId3Tags(): {
+        v1: boolean;
+        v2: boolean;
+    };
+    // Warning: (ae-forgotten-export) The symbol "TypedAudioFile" needs to be exported by the entry point simple.d.ts
+    isFormat<F extends FileType>(format: F): this is TypedAudioFile<F>;
+    isMP4(): boolean;
+    isValid(): boolean;
+    mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
+    // Warning: (ae-forgotten-export) The symbol "PropertyMap" needs to be exported by the entry point simple.d.ts
+    properties(): PropertyMap;
+    removeId3v2Frames(id: string): void;
+    removeMP4Item(key: string): void;
+    removePictures(): void;
+    removeProperty(key: string): void;
+    // Warning: (ae-forgotten-export) The symbol "SaveOptions" needs to be exported by the entry point simple.d.ts
+    save(options?: SaveOptions): true;
+    saveToFile(path?: string, options?: SaveOptions): Promise<void>;
+    setBext(bext: BroadcastAudioExtension): void;
+    setBextData(data: Uint8Array | null): void;
+    // Warning: (ae-forgotten-export) The symbol "SetChaptersOptions" needs to be exported by the entry point simple.d.ts
+    setChapters(chapters: Chapter[], options?: SetChaptersOptions): void;
+    setEventTimingCodes(codes: EventTimingCodes | null): void;
+    setId3v2Frames(id: string, data: Uint8Array[]): void;
+    setIxml(data: string | null): void;
+    setLyrics(lyrics: UnsyncedLyrics[]): void;
+    setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
+    setMP4Item(key: string, value: string): void;
+    setPictures(pictures: Picture[]): void;
+    // Warning: (ae-forgotten-export) The symbol "PropertyInput" needs to be exported by the entry point simple.d.ts
+    setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[];
+    // Warning: (ae-forgotten-export) The symbol "PropertyValue" needs to be exported by the entry point simple.d.ts
+    setProperty<K extends PropertyKey_2>(key: K, value: PropertyValue<K>): void;
+    setProperty(key: string, value: string): void;
+    setRating(rating: number, email?: string): void;
+    setRatings(ratings: Rating[]): void;
+    setSynchronizedLyrics(lyrics: SynchronizedLyrics[]): void;
+    stripId3Tags(opts?: {
+        v1?: boolean;
+        v2?: boolean;
+    }): void;
+    // Warning: (ae-forgotten-export) The symbol "MutableTag" needs to be exported by the entry point simple.d.ts
+    tag(): MutableTag;
+}
+
+// Warning: (ae-forgotten-export) The symbol "NamedAudioInput" needs to be exported by the entry point simple.d.ts
+//
+// @public
+export type AudioFileInput = string | Uint8Array | ArrayBuffer | File | NamedAudioInput;
 
 // @public
 export interface AudioProperties {
@@ -92,8 +173,6 @@ export function clearPictures(file: AudioFileInput): Promise<Uint8Array>;
 // @public
 export function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 
-// Warning: (ae-forgotten-export) The symbol "AudioFile" needs to be exported by the entry point simple.d.ts
-//
 // @public
 export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => unknown, options?: BatchOptions): Promise<BatchResult<void, Error>>;
 
@@ -110,11 +189,9 @@ export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField
     readonly appleGaplessInfo?: string[];
     readonly appleSoundCheck?: string[];
     readonly artistSort?: string[];
-    // Warning: (ae-forgotten-export) The symbol "BroadcastAudioExtension" needs to be exported by the entry point simple.d.ts
     readonly bext?: BroadcastAudioExtension;
     readonly bextData?: Uint8Array;
     readonly bpm?: number;
-    // Warning: (ae-forgotten-export) The symbol "Chapter" needs to be exported by the entry point simple.d.ts
     readonly chapters?: Chapter[];
     readonly compilation?: boolean;
     readonly composer?: string[];
@@ -130,7 +207,6 @@ export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField
     readonly ixml?: string;
     readonly label?: string[];
     readonly lyricist?: string[];
-    // Warning: (ae-forgotten-export) The symbol "UnsyncedLyrics" needs to be exported by the entry point simple.d.ts
     readonly lyrics?: UnsyncedLyrics[];
     readonly musicbrainzArtistId?: string[];
     readonly musicbrainzReleaseGroupId?: string[];
@@ -145,7 +221,6 @@ export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField
     readonly r128AlbumGain?: number;
     // (undocumented)
     readonly r128TrackGain?: number;
-    // Warning: (ae-forgotten-export) The symbol "Rating" needs to be exported by the entry point simple.d.ts
     readonly ratings?: Rating[];
     readonly releaseCountry?: string[];
     readonly releaseStatus?: string[];
@@ -176,10 +251,11 @@ export interface FileMetadata {
 }
 
 // @public
+export type FileType = "MP3" | "AAC" | "MP4" | "FLAC" | "OGG" | "OPUS" | "WAV" | "AIFF" | "ASF" | "APE" | "DSF" | "DSDIFF" | "WV" | "MPC" | "TTA" | "SHN" | "MOD" | "S3M" | "IT" | "XM" | "OggFLAC" | "SPEEX" | "MATROSKA" | "unknown";
+
+// @public
 export function findPictureByType(pictures: Picture[], type: PictureType): Picture | undefined;
 
-// Warning: (ae-forgotten-export) The symbol "TagLib" needs to be exported by the entry point simple.d.ts
-//
 // @public (undocumented)
 export function getTagLib(): Promise<TagLib>;
 
@@ -233,8 +309,6 @@ export interface PropertyWriteOptions {
 // @public
 export function readCoverArt(file: AudioFileInput): Promise<Uint8Array | undefined>;
 
-// Warning: (ae-forgotten-export) The symbol "FileType" needs to be exported by the entry point simple.d.ts
-//
 // @public
 export function readFormat(file: AudioFileInput): Promise<FileType | undefined>;
 
@@ -401,6 +475,20 @@ export interface TagInput extends Readonly<Partial<Record<OtherTextField, string
     readonly track?: number;
     readonly trackNumber?: string | string[];
     readonly year?: number;
+}
+
+// @public
+export class TagLib {
+    copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
+    edit(input: string, fn: (file: AudioFile) => void | Promise<void>): Promise<void>;
+    // (undocumented)
+    edit(input: Uint8Array | ArrayBuffer | File | NamedAudioInput, fn: (file: AudioFile) => void | Promise<void>): Promise<Uint8Array>;
+    // Warning: (ae-forgotten-export) The symbol "LoadTagLibOptions" needs to be exported by the entry point simple.d.ts
+    static initialize(options?: LoadTagLibOptions): Promise<TagLib>;
+    // Warning: (ae-forgotten-export) The symbol "OpenOptions" needs to be exported by the entry point simple.d.ts
+    open(input: AudioFileInput, options?: OpenOptions): Promise<AudioFile>;
+    updateFile(path: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
+    version(): string;
 }
 
 // @public

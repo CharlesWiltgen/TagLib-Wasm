@@ -14,7 +14,8 @@ import {
   isWasiAvailable,
   loadUnifiedTagLibModule,
 } from "../src/runtime/unified-loader/index.ts";
-import { loadTagLibModule, TagLib } from "../src/index.ts";
+import { TagLib } from "../src/index.ts";
+import { loadTagLibModule } from "../src/runtime/module-loader.ts";
 import { cpuTime, expectRejects } from "./_assert-helpers.ts";
 
 describe("Runtime detection", () => {

@@ -5,8 +5,9 @@
 
 import { readFile } from "node:fs/promises";
 import { describe, expect, it, vi } from "vite-plus/test";
-import { loadTagLibModule } from "../src/index.ts";
-import { createTagLib, TagLib } from "../src/taglib.ts";
+import { loadTagLibModule } from "../src/runtime/module-loader.ts";
+import { TagLib } from "../src/taglib.ts";
+import { createTagLib } from "../src/taglib/taglib-class.ts";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 
 // Check if Emscripten build is available and functional
@@ -35,7 +36,7 @@ describe("OfflineSupport", () => {
         forceWasmType: "emscripten",
       });
       expectDefined(module);
-      const taglib = await createTagLib(module);
+      const taglib = createTagLib(module);
       expectDefined(taglib);
       const testFile = await readFile(
         new URL("./test-files/mp3/kiss-snippet.mp3", import.meta.url),
@@ -56,7 +57,7 @@ describe("OfflineSupport", () => {
         forceWasmType: "emscripten",
       });
       expectDefined(module);
-      const taglib = await createTagLib(module);
+      const taglib = createTagLib(module);
       expectDefined(taglib);
       const testFile = await readFile(
         new URL("./test-files/mp3/kiss-snippet.mp3", import.meta.url),

@@ -18,6 +18,7 @@ import {
   toTagLibKey,
 } from "../src/constants/properties.ts";
 import { TagLib } from "../src/taglib.ts";
+import { createTagLib } from "../src/taglib/taglib-class.ts";
 import { TEST_PICTURES } from "./test-utils.ts";
 
 describe("WasiToTagLibAdapter", () => {
@@ -1092,7 +1093,7 @@ describe("partial replay projection failure", () => {
     };
     const adapter = new WasiToTagLibAdapter(mock);
     Object.assign(adapter, { isWasi: true });
-    const taglib = new TagLib(adapter);
+    const taglib = createTagLib(adapter);
     const bytes = new Uint8Array(
       await readFile("tests/test-files/mp3/kiss-snippet.mp3"),
     );

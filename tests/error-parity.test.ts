@@ -328,9 +328,10 @@ describe("a trap of the Wasm module", () => {
   });
 });
 
-describe("what is no TagLib module", () => {
-  it("is refused when the TagLib object is made", async () => {
-    expect(await told(() => new TagLib({} as never))).toMatchObject({
+describe("a TagLib object that JavaScript makes itself", () => {
+  it("is refused, because only initialize() has a Wasm module", async () => {
+    const Constructor = TagLib as unknown as new (module: unknown) => TagLib;
+    expect(await told(() => new Constructor({}))).toMatchObject({
       code: "INVALID_ARGUMENT",
       details: { argument: "module" },
     });

@@ -27,8 +27,6 @@ JavaScript/TypeScript.
   - [findDuplicates()](#findduplicates)
   - [exportFolderMetadata()](#exportfoldermetadata)
 - [Full API](#full-api)
-  - [createTagLib()](#createtaglib)
-  - [loadTagLibModule()](#loadtaglibmodule)
   - [TagLib Class](#taglib-class)
     - [taglib.edit()](#taglib-edit)
     - [taglib.copyWithTags()](#taglib-copywithtags)
@@ -401,7 +399,9 @@ function readFormat(file: AudioFileInput): Promise<FileType | undefined>;
 #### Returns
 
 Promise resolving to the detected `FileType` (e.g. `"MP3"`, `"FLAC"`, `"MP4"`),
-or `undefined` if the format cannot be determined.
+or `undefined` when the content is no audio, is damaged, or fits several formats.
+A file that cannot be read throws, for example with the code `FILE_NOT_FOUND`: that
+says nothing about its format.
 
 #### Example
 
@@ -414,8 +414,8 @@ if (format === "FLAC") {
 
 ### isValidAudioFile()
 
-Check whether the input is an audio file TagLib can parse. Never throws —
-returns `false` on any error, so it is safe to call on untrusted input.
+Check whether the input is an audio file that TagLib can read. It is safe to call on
+untrusted input.
 
 ```typescript
 function isValidAudioFile(file: AudioFileInput): Promise<boolean>;
@@ -428,8 +428,9 @@ function isValidAudioFile(file: AudioFileInput): Promise<boolean>;
 
 #### Returns
 
-Promise resolving to `true` if the file is valid and recognized by TagLib,
-`false` otherwise.
+Promise resolving to `true` for such a file, and to `false` when the content is no
+audio, is damaged, or fits several formats. A file that cannot be read throws, for
+example with the code `FILE_NOT_FOUND`, and so does a Wasm module that does not start.
 
 #### Example
 
@@ -1007,47 +1008,6 @@ For complete documentation, see the [Folder API Reference](/api/folder-api).
 ## Full API
 
 The Full API provides full control over audio metadata with advanced features.
-
-### createTagLib()
-
-Create a `TagLib` instance from a pre-loaded Wasm module. This is a low-level
-escape hatch for advanced loading scenarios (e.g. a custom-instantiated module
-or a `deno compile` binary that embeds the Wasm). Most callers should use
-[`TagLib.initialize()`](#taglib-initialize) instead, which loads the module for
-you.
-
-```typescript
-function createTagLib(module: WasmModule): Promise<TagLib>;
-```
-
-#### Parameters
-
-- `module`: An already-instantiated `WasmModule`
-
-#### Returns
-
-Promise resolving to a [`TagLib`](#taglib-class) instance wrapping the module.
-
-### loadTagLibModule()
-
-Load and instantiate the raw Wasm module without wrapping it in a `TagLib`. A
-low-level loader for custom setups; most callers should use
-[`TagLib.initialize()`](#taglib-initialize), which loads the module and wraps it
-for you.
-
-```typescript
-function loadTagLibModule(options?: LoadTagLibOptions): Promise<TagLibModule>;
-```
-
-#### Parameters
-
-- `options` (optional): [`LoadTagLibOptions`](#loadtagliboptions) — Wasm binary,
-  URL, forced backend, etc.
-
-#### Returns
-
-Promise resolving to a `TagLibModule` (pass to [`createTagLib()`](#createtaglib)
-to get a `TagLib`).
 
 ### TagLib Class
 
@@ -1654,9 +1614,8 @@ alias-aware, case-folded field identity as `setProperties()` (exact public
 camelCase keys first; `year` maps to DATE while raw `YEAR` stays distinct, except
 on APE, Musepack and WavPack, where
 [a raw `YEAR` is stored only when there is no date](../concepts/taglib-foot-guns.md#ape-musepack-wavpack-a-year-write-replaces-the-full-date)),
-with the same PropertyMap scope and MP4 destructive behavior (exact mixed-case
-MP4 freeform atoms and mapped binary atoms are addressed with `setMP4Item()` /
-`setMP4FreeformItems()`, and mapped binary atoms also with the direct native
+with the same scope on MP4 (mapped binary atoms are addressed with
+`setMP4Item()` / `setMP4FreeformItems()`, and also with the direct native
 Tag setters listed under [`tag()`](#tag)).
 A typed boolean value (for example `compilation`) is converted to the canonical
 `"1"`/`"0"` wire string before dispatch on both backends.
@@ -1670,8 +1629,7 @@ setProperty(key: string, value: string): void
 Remove a single property by key. Equivalent to `setProperty(key, "")` — the
 empty-string clearing contract, made explicit (taglib-qyw2): an empty write
 removes the property from the projected PropertyMap on save on both backends.
-Like `setProperty()`, it does not address an exact mixed-case MP4 freeform atom
-outside the PropertyMap (use `removeMP4Item()` there). In `setProperties()`, an
+It leaves a typed or binary MP4 freeform atom alone (use `removeMP4Item()` there). In `setProperties()`, an
 empty array, an empty string and `[""]` are removal too.
 
 ```typescript
@@ -2148,10 +2106,9 @@ setMP4Item(key: string, value: string): void
   `covr`, `stem`, `chpl`, and `gnre` are rejected; `rtng` is the advisory
   byte, an integer 0–255 (an empty value removes it).
 - `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
-  call changes exactly the atom it names through TagLib's item API. Property
-  writes go through TagLib's PropertyMap, which uses TagLib's canonical
-  property spelling for the atoms it touches; use the exact-atom calls when a
-  specific atom name must be preserved.
+  call changes exactly the atom it names through TagLib's item API. A property
+  write keeps the spelling of an atom that is there, and gives a new one its
+  usual spelling.
 
 ##### Throws
 
@@ -2199,9 +2156,8 @@ if (file.isMP4()) {
 
 `getMP4Item()`, `setMP4Item()` and `removeMP4Item()` address the exact atom they
 name through TagLib's item API. `properties()`/`setProperties()` use TagLib's
-PropertyMap, which writes property keys under TagLib's canonical spelling (for
-example an uppercase freeform atom name); use the exact-atom methods when an
-atom name must be preserved.
+PropertyMap: a write keeps the spelling of an atom that is there, and gives a new one
+its usual spelling. Use the exact-atom methods for an atom name of your own.
 
 ##### getMP4FreeformItems()
 
@@ -2351,21 +2307,19 @@ file.getProperty("replayGainAlbumPeak"); // string[] | undefined
 
 ##### Apple Sound Check and gapless playback
 
-Both are freeform MP4 atoms. PropertyMap writes use TagLib's canonical
-upper-cased freeform fallback (`----:com.apple.iTunes:ITUNNORM` /
-`----:com.apple.iTunes:ITUNSMPB`), as explained in the
-[MP4 freeform casing note](./property-map.md). When another tool requires
-Apple's exact casing (`iTunNORM` / `iTunSMPB`), write the exact atom with
-`setMP4Item()` / `getMP4Item()` or the typed freeform API.
+Apple's programs keep both under names of their own, `iTunNORM` and `iTunSMPB`: in a
+freeform atom of an MP4 file, and in a comment of an ID3v2 tag (MP3, AAC, AIFF, WAV).
+TagLib-Wasm reads and writes them there. An older `TXXX` frame with that name is read
+too. Writing another value moves the field to the comment and removes that frame. Writing
+the value that the file already shows changes nothing, so to move an unchanged value,
+call `removeProperty()` first.
 
 ```typescript
-// Volume normalization with Apple's exact casing (iTunNORM)
-file.setMP4Item("----:com.apple.iTunes:iTunNORM", iTunNORM);
-file.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
+file.setProperty("appleSoundCheck", iTunNORM); // volume
+file.getProperty("appleSoundCheck"); // string[] | undefined
 
-// Gapless playback with Apple's exact casing (iTunSMPB)
-file.setMP4Item("----:com.apple.iTunes:iTunSMPB", iTunSMPB);
-file.getMP4Item("----:com.apple.iTunes:iTunSMPB"); // string | undefined
+file.setProperty("appleGaplessInfo", iTunSMPB); // silence to skip
+file.getProperty("appleGaplessInfo"); // string[] | undefined
 ```
 
 #### File Operations
@@ -2534,23 +2488,6 @@ type FileType =
   | "SPEEX"
   | "MATROSKA"
   | "unknown";
-```
-
-#### TagLibModule
-
-The Emscripten module interface (advanced usage):
-
-```typescript
-interface TagLibModule {
-  HEAPU8: Uint8Array;
-  allocate(buffer: ArrayBufferView, allocator: number): number;
-  _malloc(size: number): number;
-  _free(ptr: number): void;
-  UTF8ToString(ptr: number): string;
-  stringToUTF8(str: string, outPtr: number, maxBytesToWrite: number): void;
-  lengthBytesUTF8(str: string): number;
-  // ... additional internal methods
-}
 ```
 
 #### AudioFileInput
@@ -2809,8 +2746,7 @@ interface TypedAudioFile<F extends FileType> extends Omit<
 
 #### LoadTagLibOptions
 
-Options passed to `TagLib.initialize()` / `loadTagLibModule()` to control how
-the Wasm module loads.
+Options passed to `TagLib.initialize()` to control how the Wasm module loads.
 
 ```typescript
 interface LoadTagLibOptions {

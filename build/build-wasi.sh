@@ -333,6 +333,7 @@ done
     -Wl,--export=tl_live_dispose \
     -Wl,--export=tl_live_handle_count \
     -Wl,--export=tl_set_property_spellings \
+    -Wl,--export=tl_file_extensions \
     -Wl,--export=tl_live_get_state \
     -Wl,--export=tl_live_apply_write \
     -Wl,--export=tl_live_set_properties \

@@ -47,9 +47,12 @@ export type {
   MediaChecksumOptions,
 } from "../taglib/audio-file-checksum.ts";
 
+export type { AudioFile, TagLib } from "../taglib.ts";
 export type {
+  AudioFileInput,
   AudioProperties,
   ExtendedTag,
+  FileType,
   Picture,
   PictureType,
   PropertyWriteOptions,

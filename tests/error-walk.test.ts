@@ -20,6 +20,7 @@ import { _resetPlatformIO, getPlatformIO } from "../src/runtime/platform-io.ts";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/adapter.ts";
 import { TagLib } from "../src/taglib.ts";
+import { createTagLib } from "../src/taglib/taglib-class.ts";
 import {
   type EmbindFileHandle,
   wrapEmbindHandle,
@@ -99,7 +100,7 @@ const SCENARIOS: Record<
     const adapter = Object.assign(new WasiToTagLibAdapter(wasi), {
       isWasi: true,
     });
-    await new TagLib(adapter).open("/outside/a.mp3");
+    await createTagLib(adapter).open("/outside/a.mp3");
   },
   FILE_CHANGED: async (tl) => {
     const path = await copyOf(FIXTURE_PATH.mp3);
@@ -224,6 +225,7 @@ const AUDIO_FIRST: Record<string, readonly unknown[]> = {
   importCoverArt: ["missing.png"],
   importPictureWithType: ["missing.png", "FrontCover"],
   readCoverArt: [],
+  isValidAudioFile: [],
   readFormat: [],
   readMediaChecksum: [],
   readMetadata: [],
@@ -243,12 +245,10 @@ const LIST_FIRST: Record<string, readonly unknown[]> = {
 /** Other functions that can fail, with a call that does. */
 const OTHERS: Record<string, readonly unknown[]> = {
   canvasToPicture: [{ toBlob: (done: (blob: null) => void) => done(null) }],
-  createTagLib: [{}],
   dataURLToPicture: ["no data URL"],
   exportFolderMetadata: ["missing-folder", "never-written.json"],
   findDuplicates: ["missing-folder"],
   loadPictureFromFile: ["missing.png"],
-  loadTagLibModule: [{ wasmBinary: new Uint8Array(8) }],
   prepareWasmForEmbedding: ["missing-folder/taglib-web.wasm"],
   savePictureToFile: [PICTURE, "missing-folder/x.png"],
   scanFolder: ["missing-folder"],
@@ -261,11 +261,11 @@ const OTHERS: Record<string, readonly unknown[]> = {
 };
 /** Functions that only compute, only answer yes or no, or cannot fail. */
 const CANNOT_FAIL = `
-  AudioFileImpl TagLib TagLibError createPictureDownloadURL
+  TagLib TagLibError createPictureDownloadURL
   displayPicture pictureToDataURL discFolderInfo findCoverArtFiles
   findPictureByType getAllProperties getAllPropertyKeys getPropertiesByFormat
   getPropertyMetadata getTagLib groupAlbums initializeForDenoCompile
-  isDenoCompiled isNamedAudioInput isTagLibError isValidAudioFile
+  isDenoCompiled isNamedAudioInput isTagLibError
   isValidProperty propertyValue propertyValues setBufferMode
   clamp fromNormalized fromPercent fromPopm
   fromStars isValid normalized popm
@@ -273,6 +273,9 @@ const CANNOT_FAIL = `
 `
   .trim()
   .split(/\s+/);
+
+/** What asks whether data is audio, and so has an answer when it is not. */
+const ANSWERED = ["readFormat: no audio", "isValidAudioFile: no audio"];
 
 /** A File of the browser whose content is gone since the user chose it. */
 class GoneFile extends File {
@@ -319,6 +322,7 @@ describe("every exported function", () => {
 
     const wrong: Record<string, unknown> = {};
     for (const [call, args] of calls) {
+      if (ANSWERED.includes(call)) continue;
       const name = call.split(":")[0];
       const error = await thrownBy(() => functions[name](...args));
       if (!isTagLibError(error)) wrong[call] = String(error);

@@ -368,6 +368,16 @@ inline void inherit_identity(TagLib::ID3v2::Frame* created,
     }
 }
 
+/** A new English Latin-1 comment \a description; TagLib widens a text that needs it. */
+inline TagLib::ID3v2::Frame* described_comment(const std::string& description,
+                                               const TagLib::String& text) {
+    auto* comment = new TagLib::ID3v2::CommentsFrame(TagLib::String::Latin1);
+    comment->setLanguage("eng");
+    comment->setDescription(description);
+    comment->setText(text);
+    return comment;
+}
+
 }  // namespace id3v2_delta_detail
 
 /**
@@ -400,12 +410,18 @@ inline std::set<TagLib::ID3v2::Frame*> superseded_id3v2_frames(
     return superseded;
 }
 
+/** Per-key comment descriptions a property edit names (PropertyEdit::id3v2Comment). */
+using Id3v2CommentNames = std::map<TagLib::String, std::string>;
+
 /**
  * Apply \a delta (an empty list removes the key) to \a tag, touching only the
- * frames whose own projection carries an edited key.
+ * frames whose own projection carries an edited key. A new value of a key in
+ * \a comments goes to a comment with that description, as Apple's programs keep
+ * their own data: in Latin-1, because iTunes is reported not to read it in Unicode.
  */
 inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
-                              const TagLib::PropertyMap& delta) {
+                              const TagLib::PropertyMap& delta,
+                              const Id3v2CommentNames& comments = {}) {
     using namespace TagLib;
     using namespace TagLib::ID3v2;
     using namespace id3v2_delta_detail;
@@ -480,8 +496,12 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
 
     for (const auto& [key, values] : remaining) {
         if (values.isEmpty()) continue;
+        // A comment has one text; TagLib has a frame for several.
+        const auto comment = values.size() == 1 ? comments.find(key) : comments.end();
         Frame* created =
-            FrameFactory::instance()->createFrameForProperty(key, values);
+            comment != comments.end()
+                ? described_comment(comment->second, values.front())
+                : FrameFactory::instance()->createFrameForProperty(key, values);
         if (created == nullptr) continue;
         if (const auto it = replacedIdentity.find(key);
             it != replacedIdentity.end()) {

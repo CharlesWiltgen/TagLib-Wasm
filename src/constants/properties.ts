@@ -180,6 +180,26 @@ for (const meta of Object.values(PROPERTIES)) {
   }
 }
 
+// The fields that ID3v2 keeps in a comment with a description of its own (Apple's
+// iTunNORM and iTunSMPB). TagLib reads such a comment as "COMMENT:ITUNNORM", so that is
+// another spelling of the field.
+const _id3v2CommentByWireKey = Object.create(null) as Record<string, string>;
+for (const [camel, meta] of Object.entries(PROPERTIES)) {
+  const { key, mappings } = meta as {
+    key: string;
+    mappings?: { id3v2?: { frame: string; description?: string } };
+  };
+  const description = mappings?.id3v2?.description;
+  if (mappings?.id3v2?.frame !== "COMM" || description === undefined) continue;
+  _id3v2CommentByWireKey[key] = description;
+  _fromTagLib[`COMMENT:${asciiUpper(description)}`] = camel;
+}
+
+/** The description of the ID3v2 comment that holds `wireKey`, if it is kept in one. */
+export function id3v2CommentFor(wireKey: string): string | undefined {
+  return _id3v2CommentByWireKey[wireKey];
+}
+
 /** The exact `----:mean:name` MP4 atom a new value of \`wireKey\` takes, if declared. */
 export function mp4FreeformAtomFor(wireKey: string): string | undefined {
   return _mp4AtomByWireKey[wireKey];

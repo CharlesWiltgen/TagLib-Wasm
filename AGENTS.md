@@ -185,7 +185,7 @@ interface Tag {
 //     -2.23828125 dB). readTags() converts int/256; a number you pass to
 //     applyTags() is converted with round(dB*256) (lossless for values that
 //     came from a file), a string[] passes the raw wire integer verbatim.
-//   appleSoundCheck (iTunNORM): string[]
+//   appleSoundCheck (iTunNORM): string[]  — in ID3v2 a COMM frame, where iTunes keeps it
 //   trackNumber: string | string[]  — RAW track field ("03", "3/12"); counts more
 //     than the numeric `track` on write, as `date` than `year` and `itunesAdvisory`
 //     than `advisory` (a loser that says something else is in notStored; where only
@@ -367,9 +367,9 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 // changes exactly the atom it names through TagLib's item API. getMP4Item
 // answers the exact atom (a `----:...:TRACKNUMBER` twin does not answer
 // "trkn"), and a pending write is visible before save, normalized like a fresh
-// read (trkn "07/09" reads "7/9", cpil "true" reads "0"). Property writes go
-// through TagLib's PropertyMap under TagLib's canonical property spelling;
-// use the exact-atom calls when an atom name must be preserved.
+// read (trkn "07/09" reads "7/9", cpil "true" reads "0"). A property
+// write keeps the spelling of an atom that is there, and gives a new one its
+// usual spelling (iTunNORM).
 audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 audioFile.setMP4Item("----:com.apple.iTunes:MOOD", "Happy");
 audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");

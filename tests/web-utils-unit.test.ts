@@ -491,7 +491,7 @@ describe("createPictureDownloadURL", () => {
       data: new Uint8Array([0x89, 0x50, 0x4e, 0x47]),
     });
 
-    const url = createPictureDownloadURL(picture, "cover.png");
+    const url = createPictureDownloadURL(picture);
 
     expect(url.startsWith("blob:")).toStrictEqual(true);
     URL.revokeObjectURL(url);

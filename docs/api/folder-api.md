@@ -290,7 +290,7 @@ interface FolderScanOptions {
   /** Scan subdirectories recursively (default: true) */
   recursive?: boolean;
 
-  /** File extensions to include (default: common audio formats) */
+  /** File extensions to include (default: those of every format TagLib reads) */
   extensions?: string[];
 
   /** Maximum number of files to process (default: unlimited) */
@@ -400,28 +400,23 @@ interface DuplicateGroup {
 
 ## Default Audio Extensions
 
-The following extensions are scanned by default:
+Without `extensions`, a scan includes the files of every format that TagLib reads:
 
-```typescript
-const DEFAULT_AUDIO_EXTENSIONS = [
-  ".mp3", // MPEG Audio Layer 3
-  ".m4a", // MPEG-4 Audio
-  ".mp4", // MPEG-4 (with audio)
-  ".flac", // Free Lossless Audio Codec
-  ".ogg", // Ogg Vorbis
-  ".oga", // Ogg Audio
-  ".opus", // Opus Audio
-  ".wav", // Waveform Audio
-  ".wv", // WavPack
-  ".ape", // Monkey's Audio
-  ".mpc", // Musepack
-  ".tta", // True Audio
-  ".wma", // Windows Media Audio
-  ".mkv", // Matroska Video (with audio)
-  ".mka", // Matroska Audio
-  ".webm", // WebM
-];
-```
+| Files                 | Extensions                                              |
+| --------------------- | ------------------------------------------------------- |
+| MPEG audio            | `.mp3`, `.mp2`, `.aac`                                  |
+| MP4, with audiobooks  | `.m4a`, `.m4b`, `.m4p`, `.m4r`, `.m4v`, `.mp4`, `.3g2`  |
+| FLAC and Ogg          | `.flac`, `.ogg`, `.oga`, `.opus`, `.spx`                |
+| WAV and AIFF          | `.wav`, `.aif`, `.aiff`, `.aifc`, `.afc`                |
+| Windows Media         | `.wma`, `.asf`                                          |
+| Matroska and WebM     | `.mka`, `.mkv`, `.webm`                                 |
+| Other lossless, lossy | `.ape`, `.wv`, `.tta`, `.shn`, `.mpc`                   |
+| DSD                   | `.dsf`, `.dff`, `.dsdiff`                               |
+| Tracker modules       | `.mod`, `.module`, `.nst`, `.wow`, `.s3m`, `.it`, `.xm` |
+
+Capitals make no difference, in the names of the files and in `extensions`. A file with one
+of these extensions that is no audio, such as a `go.mod`, gives an item with the status
+`"error"`. To leave out videos or modules, list the extensions that you want.
 
 ## Performance Considerations
 

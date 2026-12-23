@@ -15,7 +15,7 @@ export function canvasToPicture(canvas: HTMLCanvasElement, options?: {
 }): Promise<Picture>;
 
 // @public
-export function createPictureDownloadURL(picture: Picture, filename?: string): string;
+export function createPictureDownloadURL(picture: Picture): string;
 
 // @public
 export function createPictureGallery(file: string | Uint8Array | ArrayBuffer | File, container: HTMLElement, options?: {

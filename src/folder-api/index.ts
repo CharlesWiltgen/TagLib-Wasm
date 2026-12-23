@@ -6,10 +6,13 @@
 export type {
   AudioDynamics,
   AudioFileMetadata,
+  AudioProperties,
   DuplicateGroup,
+  ExtendedTag,
   FolderScanItem,
   FolderScanOptions,
   FolderScanResult,
+  Tag,
 } from "./types.ts";
 
 export { scanFolder } from "./scan-operations.ts";
@@ -32,4 +35,8 @@ export { groupAlbums } from "./album-grouping.ts";
 
 export { scanForAlbums, type ScanForAlbumsOptions } from "./scan-for-albums.ts";
 export { isTagLibError } from "../errors.ts";
-export type { TagLibErrorCategory, TagLibErrorCode } from "../errors.ts";
+export type {
+  TagLibError,
+  TagLibErrorCategory,
+  TagLibErrorCode,
+} from "../errors.ts";

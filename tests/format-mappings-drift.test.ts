@@ -154,11 +154,7 @@ const APE_FIXTURE = "lib/taglib/tests/data/mac-399.ape";
  * documentation states the intended field; when a fix lands, the entry turns
  * the test red and must be deleted here.
  */
-const KNOWN_ID3V2_GAPS = [
-  // TagLib writes TXXX:ITUNNORM / TXXX:ITUNSMPB (taglib-rcl9).
-  "ITUNNORM -> TXXX:iTunNORM",
-  "ITUNSMPB -> TXXX:iTunSMPB",
-];
+const KNOWN_ID3V2_GAPS: string[] = [];
 
 describe("documented format mappings match where TagLib writes", () => {
   const entries = documentedMappings();

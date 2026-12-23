@@ -219,11 +219,13 @@ function createWasiModuleFromInstance(
 ): WasiModule & Disposable {
   const exports = instance.exports;
   const version = guestFunction(exports, "tl_version");
+  const extensions = guestFunction(exports, "tl_file_extensions");
   return {
     ...(Object.fromEntries(
       GUEST_FUNCTIONS.map((name) => [name, guestFunction(exports, name)]),
     ) as unknown as GuestFunctions),
     tl_version: () => readCString(memory, version()),
+    tl_file_extensions: () => readCString(memory, extensions()),
     malloc: guestFunction(exports, "tl_malloc"),
     free: guestFunction(exports, "tl_free"),
     resetOpenedFileTrace: () => wasiImports.resetOpenedFileTrace(),

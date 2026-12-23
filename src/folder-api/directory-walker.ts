@@ -2,7 +2,7 @@
  * Directory traversal logic for folder scanning.
  */
 
-import { DEFAULT_AUDIO_EXTENSIONS, type FolderScanOptions } from "./types.ts";
+import type { FolderScanOptions } from "./types.ts";
 import { fileError } from "../errors/file-error.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 import { resolveAbsolutePath } from "../utils/file.ts";
@@ -22,9 +22,9 @@ export interface ScanFile {
 
 async function* walkBoundDirectory(
   dir: ScanFile,
-  options: FolderScanOptions,
+  recursive: boolean,
+  extensions: ReadonlySet<string>,
 ): AsyncGenerator<ScanFile> {
-  const { recursive = true, extensions = DEFAULT_AUDIO_EXTENSIONS } = options;
   try {
     for await (const entry of getPlatformIO().readDir(dir.path)) {
       const found = {
@@ -32,10 +32,9 @@ async function* walkBoundDirectory(
         displayPath: joinDisplayPath(dir.displayPath, entry.name),
       };
       if (entry.isDirectory && recursive) {
-        yield* walkBoundDirectory(found, options);
+        yield* walkBoundDirectory(found, recursive, extensions);
       } else if (entry.isFile) {
-        const ext = extname(entry.name).toLowerCase();
-        if (extensions.includes(ext)) yield found;
+        if (extensions.has(extname(entry.name).toLowerCase())) yield found;
       }
     }
   } catch (error) {
@@ -43,15 +42,36 @@ async function* walkBoundDirectory(
   }
 }
 
+/** ".mp3" for "mp3", ".MP3" and ".mp3"; "" stands for a file without an extension. */
+function normalizedExtension(extension: string): string {
+  if (extension === "") return "";
+  return `.${extension.replace(/^\./, "").toLowerCase()}`;
+}
+
+async function* walkFrom(
+  root: ScanFile,
+  { recursive = true, extensions }: FolderScanOptions,
+  audioExtensions: () => Promise<readonly string[]>,
+): AsyncGenerator<ScanFile> {
+  const wanted = extensions ?? (await audioExtensions());
+  yield* walkBoundDirectory(
+    root,
+    recursive,
+    new Set(wanted.map(normalizedExtension)),
+  );
+}
+
 /**
- * Walk `path` for audio files. The root is bound to an absolute spelling at
+ * Walk `path` for files with one of `options.extensions`, or of `audioExtensions` when it
+ * names none. The root is bound to an absolute spelling at
  * call time (before the first await) and each yielded `path` is bound too, so
  * a cwd change while the walk is in flight cannot redirect discovery.
  */
 export function walkDirectory(
   path: string,
-  options: FolderScanOptions = {},
+  options: FolderScanOptions,
+  audioExtensions: () => Promise<readonly string[]>,
 ): AsyncGenerator<ScanFile> {
   const root = { path: resolveAbsolutePath(path), displayPath: path };
-  return walkBoundDirectory(root, options);
+  return walkFrom(root, options, audioExtensions);
 }

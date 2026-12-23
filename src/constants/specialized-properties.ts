@@ -223,7 +223,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "iTunNORM" },
+      id3v2: { frame: "COMM", description: "iTunNORM" },
       vorbis: "ITUNNORM",
       mp4: "----:com.apple.iTunes:iTunNORM",
     },
@@ -243,7 +243,7 @@ export const SPECIALIZED_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "iTunSMPB" },
+      id3v2: { frame: "COMM", description: "iTunSMPB" },
       vorbis: "ITUNSMPB",
       mp4: "----:com.apple.iTunes:iTunSMPB",
     },

@@ -85,7 +85,7 @@ inline tl_error_code read_plain_string(mpack_reader_t& reader, std::string& out)
                                                    : TL_ERROR_INTERNAL;
 }
 
-/*! Read the `{values: [...], mp4Atom: "..."}` form of a patch value. */
+/*! Read the `{values: [...], mp4Atom: "...", id3v2Comment: "..."}` form of a patch value. */
 inline tl_error_code read_named_values(mpack_reader_t& reader,
                                        taglib_wasm::PropertyEdit& edit) {
     const uint32_t fields = mpack_expect_map(&reader);
@@ -103,6 +103,8 @@ inline tl_error_code read_named_values(mpack_reader_t& reader,
             sawValues = true;
         } else if (field == "mp4Atom") {
             rc = read_plain_string(reader, edit.mp4Atom);
+        } else if (field == "id3v2Comment") {
+            rc = read_plain_string(reader, edit.id3v2Comment);
         }
         if (rc != TL_SUCCESS) return rc;
     }
@@ -113,8 +115,8 @@ inline tl_error_code read_named_values(mpack_reader_t& reader,
 
 /*!
  * Decode one entry of a PropertyMap patch: `{key: [string, ...]}`, or
- * `{key: {values: [string, ...], mp4Atom: string}}` when the key names the
- * exact MP4 atom a new value takes. Empty values remove the key.
+ * `{key: {values: [string, ...], mp4Atom: string, id3v2Comment: string}}` when
+ * the key names the exact place a new value takes; either name can be absent. Empty values remove the key.
  */
 inline tl_error_code decode_property_map_entry(
     mpack_reader_t& reader, std::vector<taglib_wasm::PropertyEdit>& edits) {

@@ -45,9 +45,9 @@ npm package too.
   QuickTime/Nero), and broadcast metadata (BWF `bext`/iXML for WAV/FLAC)
 - **Value fidelity** – Tag values round-trip verbatim: a `"3/12"` track or a
   zero-padded `"03"` survives in text-based formats, MP4's binary `trkn`
-  normalizes it to `"3"` as TagLib requires, and exact-atom MP4 freeform writes
-  preserve their vendor `mean` and exact name (PropertyMap writes use TagLib's
-  canonical uppercase mapping), so other tools still recognise them
+  normalizes it to `"3"` as TagLib requires, and MP4
+  freeform atoms keep their vendor `mean` and exact name, so other tools still
+  recognise them
 - **Self-contained Wasm** – TagLib ships compiled in the package; no native
   modules, system libraries, or post-install download
 - **Cross-backend parity** – The same scenario runs on the WASI and Emscripten

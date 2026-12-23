@@ -873,6 +873,21 @@ text", "a FLAC save keeps DESCRIPTION beside COMMENT"),
 keeps its language and description") and
 `tests/xiph-comment-determinism.test.ts`.
 
+## ID3v2: Sound Check and gapless data go to another place than in iTunes
+
+**TagLib.** iTunes keeps its Sound Check volume and its gapless information in ID3v2
+comments named `iTunNORM` and `iTunSMPB`. TagLib reads such a comment as the property
+`COMMENT:ITUNNORM`, and writes the property `ITUNNORM` to another place, a `TXXX` frame. So
+the value that iTunes wrote seemed to be missing, and a new one stood beside it.
+
+**TagLib-Wasm.** Both are one property, `appleSoundCheck` and `appleGaplessInfo`. A read
+finds either place. A new value makes the comment as iTunes does, in English and in Latin-1
+(iTunes is reported not to read them in Unicode), and removes the `TXXX` frame. `tag().comment` is
+never one of them. To write the value that the file already shows is no edit, so it leaves
+a `TXXX` frame of 2.x where it is. `removeProperty()` before the write moves it.
+
+**Tests.** `tests/apple-comments.test.ts` and `tests/format-mappings-drift.test.ts`.
+
 ## ID3v2: a save turns encrypted or grouped frames into ordinary text
 
 **TagLib.** TagLib cannot decrypt a frame, and it keeps a compressed frame it

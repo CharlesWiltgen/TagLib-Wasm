@@ -47,9 +47,8 @@ const FORMS: {
  * it, and clearTags() leaves it. Loudness (ReplayGain, Sound Check, R128) is metadata.
  */
 export const INTRINSIC_PROPERTIES: readonly string[] = [
-  // The silence to skip for gapless playback: Apple, as text or in an ID3v2 comment.
+  // The silence to skip for gapless playback: Apple.
   "ITUNSMPB",
-  "COMMENT:ITUNSMPB",
   // The speaker layout: the FLAC tools.
   "WAVEFORMATEXTENSIBLE_CHANNEL_MASK",
   // The bit rate, the volume that players go by, and what can play it: Windows Media.

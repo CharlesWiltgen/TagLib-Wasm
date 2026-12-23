@@ -257,6 +257,9 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
    */
   setPropertySpellings?(table: Uint8Array): boolean;
 
+  /** @internal The extensions of the files that TagLib opens, one space between. */
+  fileExtensions(): string;
+
   /** @internal Embind function: returns TagLib version (e.g. "2.2.1") */
   getVersion?(): string;
 
@@ -283,11 +286,5 @@ export type AudioPathOpenResult = {
   /** The generation of the descriptor now, whatever has become of the path. */
   readonly currentIdentity: () => FileIdentity | undefined;
 };
-
-export interface WasmModule extends EmscriptenModule {
-  // Alias for compatibility
-  FileHandle?: new () => FileHandle;
-  createFileHandle?(): FileHandle;
-}
 
 // Module loading function removed for modular imports

@@ -43,11 +43,11 @@ export async function importCoverArt(
     description?: string;
   } = {},
 ): Promise<void> {
-  const { mimeType } = options;
+  const { mimeType, description = "Front Cover" } = options;
   await importPicture(
     audioPath,
     imagePath,
-    { type: "FrontCover", description: "Front Cover", mimeType },
+    { type: "FrontCover", description, mimeType },
     (audioFile, picture) => {
       audioFile.setPictures([picture]);
     },

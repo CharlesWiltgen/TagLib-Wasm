@@ -11,6 +11,7 @@ import { invalidArgument } from "../errors/argument-error.ts";
 import {
   asciiUpper,
   canonicalPropertyKey,
+  id3v2CommentFor,
   mp4FreeformAtomFor,
   propertyKeyIdentity,
   propertySpellingRank,
@@ -55,12 +56,13 @@ function propertyValueList(key: string, given: unknown): readonly string[] {
 }
 
 /**
- * One native patch value: the values, or the values plus the exact MP4 atom
- * a new value takes (src/capi/taglib_property_patch.h PropertyEdit::mp4Atom).
+ * One native patch value: the values, or the values plus the exact place a new value
+ * takes, by its MP4 atom and the description of its ID3v2 comment
+ * (src/capi/taglib_property_patch.h PropertyEdit).
  */
 export type NativePropertyValue =
   | string[]
-  | { values: string[]; mp4Atom: string };
+  | { values: string[]; mp4Atom?: string; id3v2Comment?: string };
 
 /**
  * A native property patch: the edits (canonical wire key to values; an empty
@@ -134,18 +136,28 @@ function settledFields(update: PropertyInput): Map<string, FieldEdit> {
   return fields;
 }
 
+function nativeValue(
+  wireKey: string,
+  values: readonly string[],
+): NativePropertyValue {
+  const mp4Atom = mp4FreeformAtomFor(wireKey);
+  const id3v2Comment = id3v2CommentFor(wireKey);
+  const hasPlace = mp4Atom !== undefined || id3v2Comment !== undefined;
+  if (values.length === 0 || !hasPlace) return [...values];
+  return {
+    values: [...values],
+    ...(mp4Atom !== undefined ? { mp4Atom } : {}),
+    ...(id3v2Comment !== undefined ? { id3v2Comment } : {}),
+  };
+}
+
 function nativePatch(
   fields: ReadonlyMap<string, FieldEdit>,
   strict: boolean,
 ): NativePropertyPatch {
   const edits: Record<string, NativePropertyValue> = {};
   for (const [target, { values }] of fields) {
-    const mp4Atom = values.length > 0 ? mp4FreeformAtomFor(target) : undefined;
-    setOwnValue(
-      edits,
-      target,
-      mp4Atom === undefined ? [...values] : { values: [...values], mp4Atom },
-    );
+    setOwnValue(edits, target, nativeValue(target, values));
   }
   return strict ? { edits, strict } : { edits };
 }

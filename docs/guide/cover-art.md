@@ -363,7 +363,7 @@ Creates a temporary object URL for downloading a picture; the caller must
 `URL.revokeObjectURL()` it after use.
 
 ```typescript
-function createPictureDownloadURL(picture: Picture, filename?: string): string;
+function createPictureDownloadURL(picture: Picture): string;
 ```
 
 #### createPictureGallery()

@@ -198,6 +198,7 @@
       "src/taglib/index.ts!",
       "src/types/index.ts!",
       "src/runtime/unified-loader/index.ts!",
+      "src/runtime/module-loader-browser.ts!",
       "tests/**/*.test.ts",
       "tests/**/*.bench.ts",
       "src/**/*.test.ts!",

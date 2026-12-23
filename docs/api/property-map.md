@@ -126,16 +126,11 @@ Object.values(PROPERTIES).forEach((prop) => {
   pair and a different total (as a `readTags()` result with one field changed
   does), the one that differs from the file wins, the total if both do. See
   [TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
-- **MP4 freeform atom casing is exact-atom specific.** PropertyMap writes use
-  TagLib's canonical upper-cased freeform mapping (for example
-  `appleSoundCheck` writes `----:com.apple.iTunes:ITUNNORM`). Because TagLib
-  uppercases PropertyMap keys, a property write cannot rename, replace or
-  remove a pre-existing mixed-case twin such as `iTunNORM`: the uppercase atom
-  is written or removed while the mixed-case original survives, and may win
-  the next `properties()`/`getProperty()` read. When a specific atom name or
-  casing must be preserved, replaced or removed, use `setMP4Item()` /
-  `removeMP4Item()` or `setMP4FreeformItems()`, which address the exact
-  `mean`/`name` atom.
+- **An MP4 freeform atom keeps its spelling.** A property write changes the atom that
+  is there, whatever its capitals are, and removes copies in other capitals. A new atom
+  takes the usual spelling, such as Apple's `iTunNORM` for `appleSoundCheck`. To write
+  or remove an atom under an exact name of your own, use `setMP4Item()` /
+  `removeMP4Item()` or `setMP4FreeformItems()`.
 - **Foreign freeform atoms live outside the PropertyMap.** An atom whose
   `mean` is not `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) is not
   exposed by `properties()` and cannot be addressed through `setProperties()`;
@@ -149,14 +144,8 @@ Object.values(PROPERTIES).forEach((prop) => {
 
 | Field           | MP3 (ID3v2)                                             | FLAC/OGG (Vorbis)      | MP4/M4A (Atoms)                              |
 | --------------- | ------------------------------------------------------- | ---------------------- | -------------------------------------------- |
-| **Fingerprint** | `TXXX` frame with description: `"ACOUSTID FINGERPRINT"` | `ACOUSTID_FINGERPRINT` | `----:com.apple.iTunes:ACOUSTID_FINGERPRINT` |
-| **AcoustID**    | `TXXX` frame with description: `"ACOUSTID ID"`          | `ACOUSTID_ID`          | `----:com.apple.iTunes:ACOUSTID_ID`          |
-
-TagLib's MP4 item factory does not explicitly map these AcoustID property
-keys, so ordinary PropertyMap writes use its uppercase-key freeform fallback
-shown above. When a mixed-case atom name such as
-`----:com.apple.iTunes:Acoustid Fingerprint` is required, use `setMP4Item()`
-or `setMP4FreeformItems()`.
+| **Fingerprint** | `TXXX` frame with description: `"ACOUSTID FINGERPRINT"` | `ACOUSTID_FINGERPRINT` | `----:com.apple.iTunes:Acoustid Fingerprint` |
+| **AcoustID**    | `TXXX` frame with description: `"ACOUSTID ID"`          | `ACOUSTID_ID`          | `----:com.apple.iTunes:Acoustid Id`          |
 
 ### MusicBrainz Fields
 
@@ -192,18 +181,16 @@ prefer the typed names and let TagLib translate.
 
 ### Apple Fields
 
-Both are freeform atoms on MP4. PropertyMap writes use TagLib's canonical
-upper-cased freeform fallback; use the exact-atom API for Apple's exact casing.
+Both are stored as Apple's programs store them. In an ID3v2 tag, that is a comment with
+a description, in English and in Latin-1. It is separate from the comment of the song.
 
-| Field                | MP3 (ID3v2)                | FLAC/OGG (Vorbis) | MP4/M4A (PropertyMap atom)       |
-| -------------------- | -------------------------- | ----------------- | -------------------------------- |
-| **appleSoundCheck**  | `TXXX` frame: `"iTunNORM"` | `ITUNNORM`        | `----:com.apple.iTunes:ITUNNORM` |
-| **appleGaplessInfo** | `TXXX` frame: `"iTunSMPB"` | `ITUNSMPB`        | `----:com.apple.iTunes:ITUNSMPB` |
+| Field                | MP3 (ID3v2)                     | FLAC/OGG (Vorbis) | MP4/M4A                          |
+| -------------------- | ------------------------------- | ----------------- | -------------------------------- |
+| **appleSoundCheck**  | `COMM` frame named `"iTunNORM"` | `ITUNNORM`        | `----:com.apple.iTunes:iTunNORM` |
+| **appleGaplessInfo** | `COMM` frame named `"iTunSMPB"` | `ITUNSMPB`        | `----:com.apple.iTunes:iTunSMPB` |
 
 `appleSoundCheck` carries Sound Check volume-normalization data;
 `appleGaplessInfo` carries gapless-playback data (encoder delay and padding).
-Use `setMP4Item("----:com.apple.iTunes:iTunNORM", ...)` (and `iTunSMPB`) when
-another tool requires Apple's exact atom casing.
 
 ## 🚀 Usage Examples
 

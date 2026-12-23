@@ -157,11 +157,8 @@ describe("readTags extended fields", () => {
 });
 
 describe("readFormat edge cases", () => {
-  it("should throw INVALID_FORMAT for corrupted buffer", async () => {
-    await expectRejects(
-      () => readFormat(makeCorruptedBuffer()),
-      "INVALID_FORMAT",
-    );
+  it("should give undefined for a corrupted buffer", async () => {
+    expect(await readFormat(makeCorruptedBuffer())).toBeUndefined();
   });
 
   it("should detect MP3 format for known MP3 file", async () => {

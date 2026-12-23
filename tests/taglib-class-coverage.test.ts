@@ -2,7 +2,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { copyFile, readFile, rm } from "node:fs/promises";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
-import type { WasmModule } from "../src/wasm.ts";
+import { createTagLib } from "../src/taglib/taglib-class.ts";
+import type { TagLibModule } from "../src/wasm.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 let taglib: TagLib;
@@ -184,8 +185,8 @@ describe("TagLib.version()", () => {
   it("should return 'unknown' TagLib version when module has no version method", () => {
     const mockModule = {
       createFileHandle: () => ({}),
-    } as unknown as WasmModule;
-    const instance = new TagLib(mockModule);
+    } as unknown as TagLibModule;
+    const instance = createTagLib(mockModule);
     expect(
       instance.version().endsWith("(TagLib unknown)"),
       `Expected version to end with '(TagLib unknown)', got: ${instance.version()}`,

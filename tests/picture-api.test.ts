@@ -380,6 +380,22 @@ describe("File Utils", () => {
     }
   });
 
+  it("importCoverArt describes the picture as told, or as the front cover", async () => {
+    const { red, tempDir } = await createTestImages();
+    try {
+      const path = `${tempDir}/test.mp3`;
+      await writeFile(path, await readFileData(TEST_FILES.mp3));
+      const described = async (options?: { description: string }) => {
+        await importCoverArt(path, red, options);
+        return (await readPictures(path)).map((p) => p.description);
+      };
+      expect(await described()).toStrictEqual(["Front Cover"]);
+      expect(await described({ description: "Scan" })).toStrictEqual(["Scan"]);
+    } finally {
+      await cleanupTestImages(tempDir);
+    }
+  });
+
   it("exportAllPictures", async () => {
     const { tempDir } = await createTestImages();
 

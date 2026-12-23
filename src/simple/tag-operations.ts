@@ -10,8 +10,9 @@ import type {
   TagWriteResult,
 } from "../types.ts";
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
+import { canonicalPropertyKey } from "../constants/properties.ts";
 import { invalidArgument } from "../errors/argument-error.ts";
-import { taglibError } from "../errors/base.ts";
+import { isTagLibError, taglibError } from "../errors/base.ts";
 
 import { BaseAudioFileImpl } from "../taglib/audio-file-base.ts";
 import { carriesId3v2 } from "../taglib/id3v2-frames.ts";
@@ -152,46 +153,43 @@ export async function readProperties(
 }
 
 /**
- * Checks whether the given input is a valid, readable audio file.
+ * Checks whether the given input is an audio file that TagLib can read.
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
- * @returns `true` if the file is valid and recognized by TagLib; `false` otherwise
+ * @returns `false` if the content is no audio, is damaged, or fits several formats
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} A code of the category `file` if the file cannot be read
  */
 export async function isValidAudioFile(file: AudioFileInput): Promise<boolean> {
-  try {
-    const bound = bindPath(file);
-    const taglib = await getTagLib();
-    const audioFile = await taglib.open(bound);
-    try {
-      return audioFile.isValid();
-    } finally {
-      audioFile.dispose();
-    }
-  } catch {
-    return false;
-  }
+  return (await readFormat(file)) !== undefined;
 }
 
 /**
  * Detects the audio format of a file.
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
- * @returns The detected `FileType`, or `undefined` if the format cannot be determined
+ * @returns The detected `FileType`, or `undefined` if the content is no audio, is damaged,
+ *   or fits several formats
  * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} A code of the category `file` if the file cannot be read
  */
 export async function readFormat(
   file: AudioFileInput,
 ): Promise<FileType | undefined> {
   const bound = bindPath(file);
   const taglib = await getTagLib();
-  const audioFile = await taglib.open(bound);
   try {
-    if (!audioFile.isValid()) {
+    const audioFile = await taglib.open(bound);
+    try {
+      return audioFile.isValid() ? audioFile.getFormat() : undefined;
+    } finally {
+      audioFile.dispose();
+    }
+  } catch (error) {
+    if (isTagLibError(error, "INVALID_FORMAT", "AMBIGUOUS_FORMAT")) {
       return undefined;
     }
-    return audioFile.getFormat();
-  } finally {
-    audioFile.dispose();
+    throw error;
   }
 }
 
@@ -230,7 +228,10 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
     const cleared: PropertyMap = {};
     for (const { key } of Object.values(BASIC_PROPERTIES)) cleared[key] = [];
     for (const key of BaseAudioFileImpl.storedPropertyKeys(audioFile)) {
-      if (!INTRINSIC_PROPERTIES.includes(key)) cleared[key] = [];
+      const isOfTheAudio = INTRINSIC_PROPERTIES.includes(
+        canonicalPropertyKey(key),
+      );
+      if (!isOfTheAudio) cleared[key] = [];
     }
     audioFile.setProperties(cleared);
     // A TXXX without a description states no property, so none names it.

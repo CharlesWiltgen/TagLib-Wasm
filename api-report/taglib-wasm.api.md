@@ -145,24 +145,6 @@ export interface AudioFile {
     tag(): MutableTag;
 }
 
-// Warning: (ae-forgotten-export) The symbol "AudioFileSurface" needs to be exported by the entry point index.d.ts
-// Warning: (ae-internal-missing-underscore) The name "AudioFileImpl" should be prefixed with an underscore because the declaration is marked as @internal
-//
-// @internal
-export class AudioFileImpl extends AudioFileSurface implements AudioFile {
-    // Warning: (ae-forgotten-export) The symbol "WasmFileHandle" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "Backing" needs to be exported by the entry point index.d.ts
-    constructor(module: TagLibModule, fileHandle: WasmFileHandle, sourcePath?: string, originalSource?: string | Uint8Array | ArrayBuffer | File, backing?: Backing);
-    // (undocumented)
-    getFileBuffer(): Uint8Array;
-    // (undocumented)
-    mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
-    // (undocumented)
-    save(options?: SaveOptions): true;
-    // (undocumented)
-    saveToFile(path?: string, options?: SaveOptions): Promise<void>;
-}
-
 // @public
 export type AudioFileInput = string | Uint8Array | ArrayBuffer | File | NamedAudioInput;
 
@@ -298,7 +280,7 @@ export function copyCoverArt(sourcePath: string, targetPath: string, options?: {
 }): Promise<number>;
 
 // @public
-export function createPictureDownloadURL(picture: Picture, filename?: string): string;
+export function createPictureDownloadURL(picture: Picture): string;
 
 // @public
 export function createPictureGallery(file: string | Uint8Array | ArrayBuffer | File, container: HTMLElement, options?: {
@@ -306,9 +288,6 @@ export function createPictureGallery(file: string | Uint8Array | ArrayBuffer | F
     includeDescription?: boolean;
     onClick?: (picture: Picture, index: number) => void;
 }): Promise<void>;
-
-// @public
-export function createTagLib(module: WasmModule): Promise<TagLib>;
 
 // @public
 export function dataURLToPicture(dataURL: string, type?: PictureType, description?: string): Picture;
@@ -674,11 +653,6 @@ export function loadPictureFromFile(imagePath: string, type?: PictureType, optio
     mimeType?: string;
     description?: string;
 }): Promise<Picture>;
-
-// Warning: (ae-incompatible-release-tags) The symbol "loadTagLibModule" is marked as @public, but its signature references "TagLibModule" which is marked as @internal
-//
-// @public
-export function loadTagLibModule(options?: LoadTagLibOptions): Promise<TagLibModule>;
 
 // @public
 export interface LoadTagLibOptions {
@@ -1115,7 +1089,6 @@ export interface TagInput extends Readonly<Partial<Record<OtherTextField, string
 
 // @public
 export class TagLib {
-    constructor(module: WasmModule);
     copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
     edit(input: string, fn: (file: AudioFile) => void | Promise<void>): Promise<void>;
     // (undocumented)
@@ -1207,23 +1180,6 @@ export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown ? TagLi
     readonly details: TagLibErrorDetails[C];
 } : never;
 
-// Warning: (ae-forgotten-export) The symbol "EmscriptenModule" needs to be exported by the entry point index.d.ts
-// Warning: (ae-internal-missing-underscore) The name "TagLibModule" should be prefixed with an underscore because the declaration is marked as @internal
-//
-// @internal
-export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
-    createFileHandle(): FileHandle;
-    // Warning: (ae-forgotten-export) The symbol "FileHandle" needs to be exported by the entry point index.d.ts
-    FileHandle: new () => FileHandle;
-    getVersion?(): string;
-    isWasi?: boolean;
-    // Warning: (ae-forgotten-export) The symbol "FileIdentity" needs to be exported by the entry point index.d.ts
-    // Warning: (ae-forgotten-export) The symbol "AudioPathOpenResult" needs to be exported by the entry point index.d.ts
-    loadAudioPath?(wasiPath: string, displayPath: string, expectedIdentity?: FileIdentity): Promise<AudioPathOpenResult>;
-    setPropertySpellings?(table: Uint8Array): boolean;
-    version?(): string;
-}
-
 // @public
 export interface TagWriteResult {
     notStored: string[];
@@ -1264,14 +1220,6 @@ export interface UnsyncedLyrics {
 
 // @public
 export type VariantMap = Record<string, unknown>;
-
-// @public (undocumented)
-export interface WasmModule extends EmscriptenModule {
-    // (undocumented)
-    createFileHandle?(): FileHandle;
-    // (undocumented)
-    FileHandle?: new () => FileHandle;
-}
 
 // Warnings were encountered during analysis:
 //

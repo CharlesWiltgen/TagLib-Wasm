@@ -11,6 +11,8 @@ export interface WasiModule {
   // Core metadata functions
   tl_version(): string;
   tl_api_version(): number;
+  /** The extensions of the files that TagLib opens, one space between. */
+  tl_file_extensions(): string;
 
   // Memory management
   malloc(size: number): number;

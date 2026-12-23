@@ -66,10 +66,33 @@ export interface AudioFileMetadata {
     dynamics?: AudioDynamics;
     hasCoverArt?: boolean;
     path: string;
-    // Warning: (ae-forgotten-export) The symbol "AudioProperties" needs to be exported by the entry point folder.d.ts
     properties?: AudioProperties;
-    // Warning: (ae-forgotten-export) The symbol "ExtendedTag" needs to be exported by the entry point folder.d.ts
     tags: ExtendedTag;
+}
+
+// @public
+export interface AudioProperties {
+    readonly bitrate: number;
+    // Warning: (ae-forgotten-export) The symbol "BitrateMode_2" needs to be exported by the entry point folder.d.ts
+    readonly bitrateMode?: BitrateMode_2;
+    readonly bitsPerSample: number;
+    readonly channels: number;
+    // Warning: (ae-forgotten-export) The symbol "AudioCodec" needs to be exported by the entry point folder.d.ts
+    readonly codec: AudioCodec;
+    readonly codecId?: string;
+    // Warning: (ae-forgotten-export) The symbol "ContainerFormat" needs to be exported by the entry point folder.d.ts
+    readonly containerFormat: ContainerFormat;
+    readonly duration: number;
+    readonly durationMs?: number;
+    readonly formatVersion?: number;
+    readonly isEncrypted?: boolean;
+    readonly isLossless: boolean;
+    // Warning: (ae-forgotten-export) The symbol "MpegAudioProperties" needs to be exported by the entry point folder.d.ts
+    readonly mpeg?: MpegAudioProperties;
+    readonly mpegLayer?: number;
+    readonly mpegVersion?: number;
+    readonly outputGainDb?: number;
+    readonly sampleRate: number;
 }
 
 // @public (undocumented)
@@ -100,6 +123,71 @@ export interface DuplicateGroup {
 // @public
 export function exportFolderMetadata(folderPath: string, outputPath: string, options?: FolderScanOptions): Promise<void>;
 
+// Warning: (ae-forgotten-export) The symbol "OtherTextField" needs to be exported by the entry point folder.d.ts
+//
+// @public
+export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField, string[]>>> {
+    readonly acoustidFingerprint?: string[];
+    readonly acoustidId?: string[];
+    readonly advisory?: "explicit" | "clean" | "unspecified";
+    readonly albumArtist?: string[];
+    readonly albumArtistSort?: string[];
+    readonly albumSort?: string[];
+    readonly appleGaplessInfo?: string[];
+    readonly appleSoundCheck?: string[];
+    readonly artistSort?: string[];
+    // Warning: (ae-forgotten-export) The symbol "BroadcastAudioExtension" needs to be exported by the entry point folder.d.ts
+    readonly bext?: BroadcastAudioExtension;
+    readonly bextData?: Uint8Array;
+    readonly bpm?: number;
+    // Warning: (ae-forgotten-export) The symbol "Chapter" needs to be exported by the entry point folder.d.ts
+    readonly chapters?: Chapter[];
+    readonly compilation?: boolean;
+    readonly composer?: string[];
+    readonly composerSort?: string[];
+    readonly conductor?: string[];
+    readonly copyright?: string[];
+    readonly date?: string | string[];
+    readonly discNumber?: number;
+    readonly encodedBy?: string[];
+    readonly extraProperties?: Record<string, string[]>;
+    readonly isrc?: string[];
+    readonly itunesAdvisory?: string[];
+    readonly ixml?: string;
+    readonly label?: string[];
+    readonly lyricist?: string[];
+    // Warning: (ae-forgotten-export) The symbol "UnsyncedLyrics" needs to be exported by the entry point folder.d.ts
+    readonly lyrics?: UnsyncedLyrics[];
+    readonly musicbrainzArtistId?: string[];
+    readonly musicbrainzReleaseGroupId?: string[];
+    readonly musicbrainzReleaseId?: string[];
+    readonly musicbrainzTrackId?: string[];
+    readonly originalAlbum?: string[];
+    readonly originalArtist?: string[];
+    readonly originalDate?: string[];
+    // Warning: (ae-forgotten-export) The symbol "Picture" needs to be exported by the entry point folder.d.ts
+    readonly pictures?: Picture[];
+    readonly producer?: string[];
+    // (undocumented)
+    readonly r128AlbumGain?: number;
+    // (undocumented)
+    readonly r128TrackGain?: number;
+    // Warning: (ae-forgotten-export) The symbol "Rating" needs to be exported by the entry point folder.d.ts
+    readonly ratings?: Rating[];
+    readonly releaseCountry?: string[];
+    readonly releaseStatus?: string[];
+    readonly releaseType?: string[];
+    readonly replayGainAlbumGain?: string[];
+    readonly replayGainAlbumPeak?: string[];
+    readonly replayGainTrackGain?: string[];
+    readonly replayGainTrackPeak?: string[];
+    readonly subtitle?: string[];
+    readonly titleSort?: string[];
+    readonly totalDiscs?: number;
+    readonly totalTracks?: number;
+    readonly trackNumber?: string | string[];
+}
+
 // @public
 export function findDuplicates(folderPath: string, options?: FolderScanOptions): Promise<DuplicateGroup[]>;
 
@@ -115,7 +203,6 @@ export type FolderScanItem = ({
 // @public
 export interface FolderScanOptions {
     continueOnError?: boolean;
-    // Warning: (ae-forgotten-export) The symbol "Tag" needs to be exported by the entry point folder.d.ts
     criteria?: Array<keyof Tag>;
     extensions?: string[];
     includeProperties?: boolean;
@@ -157,6 +244,34 @@ export function scanForAlbums(folderPath: string, options?: ScanForAlbumsOptions
 export type ScanForAlbumsOptions = FolderScanOptions & GroupAlbumsOptions;
 
 // @public
+export interface Tag {
+    readonly album?: string[];
+    readonly artist?: string[];
+    readonly comment?: string[];
+    readonly genre?: string[];
+    readonly title?: string[];
+    readonly track?: number;
+    readonly year?: number;
+}
+
+// @public
+export class TagLibError extends Error {
+    // Warning: (ae-forgotten-export) The symbol "ErrorFields" needs to be exported by the entry point folder.d.ts
+    //
+    // @internal
+    constructor(
+    code: TagLibErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
+    readonly category: TagLibErrorCategory;
+    readonly code: TagLibErrorCode;
+    readonly details: Readonly<Record<string, unknown>>;
+    static from(value: unknown): TagLibError;
+    readonly operation?: string;
+    readonly path?: string;
+    // Warning: (ae-forgotten-export) The symbol "SerializedTagLibError" needs to be exported by the entry point folder.d.ts
+    toJSON(): SerializedTagLibError;
+}
+
+// @public
 export type TagLibErrorCategory =
 /** Skip or report this file. */
 "input"
@@ -177,10 +292,6 @@ export type TagLibErrorCategory =
 //
 // @public
 export type TagLibErrorCode = keyof TagLibErrorDetails;
-
-// Warnings were encountered during analysis:
-//
-// src/folder-api/album-types.ts:69:33 - (ae-forgotten-export) The symbol "TagLibError" needs to be exported by the entry point folder.d.ts
 
 // (No @packageDocumentation comment for this package)
 

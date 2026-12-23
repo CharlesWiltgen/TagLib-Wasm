@@ -48,12 +48,6 @@ describe("isValidAudioFile", () => {
       false,
     );
   });
-
-  it("should return false for non-existent path", async () => {
-    expect(await isValidAudioFile("/nonexistent/file.mp3")).toStrictEqual(
-      false,
-    );
-  });
 });
 
 describe("clearTags", () => {
@@ -461,14 +455,8 @@ describe("readFormat", () => {
     expect(format).toStrictEqual("WAV");
   });
 
-  it("should throw for invalid data", async () => {
-    let threw = false;
-    try {
-      await readFormat(new Uint8Array([0, 0, 0, 0]));
-    } catch {
-      threw = true;
-    }
-    expect(threw).toStrictEqual(true);
+  it("should give undefined for invalid data", async () => {
+    expect(await readFormat(new Uint8Array([0, 0, 0, 0]))).toBeUndefined();
   });
 });
 

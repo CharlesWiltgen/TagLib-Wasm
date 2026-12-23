@@ -137,6 +137,10 @@ export class WasiToTagLibAdapter implements TagLibModule {
     return openAudioPath(this, wasiPath, displayPath, expectedIdentity);
   }
 
+  fileExtensions(): string {
+    return this.wasi.tl_file_extensions();
+  }
+
   version(): string {
     return this.wasi.tl_version();
   }

@@ -40,7 +40,7 @@ reads their metadata:
 ```typescript
 const result = await scanFolder("/path/to/music", {
   recursive: true, // Scan subdirectories (default: true)
-  extensions: [".mp3", ".flac"], // File types to include (default: common audio formats)
+  extensions: [".mp3", ".flac"], // File types to include (default: every format TagLib reads)
   maxFiles: 1000, // Limit number of files (default: unlimited)
   includeProperties: true, // Include audio properties (default: true)
   continueOnError: true, // Continue if files fail (default: true)

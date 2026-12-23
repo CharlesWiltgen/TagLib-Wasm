@@ -40,6 +40,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { AudioFile } from "../../src/taglib.ts";
 import { TagLib } from "../../src/taglib.ts";
+import { createTagLib } from "../../src/taglib/taglib-class.ts";
 import { loadWasiHost } from "../../src/runtime/wasi-host-loader.ts";
 import { loadTagLibModule } from "../../src/runtime/module-loader.ts";
 import {
@@ -347,7 +348,7 @@ async function benchMemory(): Promise<void> {
     }
 
     const module = await loadTagLibModule({ forceWasmType: "emscripten" });
-    const emscripten = new TagLib(module);
+    const emscripten = createTagLib(module);
     const heapBytes = (): number | undefined =>
       module.wasmMemory?.buffer.byteLength ?? module.HEAPU8?.byteLength;
     console.log("\n=== Wasm resident memory (Emscripten, 85 KB MP3) ===");

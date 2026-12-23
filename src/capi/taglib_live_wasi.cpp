@@ -252,6 +252,13 @@ int tl_set_property_spellings(const uint8_t* data, size_t len) {
     return rc == TL_SUCCESS ? 0 : fail(rc, "malformed spellings table");
 }
 
+/** The extensions of the files that TagLib opens, in small letters, one space between. */
+const char* tl_file_extensions() {
+    static const std::string extensions =
+        TagLib::FileRef::defaultFileExtensions().toString(" ").to8Bit();
+    return extensions.c_str();
+}
+
 int tl_live_handle_count() {
     int count = 0;
     for (const auto& slot : g_liveHandles) {

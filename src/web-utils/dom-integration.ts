@@ -59,13 +59,12 @@ export function displayPicture(
  * Create a download link for a Picture
  *
  * @param picture - Picture object to download
- * @param filename - Suggested filename for download
  * @returns Temporary download URL (remember to revoke it after use)
  *
  * @example
  * ```typescript
  * const pictures = await readPictures("song.mp3");
- * const downloadUrl = createPictureDownloadURL(pictures[0], "cover.jpg");
+ * const downloadUrl = createPictureDownloadURL(pictures[0]);
  *
  * const link = document.createElement('a');
  * link.href = downloadUrl;
@@ -76,10 +75,7 @@ export function displayPicture(
  * URL.revokeObjectURL(downloadUrl);
  * ```
  */
-export function createPictureDownloadURL(
-  picture: Picture,
-  filename: string = "cover",
-): string {
+export function createPictureDownloadURL(picture: Picture): string {
   const data = ensureArrayBufferBacked(picture.data);
   const blob = new Blob([data], { type: picture.mimeType });
   return URL.createObjectURL(blob);

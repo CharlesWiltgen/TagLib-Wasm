@@ -1340,6 +1340,11 @@ EMSCRIPTEN_BINDINGS(taglib) {
                    bytes.size()) == TL_SUCCESS;
     });
 
+    // The extensions of the files that TagLib opens, as tl_file_extensions gives them.
+    function("fileExtensions", +[]() -> std::string {
+        return TagLib::FileRef::defaultFileExtensions().toString(" ").to8Bit();
+    });
+
     // Version information
     function("getVersion", +[]() -> std::string {
         return std::to_string(TAGLIB_MAJOR_VERSION) + "." +

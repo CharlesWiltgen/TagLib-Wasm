@@ -1,5 +1,5 @@
 import { atPath, taglibError } from "../errors/base.ts";
-import type { TagLibModule, WasmModule } from "../wasm.ts";
+import type { TagLibModule } from "../wasm.ts";
 import type {
   AudioFileInput,
   OpenOptions,
@@ -158,18 +158,29 @@ export function openPrivateBufferWithHint(
   );
 }
 
+/** @internal The extensions of the files that TagLib opens, such as "mp3". */
+export function audioFileExtensions(taglib: TagLib): string[] {
+  return moduleOf(taglib).fileExtensions().split(" ");
+}
+
+let instanceWith: (module: TagLibModule) => TagLib;
+
 /**
- * Main TagLib interface for audio metadata operations.
+ * Main TagLib interface for audio metadata operations. {@link TagLib.initialize} makes one.
  */
 export class TagLib {
+  static {
+    instanceWith = (module) => new TagLib(module);
+  }
+
   private readonly module: TagLibModule;
 
-  constructor(module: WasmModule) {
-    this.module = module as TagLibModule;
+  private constructor(module: TagLibModule) {
+    this.module = module;
     if (typeof this.module?.createFileHandle !== "function") {
       throw taglibError(
         "INVALID_ARGUMENT",
-        "new TagLib() takes what loadTagLibModule() resolves. TagLib.initialize() does both",
+        "TagLib has no constructor to call: use await TagLib.initialize()",
         { argument: "module" },
       );
     }
@@ -343,9 +354,7 @@ export class TagLib {
   }
 }
 
-/**
- * Create a TagLib instance from a pre-loaded Wasm module.
- */
-export function createTagLib(module: WasmModule): Promise<TagLib> {
-  return Promise.resolve(new TagLib(module));
+/** @internal A TagLib for a Wasm module that is loaded, for tests. */
+export function createTagLib(module: TagLibModule): TagLib {
+  return instanceWith(module);
 }

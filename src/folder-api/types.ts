@@ -8,25 +8,6 @@ import type { AudioProperties } from "../types.ts";
 
 export type { AudioProperties, ExtendedTag, Tag, TagInput };
 
-export const DEFAULT_AUDIO_EXTENSIONS = [
-  ".mp3",
-  ".m4a",
-  ".mp4",
-  ".flac",
-  ".ogg",
-  ".oga",
-  ".opus",
-  ".wav",
-  ".wv",
-  ".ape",
-  ".mpc",
-  ".tta",
-  ".wma",
-  ".mkv",
-  ".mka",
-  ".webm",
-];
-
 /**
  * Audio dynamics data (ReplayGain and Apple Sound Check)
  */
@@ -66,7 +47,10 @@ export interface AudioFileMetadata {
 export interface FolderScanOptions {
   /** Whether to scan subdirectories recursively (default: true) */
   recursive?: boolean;
-  /** File extensions to include (default: common audio formats) */
+  /**
+   * File extensions to include, in capitals or not (default: those of every format that
+   * TagLib reads)
+   */
   extensions?: string[];
   /** Maximum number of files to process (default: unlimited) */
   maxFiles?: number;

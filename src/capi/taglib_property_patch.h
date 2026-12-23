@@ -87,12 +87,14 @@ namespace taglib_wasm {
 /**
  * One caller property edit: empty values removes matching keys. \a mp4Atom
  * is the exact `----:mean:name` spelling a new MP4 atom for this key takes
- * (iTunNORM), when the caller's key table names one.
+ * (iTunNORM), when the caller's key table names one. \a id3v2Comment is the
+ * description of the ID3v2 comment that holds the key, for a key kept in one.
  */
 struct PropertyEdit {
     std::string key;
     TagLib::StringList values;
     std::string mp4Atom;
+    std::string id3v2Comment;
 };
 
 /** What a property edit did. */
@@ -418,20 +420,26 @@ inline void apply_tag_map_delta(TagLib::Tag* tag,
     if (merged != before) tag->setProperties(merged);
 }
 
+/** Where the new values of some keys go, by the names a property edit gives. */
+struct EditPlaces {
+    Mp4AtomNames mp4Atoms;
+    Id3v2CommentNames id3v2Comments;
+};
+
 /**
  * Apply \a delta to one tag through that tag's own API. \a current is the
  * file's read before the edit.
  */
 inline void apply_tag_delta(TagLib::Tag* tag, const TagLib::PropertyMap& delta,
                             const TagLib::PropertyMap& current,
-                            const Mp4AtomNames& mp4Atoms) {
+                            const EditPlaces& places) {
     if (delta.isEmpty()) return;
     if (auto* mp4 = dynamic_cast<TagLib::MP4::Tag*>(tag)) {
-        apply_mp4_delta(mp4, delta, mp4Atoms);
+        apply_mp4_delta(mp4, delta, places.mp4Atoms);
     } else if (auto* asf = dynamic_cast<TagLib::ASF::Tag*>(tag)) {
         apply_asf_delta(asf, delta);
     } else if (auto* v2 = dynamic_cast<TagLib::ID3v2::Tag*>(tag)) {
-        apply_id3v2_delta(v2, delta);
+        apply_id3v2_delta(v2, delta, places.id3v2Comments);
     } else if (auto* v1 = dynamic_cast<TagLib::ID3v1::Tag*>(tag)) {
         apply_id3v1_delta(v1, delta);
     } else if (auto* ape = dynamic_cast<TagLib::APE::Tag*>(tag)) {
@@ -884,14 +892,17 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
     const PropertySpellings& spellings = property_spellings();
     const TagLib::PropertyMap current = read_properties(file);
     TagLib::PropertyMap delta;
-    Mp4AtomNames mp4Atoms;
+    EditPlaces places;
     std::map<TagLib::String, std::string> spelled;
     for (const auto& edit : edits) {
         if (edit.key.empty()) continue;
         const TagLib::String key(edit.key, TagLib::String::UTF8);
         delta[key] = edit.values;
         spelled[key.upper()] = edit.key;
-        if (!edit.mp4Atom.empty()) mp4Atoms[key.upper()] = edit.mp4Atom;
+        if (!edit.mp4Atom.empty()) places.mp4Atoms[key.upper()] = edit.mp4Atom;
+        if (!edit.id3v2Comment.empty()) {
+            places.id3v2Comments[key.upper()] = edit.id3v2Comment;
+        }
     }
     TagLib::StringList notStored = resolve_pair_conflicts(delta, current, spellings);
     const PartedEdit edit = part_edit(delta, current);
@@ -933,7 +944,7 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
     });
     const auto before = sets ? std::vector<TagContent>() : contents_of(targets);
     for (const auto& [tag, tagDelta] : writes) {
-        apply_tag_delta(tag, tagDelta, dated, mp4Atoms);
+        apply_tag_delta(tag, tagDelta, dated, places);
     }
     outcome.changed = sets || contents_of(targets) != before;
     return outcome;

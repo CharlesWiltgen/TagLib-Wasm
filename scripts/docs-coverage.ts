@@ -34,7 +34,6 @@ const SKIP_DIRS = new Set(["node_modules", ".vitepress", "dist", "cache"]);
  * short and justified — prefer documenting an export over allowlisting it.
  */
 const ALLOWLIST = new Set<string>([
-  "AudioFileImpl", // impl class behind the public AudioFile interface
   "PICTURE_TYPE_NAMES", // internal id<->name lookup tables
   "PICTURE_TYPE_VALUES",
   "BITRATE_CONTROL_MODE_NAMES",

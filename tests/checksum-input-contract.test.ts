@@ -22,11 +22,11 @@ import { join, resolve } from "node:path";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { expectRejects } from "./_assert-helpers.ts";
 import type { AudioFileInput } from "../src/types.ts";
-import type { WasmModule } from "../src/wasm.ts";
 import type { AudioFile } from "../src/taglib/index.ts";
 import type { TagLibError } from "../src/errors.ts";
 import { readMediaChecksum, setBufferMode } from "../src/simple/index.ts";
 import { TagLib } from "../src/taglib.ts";
+import { createTagLib } from "../src/taglib/taglib-class.ts";
 import { loadUnifiedTagLibModule } from "../src/runtime/unified-loader/index.ts";
 import { HAS_WASI } from "./backend-adapter.ts";
 
@@ -642,7 +642,7 @@ describe("a path outside every preopen", () => {
       });
       const adapter = new WasiToTagLibAdapter(wasi);
       (adapter as { isWasi?: boolean }).isWasi = true;
-      const instance = new TagLib(adapter);
+      const instance = createTagLib(adapter);
 
       await expectRejects(
         () => instance.open("/outside/nothing.mp3"),

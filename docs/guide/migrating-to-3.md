@@ -41,6 +41,9 @@ has the 3.0 API, recipes and common mistakes in one file. It is in the npm packa
 | `getProperty("compilation")` used as a boolean                                                    | [Compare the text with `"1"`](#smaller-changes-of-types)                          |
 | `appleGaplessInfo` in `applyTags()`                                                               | [`file.setProperty("appleGaplessInfo", value)`](#smaller-changes-of-types)        |
 | `id3v2Frames` of a tag                                                                            | [`file.getId3v2Frames()`](#smaller-changes-of-types)                              |
+| `loadTagLibModule()`, `createTagLib()` or `new TagLib()`                                          | [`TagLib.initialize(options)`](#smaller-changes-of-types)                         |
+| `AudioFileImpl`, `TagLibModule`, `WasmModule`                                                     | [`AudioFile`, `TagLib`](#smaller-changes-of-types)                                |
+| A second argument of `createPictureDownloadURL()`                                                 | [Leave it out](#smaller-changes-of-types)                                         |
 
 | Search for                                                                         | Change to                                                                                               |
 | ---------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
@@ -60,6 +63,10 @@ has the 3.0 API, recipes and common mistakes in one file. It is in the npm packa
 | `tag().title ?? "none"`                                                            | [`tag().title \|\| "none"`](#smaller-changes-at-run-time)                                               |
 | `tag().artist`, `title`, `album`, `genre` or `comment` compared with one value     | [`getProperty("artist")`, a list](#smaller-changes-at-run-time)                                         |
 | A test that "changes" a file by writing the value it has                           | [Write another value](#save-never-returns-false)                                                        |
+| `catch` around `readFormat()`                                                      | [A check for `undefined`](#questions-about-a-file-have-an-answer-or-an-error)                           |
+| `isValidAudioFile()` for a path that may not exist                                 | [`try` and `catch`](#questions-about-a-file-have-an-answer-or-an-error)                                 |
+| `scanFolder()` without `extensions`                                                | [Expect more files](#smaller-changes-at-run-time)                                                       |
+| `"COMMENT:ITUNNORM"` or `"COMMENT:ITUNSMPB"` from `properties()`                   | [`appleSoundCheck`, `appleGaplessInfo`](#smaller-changes-at-run-time)                                   |
 | `ITRK`, `involvedPeople` or `producer` from `PROPERTIES` or `FormatMappings`       | [The new names](#smaller-changes-at-run-time)                                                           |
 
 The rest of this page explains each change, first what the compiler finds, then what behaves
@@ -186,6 +193,12 @@ of your own callback: its result is a `BatchResult<void, Error>`.
 - **`appleGaplessInfo`** – It is no field for `applyTags()` any more, because it describes the
   audio of one file. Write it with `file.setProperty("appleGaplessInfo", value)`.
 - **`ExtendedTag.id3v2Frames`** – It is gone. It was never filled. Use `getId3v2Frames()`.
+- **`loadTagLibModule()`, `createTagLib()` and `new TagLib()`** – They are gone.
+  `TagLib.initialize()` does all of it and takes the same options, such as `wasmBinary`.
+- **`AudioFileImpl`, `TagLibModule` and `WasmModule`** – These types described the inside of
+  TagLib-Wasm. Use `AudioFile` and `TagLib`.
+- **`createPictureDownloadURL(picture)`** – It takes no file name. It never used one: set
+  `link.download`.
 
 ## What behaves differently
 
@@ -245,6 +258,22 @@ import { exportCoverArt } from "taglib-wasm";
 
 const picture = await exportCoverArt("song.mp3", "cover.jpg");
 if (picture === undefined) console.log("The song has no cover");
+```
+
+### Questions about a file have an answer, or an error
+
+`readFormat()` resolves to `undefined` when the content is no audio, as documented. In 2.x,
+it threw. `isValidAudioFile()` still resolves to `false` for such a file, but it no longer
+says so about a file that it could not read: a missing file, one without permission, and a
+Wasm module that does not start all throw.
+
+```typescript
+// 3.0
+try {
+  if (await isValidAudioFile(path)) await index(path);
+} catch (error) {
+  if (!isTagLibError(error, "FILE_NOT_FOUND")) throw error;
+}
 ```
 
 ### `save()` never returns `false`
@@ -318,6 +347,14 @@ it. So a file can show an artist or a cover that 2.x did not. See
   `0`, as before at run time, so `tag().title ?? "none"` needs `||`.
 - **`readProperties()`, on the WASI backend** – It gives `bitrateMode`, as on the Emscripten
   backend.
+- **`scanFolder()` and the other functions for folders** – Without `extensions`, they include
+  the files of every format that TagLib reads. In 2.x, they left out audiobooks (`.m4b`), AIFF,
+  AAC, DSD and others without a word.
+- **Sound Check and gapless data in an MP3** – `appleSoundCheck` and `appleGaplessInfo` are
+  read from the comments where iTunes keeps them, and written there. In 2.x, they went to a
+  `TXXX` frame, which iTunes does not use for them. Such a frame is still read, and writing
+  another value moves it. To move an unchanged value, call `removeProperty()` before
+  `setProperty()`.
 - **`clearTags()`** – It leaves what the file says about its own audio, such as the data for
   gapless playback.
 - **`PROPERTIES` and `FormatMappings`** – The track number of a WAV is `IPRT`, no longer `ITRK`.

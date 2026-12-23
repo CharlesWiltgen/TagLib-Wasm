@@ -39,7 +39,7 @@ export type {
   TypedAudioFile,
 } from "./taglib/audio-file-interface.ts";
 export type { Id3v1SaveMode, SaveOptions } from "./types/save-options.ts";
-export { AudioFileImpl, createTagLib, TagLib } from "./taglib.ts";
+export { TagLib } from "./taglib.ts";
 export type { MutableTag } from "./taglib.ts";
 export { isNamedAudioInput } from "./types/audio-formats.ts";
 
@@ -229,7 +229,5 @@ export type { NormalizedRating, PopmRating } from "./utils/rating.ts";
 // BWF `bext` chunk codec — for working with raw bext bytes without a file handle
 export * as bwf from "./bwf/bext.ts";
 
-// Wasm module types and loader
-export type { TagLibModule, WasmModule } from "./wasm.ts";
+// How TagLib.initialize() finds the Wasm file
 export type { LoadTagLibOptions } from "./runtime/loader-types.ts";
-export { loadTagLibModule } from "./runtime/module-loader.ts";

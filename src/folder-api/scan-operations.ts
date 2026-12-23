@@ -4,6 +4,7 @@
 
 import { unexpectedError } from "../errors/unexpected-error.ts";
 import type { TagLib } from "../taglib.ts";
+import { audioFileExtensions } from "../taglib/taglib-class.ts";
 import { getTagLib } from "../simple/config.ts";
 import { type ScanFile, walkDirectory } from "./directory-walker.ts";
 import { processBatch, processFileWithTagLib } from "./file-processors.ts";
@@ -89,7 +90,12 @@ export async function scanFolder(
 
   const files: ScanFile[] = [];
 
-  for await (const file of walkDirectory(folderPath, options)) {
+  const audioExtensions = async () => audioFileExtensions(await getTagLib());
+  for await (const file of walkDirectory(
+    folderPath,
+    options,
+    audioExtensions,
+  )) {
     signal?.throwIfAborted();
     files.push(file);
     if (files.length >= maxFiles) break;

@@ -13,7 +13,7 @@
  * - MP4: Freeform atoms with com.apple.iTunes:replaygain_* naming
  *
  * Apple Sound Check:
- * - MP3: TXXX frame with "iTunNORM" description
+ * - MP3: COMM (comment) frame with "iTunNORM" description
  * - FLAC/OGG: ITUNNORM Vorbis comment
  * - MP4: ----:com.apple.iTunes:iTunNORM atom
  */
@@ -219,7 +219,7 @@ function showNormalizationMappingTable() {
     "├─────────────────┼──────────────────────────────────────┼─────────────────────┼──────────────────────────────────────┤",
   );
   console.log(
-    "│ Sound Check     │ TXXX:iTunNORM                       │ ITUNNORM            │ ----:com.apple.iTunes:iTunNORM      │",
+    "│ Sound Check     │ COMM:iTunNORM                       │ ITUNNORM            │ ----:com.apple.iTunes:iTunNORM      │",
   );
   console.log(
     "└─────────────────┴──────────────────────────────────────┴─────────────────────┴──────────────────────────────────────┘",
