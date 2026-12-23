@@ -1,4 +1,5 @@
 import { defineConfig } from "vitepress";
+import { version } from "../../package.json";
 
 export default defineConfig({
   lang: "en-US",
@@ -17,6 +18,8 @@ export default defineConfig({
   cleanUrls: true,
 
   themeConfig: {
+    // Shows the notice in theme/Layout.vue; a stable version shows none.
+    prerelease: version.includes("-") ? version : undefined,
     logo: undefined,
     siteTitle: "TagLib-Wasm",
 

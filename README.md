@@ -52,6 +52,10 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
 
 ## Installation
 
+> **Beta:** This README describes 3.0. A plain install gives 2.x, where some of these
+> samples do not work. For 3.0, use `taglib-wasm@beta` in place of `taglib-wasm`, or
+> `jsr:@charlesw/taglib-wasm@^3.0.0-beta.1` from JSR.
+
 ### Node.js
 
 ```bash

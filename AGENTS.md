@@ -7,6 +7,9 @@ Code written for 2.x: read [Migrating from 2.x to 3.0](docs/guide/migrating-to-3
 
 ## Install
 
+> **Beta:** This file describes 3.0. A plain install gives 2.x. For 3.0, use
+> `taglib-wasm@beta` in place of `taglib-wasm`, or `jsr:@charlesw/taglib-wasm@^3.0.0-beta.1`.
+
 ```text
 npm install taglib-wasm           # Node.js / Bun
 import ... from "npm:taglib-wasm"  # Deno (npm specifier)
