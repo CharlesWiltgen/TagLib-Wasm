@@ -11,11 +11,8 @@ cd "$ROOT"
 
 # (a) The top-level entry set of package.json `files` is pinned. A new
 # top-level entry (a vendored subtree, a stray build dir) must be a deliberate
-# edit here too — that is the point. Keep it equal to what the Publish
-# workflow's "Prepare publish directory" steps copy: `dist/` plus
-# package.json, README.md, LICENSE, NOTICE, AGENTS.md and the migration guide. A `files` entry that the workflow
-# does not stage ships in `npm pack` but never in the published package, which makes
-# every local tarball test a test of the wrong artifact.
+# edit here too — that is the point. `files` is the one list of what is
+# published: the Publish workflow stages the package with `npm pack`.
 EXPECTED="$(printf '%s\n' \
   'AGENTS.md' 'LICENSE' 'NOTICE' 'README.md' 'dist/**/*' \
   'docs/guide/migrating-to-3.md' 'legal/COPYING.LGPL' | LC_ALL=C sort)"
@@ -45,11 +42,8 @@ if [ -n "$STRAY" ]; then
   exit 1
 fi
 
-# (c) The packed set is exactly what the publish workflow stages: everything
-# under dist/ plus package.json, README.md, LICENSE, NOTICE, AGENTS.md and the migration guide. This is the half (a)
-# cannot see: (a) pins the allowlist text, this pins the resulting file set, so
-# an entry that makes `npm pack` ship files the workflow never copies fails
-# here instead of shipping a tarball nobody tested.
+# (c) The packed set is dist/ plus these files. (a) pins the allowlist text, and
+# this pins the file set that results from it.
 OUTSIDE="$(printf '%s' "$PACK" | node -e '
   let s = "";
   process.stdin.on("data", (d) => (s += d)).on("end", () => {
@@ -69,9 +63,9 @@ OUTSIDE="$(printf '%s' "$PACK" | node -e '
   });
 ')"
 if [ -n "$OUTSIDE" ]; then
-  echo "::error::npm tarball ships files the Publish workflow does not stage:"
+  echo "::error::npm tarball ships files that are not expected:"
   printf '%s\n' "$OUTSIDE"
-  echo "Add them to the Prepare publish directory steps of publish-everywhere.yml too, or drop them from package.json files."
+  echo "Add them to the list above if intentional, or drop them from package.json files."
   exit 1
 fi
 

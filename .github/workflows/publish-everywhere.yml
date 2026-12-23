@@ -370,6 +370,27 @@ jobs:
           fi
           echo "✅ artifacts verified (WASI ${WASI_SIZE} bytes)"
 
+      - name: Stage the npm package
+        if: steps.check.outputs.should-publish == 'true'
+        # What npm packs by package.json `files` is the package. It is made here
+        # once, and each publish job gets it finished: a job that copied files
+        # itself needed a list of its own, and a checkout to copy them from.
+        run: |
+          TARBALL=$(npm pack --ignore-scripts --silent)
+          mkdir publish-dir
+          tar -xzf "$TARBALL" -C publish-dir --strip-components=1
+          rm "$TARBALL"
+          ls -la publish-dir publish-dir/dist
+
+      - name: Upload the npm package
+        if: steps.check.outputs.should-publish == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: publish-dir
+          if-no-files-found: error
+          retention-days: 1
+
       - name: Upload build artifacts
         if: steps.check.outputs.should-publish == 'true'
         uses: actions/upload-artifact@v7
@@ -513,12 +534,8 @@ jobs:
     steps:
       # The pre-publish verification below runs this commit's
       # scripts/verify-published.mjs and reads a fixture from tests/test-files,
-      # so the repository has to be here. The artifact then lands ON TOP of the
-      # checkout: it overwrites package.json, README.md, LICENSE and NOTICE
-      # (its copies are the publish inputs) and adds dist/. That is only correct
-      # because the
-      # artifact was built from this same SHA — which is exactly why the
-      # verification below also checks the staged version.
+      # so the repository has to be here. The package itself is in publish-dir,
+      # built from this same SHA; the verification also checks its version.
       - uses: actions/checkout@v7
 
       # No project dependency install in this job, so no pnpm store cache: npm
@@ -529,25 +546,11 @@ jobs:
           node-version: "24.23.0"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Download build artifacts
+      - name: Download the npm package
         uses: actions/download-artifact@v8
         with:
-          name: build-artifacts
-          path: .
-
-      - name: Prepare publish directory
-        run: |
-          # Create a clean directory with only files to publish
-          mkdir -p publish-dir
-          cp -r dist publish-dir/
-          cp package.json README.md AGENTS.md LICENSE NOTICE publish-dir/
-          cp -r legal publish-dir/
-          cp --parents docs/guide/migrating-to-3.md publish-dir/
-          cd publish-dir
-          echo "Contents of publish directory:"
-          ls -la
-          echo "Contents of dist:"
-          ls -la dist/
+          name: npm-package
+          path: publish-dir
 
       - name: Determine NPM tag
         id: npm-tag
@@ -700,20 +703,11 @@ jobs:
           node-version: "24.23.0"
           registry-url: "https://npm.pkg.github.com"
 
-      - name: Download build artifacts
+      - name: Download the npm package
         uses: actions/download-artifact@v8
         with:
-          name: build-artifacts
-          path: .
-
-      - name: Prepare publish directory
-        run: |
-          # Create a clean directory with only files to publish
-          mkdir -p publish-dir
-          cp -r dist publish-dir/
-          cp package.json README.md AGENTS.md LICENSE NOTICE publish-dir/
-          cp -r legal publish-dir/
-          cp --parents docs/guide/migrating-to-3.md publish-dir/
+          name: npm-package
+          path: publish-dir
 
       - name: Update package.json for GitHub
         run: |

@@ -851,12 +851,9 @@ dependency — that pass the test suite but break the published package.
 compiled TagLib in the Wasm binaries.)
 `package.json` `files` (plus npm's own auto-includes) decides what the
 registry receives; `scripts/check-package-files.sh` pins that allowlist _and_ the
-packed file set, and the Publish workflow's "Prepare publish directory" steps
-must stage every one of those files. Staging extras is harmless — npm filters
-them at pack time — but _omitting_ one is silent, which is why
-`scripts/verify-published.mjs` asserts the installed tree carries them and why
-the build-artifacts upload lists the same set. When those agree, `npm pack`
-produces exactly the published artifact, which is what makes local install tests
+packed file set. The Publish workflow stages the package once, with `npm pack`, and
+hands it finished to both npm publish jobs, so `npm pack` produces exactly the
+published artifact, which is what makes local install tests
 meaningful. `node scripts/verify-published.mjs <dir|tarball|version> [version]`
 runs the artifact probes (both wasm backends under Node, plus path-mode reads and
 the shipped-Wasm resolver under Deno); the Publish workflow runs it on
