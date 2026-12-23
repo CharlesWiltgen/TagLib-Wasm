@@ -10,7 +10,8 @@ import type {
   WasiFileHandle,
   WasiOpenOptions,
 } from "./wasi-fs-provider.ts";
-import { FileOperationError } from "../errors/classes.ts";
+import { identityFromStat } from "../utils/file-identity.ts";
+import { openNodeFd } from "../utils/node-fs.ts";
 
 type NodeFs = typeof import("node:fs");
 
@@ -25,6 +26,7 @@ function createNodeFileHandle(fs: NodeFs, fd: number): WasiFileHandle {
   let position = 0;
 
   return {
+    identity: () => identityFromStat(fs.fstatSync(fd, { bigint: true })),
     readSync(target: Uint8Array): number | null {
       const n = fs.readSync(fd, target, 0, target.length, position);
       if (n === 0) return null;
@@ -51,7 +53,7 @@ function createNodeFileHandle(fs: NodeFs, fd: number): WasiFileHandle {
         next = stat.size + offset;
       }
       if (next < 0) {
-        throw new FileOperationError("read", `Invalid seek position: ${next}`);
+        throw new RangeError(`Invalid seek position: ${next}`);
       }
       position = next;
       return position;
@@ -71,15 +73,11 @@ export async function createNodeFsProvider(): Promise<FileSystemProvider> {
 
   return {
     openSync(path: string, options: WasiOpenOptions): WasiFileHandle {
-      const flags = mapOpenFlags(options);
-      const fd = fs.openSync(path, flags);
+      const fd = openNodeFd(fs, path, mapOpenFlags(options));
       return createNodeFileHandle(fs, fd);
     },
     async readFile(path: string): Promise<Uint8Array> {
       return new Uint8Array(await fsp.readFile(path));
-    },
-    isNotFoundError(error: unknown): boolean {
-      return (error as NodeJS.ErrnoException)?.code === "ENOENT";
     },
   };
 }

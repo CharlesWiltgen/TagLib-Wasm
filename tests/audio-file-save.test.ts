@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
-import { FileOperationError } from "../src/errors.ts";
 import type { FileHandle, RawLyrics } from "../src/wasm.ts";
 import type { UnsyncedLyrics } from "../src/constants/complex-properties.ts";
 import { mergeTagUpdates } from "../src/utils/tag-mapping.ts";
@@ -23,7 +22,7 @@ beforeAll(async () => {
 afterAll(cleanupTempFiles);
 
 describe("AudioFileImpl.save()", () => {
-  it("should throw FileOperationError on partially-loaded file", async () => {
+  it("should refuse a partially loaded file", async () => {
     const file = await taglib.open(FIXTURE_PATH.mp3, {
       partial: true,
       maxHeaderSize: 4096,
@@ -32,8 +31,8 @@ describe("AudioFileImpl.save()", () => {
     try {
       expectThrows(
         () => file.save(),
-        FileOperationError,
-        "Cannot save partially loaded file",
+        "SAVE_REFUSED",
+        "The file was opened in part",
       );
     } finally {
       file.dispose();
@@ -108,6 +107,62 @@ describe("repeated save() (taglib-acyi)", () => {
   }
 });
 
+describe("rendered-representation settlement", () => {
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] MOD title truncation is reflected by the live handle after save`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open({
+        name: "fixture.mod",
+        data: new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
+      });
+      const longTitle = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      let afterSave: string | undefined;
+      let saved: Uint8Array;
+      try {
+        file.tag().setTitle(longTitle);
+        expect(file.save()).toStrictEqual(true);
+        afterSave = file.tag().title;
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await tl.open({ name: "fixture.mod", data: saved });
+      try {
+        const rendered = reopened.tag().title;
+        expect(rendered, `${backend}: rendered 20-byte title`).toStrictEqual(
+          longTitle.slice(0, 20),
+        );
+        expect(
+          afterSave,
+          `${backend}: handle reports the rendered representation`,
+        ).toStrictEqual(rendered);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] a retained tag() facade reads the rendered representation after save`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open({
+        name: "fixture.mod",
+        data: new Uint8Array(await readFile("lib/taglib/tests/data/test.mod")),
+      });
+      const longTitle = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+      const retained = file.tag();
+      try {
+        retained.setTitle(longTitle);
+        expect(file.save()).toStrictEqual(true);
+        expect(
+          retained.title,
+          `${backend}: retained facade reports the rendered title`,
+        ).toStrictEqual(longTitle.slice(0, 20));
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});
+
 describe("AudioFileImpl.getFileBuffer()", () => {
   it("should return valid buffer after opening a file", async () => {
     const originalBuffer = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
@@ -136,12 +191,9 @@ describe("AudioFileImpl.getFileBuffer()", () => {
     }
   });
 
-  // Regression: taglib-0sv — WASI path-mode swallowed disk-read failures
-  // (ENOENT after the source vanished) into an EMPTY buffer, which docs tell
-  // consumers to write back to disk — truncating their file. Read failures
-  // must throw; Emscripten holds the bytes in memory, so deletion of the
-  // source is irrelevant there. Same scenario on both backends (parity).
-  it("surfaces disk-read failures instead of returning an empty buffer (taglib-0sv)", async () => {
+  // An empty buffer, written back to disk, would truncate the file (taglib-0sv). The WASI
+  // backend reads the file where it is, and has it open, as Emscripten has its bytes.
+  it("gives the bytes of a file whose path is gone", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     for (const backend of ["wasi", "emscripten"] as const) {
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -151,19 +203,7 @@ describe("AudioFileImpl.getFileBuffer()", () => {
         const file = await tl.open(srcPath);
         try {
           await rm(srcPath); // source vanishes after open
-          if (backend === "wasi") {
-            expectThrows(
-              () => file.getFileBuffer(),
-              FileOperationError,
-              srcPath,
-            );
-          } else {
-            const buf = file.getFileBuffer();
-            expect(
-              buf.length > 0,
-              "emscripten must serve in-memory bytes",
-            ).toBeTruthy();
-          }
+          expect(Buffer.compare(file.getFileBuffer(), original)).toBe(0);
         } finally {
           file.dispose();
         }
@@ -211,14 +251,14 @@ describe("AudioFileImpl.getFileBuffer()", () => {
 });
 
 describe("AudioFileImpl.saveToFile()", () => {
-  it("should throw FileOperationError when no path is available", async () => {
+  it("should throw a coded error when no path is available", async () => {
     const buffer = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     const file = await taglib.open(new Uint8Array(buffer));
     try {
       await expectRejects(
         () => file.saveToFile(),
-        FileOperationError,
-        "No file path available",
+        "SAVE_REFUSED",
+        "needs a path",
       );
     } finally {
       file.dispose();
@@ -242,6 +282,34 @@ describe("AudioFileImpl.saveToFile()", () => {
       expect(saved.length > 0).toBeTruthy();
     } finally {
       file.dispose();
+      await rm(tmpPath).catch(() => {});
+    }
+  });
+
+  it("should save partially-loaded file to disk in place", async () => {
+    // A partial handle can only be published over its own source: any other
+    // destination needs the middle bytes it deliberately never loaded.
+    const tmpPath = await createTempFile(".mp3");
+    await writeFile(tmpPath, new Uint8Array(await readFile(FIXTURE_PATH.mp3)));
+    const file = await taglib.open(tmpPath, {
+      partial: true,
+      maxHeaderSize: 4096,
+      maxFooterSize: 1024,
+    });
+    try {
+      file.tag().setTitle("Partial Save Test");
+      await file.saveToFile();
+    } finally {
+      file.dispose();
+    }
+    try {
+      const reopened = await taglib.open(
+        new Uint8Array(await readFile(tmpPath)),
+      );
+      const title = reopened.tag().title;
+      reopened.dispose();
+      expect(title).toStrictEqual("Partial Save Test");
+    } finally {
       await rm(tmpPath).catch(() => {});
     }
   });
@@ -319,10 +387,8 @@ describe("AudioFileImpl.saveToFile()", () => {
     expect(got.emscripten).toStrictEqual(expected);
   });
 
-  // Regression: the Task 4 MP4 lyric filter must not apply to other formats.
-  // Emscripten used to keep empty lyric entries in the live read on MP3/FLAC
-  // (WASI still does); filtering them out there changed the read surface.
-  it("keeps empty lyric texts in the live read on non-MP4 files", async () => {
+  // Lyrics ride the property map, which holds no empty value in any format.
+  it("leaves out an empty lyric text on both backends, as in MP4", async () => {
     const got: Record<string, string[]> = {};
     for (const backend of ["wasi", "emscripten"] as const) {
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -337,7 +403,7 @@ describe("AudioFileImpl.saveToFile()", () => {
       got[backend] = handle.getLyrics().map((lyric) => lyric.text);
       file.dispose();
     }
-    expect(got).toStrictEqual({ wasi: ["a", ""], emscripten: ["a", ""] });
+    expect(got).toStrictEqual({ wasi: ["a"], emscripten: ["a"] });
   });
 
   // Regression: taglib-eyp — lyrics are a structured field surfaced through the
@@ -368,6 +434,38 @@ describe("AudioFileImpl.saveToFile()", () => {
     // Retrievable the SAME WAY and with the SAME result on both backends.
     expect(got.wasi).toStrictEqual([{ text: "Verse one" }]);
     expect(got.emscripten).toStrictEqual(got.wasi);
+  });
+
+  // `setLyrics([])` is a clear, not an omitted key. Emscripten rebuilt the
+  // whole PropertyMap and handed it to a delta primitive where an absent key
+  // means "unchanged", so the lyrics survived the clear.
+  it("setLyrics([]) clears existing lyrics on both backends", async () => {
+    for (const backend of ["wasi", "emscripten"] as const) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seedFile = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      seedFile.setLyrics([{ text: "old lyric" }]);
+      expect(seedFile.save()).toStrictEqual(true);
+      const seeded = seedFile.getFileBuffer();
+      seedFile.dispose();
+
+      const file = await tl.open(seeded);
+      file.setLyrics([]);
+      expect(file.save()).toStrictEqual(true);
+      const cleared = file.getFileBuffer();
+      file.dispose();
+
+      const reopened = await tl.open(cleared);
+      try {
+        expect(
+          reopened.getLyrics(),
+          `${backend}: the clear must remove the lyrics`,
+        ).toStrictEqual([]);
+      } finally {
+        reopened.dispose();
+      }
+    }
   });
 
   // Regression GUARD: taglib-eyp — applyTags/updateFile do a text-only
@@ -528,9 +626,9 @@ describe("AudioFileImpl.saveToFile()", () => {
     }
   });
 
-  // The WASI save-as reconstruct (path-mode → fresh full handle) must also carry
-  // lyrics; the EXTRA_FIELDS registry copies them via get/setLyrics.
-  it("[wasi] lyrics survive a save-as reconstruct (taglib-gq9)", async () => {
+  // A WASI save-as saves the same live object into private bytes, so lyrics
+  // ride the ordinary LYRICS property.
+  it("[wasi] lyrics survive a save-as (taglib-gq9)", async () => {
     const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
     const srcPath = await createTempFile(".mp3");
     const out = await createTempFile(".mp3");
@@ -541,7 +639,7 @@ describe("AudioFileImpl.saveToFile()", () => {
     try {
       const file = await wasi.open(srcPath); // WASI path-mode
       (file as unknown as { handle: FileHandle }).handle.setLyrics(expected);
-      await file.saveToFile(out); // save-as → reconstruct
+      await file.saveToFile(out); // save-as: detach + same live save
       file.dispose();
 
       const reopened = await wasi.open(new Uint8Array(await readFile(out)));
@@ -593,8 +691,7 @@ describe("AudioFileImpl.saveToFile()", () => {
     }
   });
 
-  // Regression: the save-as reconstruct must preserve the user's MP4 chapter
-  // style (it derives it from RawChapter.source, stamped by setChapters) rather
+  // Regression: the save-as must preserve the user's MP4 chapter style rather
   // than silently downgrading nero/both to quicktime.
   it("[wasi] save-as preserves MP4 chapters and their nero style", async () => {
     const wasi = await TagLib.initialize({ forceWasmType: "wasi" });
@@ -606,7 +703,7 @@ describe("AudioFileImpl.saveToFile()", () => {
       file.setChapters([{ startTimeMs: 0, title: "Intro" }], {
         mp4ChapterStyle: "nero",
       });
-      await file.saveToFile(out); // save-as → reconstruct
+      await file.saveToFile(out); // save-as: detach + same live save
       file.dispose();
 
       const g = await wasi.open(new Uint8Array(await readFile(out)));
@@ -647,8 +744,52 @@ describe("AudioFileImpl.saveToFile()", () => {
 });
 
 // Parity: taglib-0iq — the Emscripten full-load saveToFile path (open a full
-// buffer -> edit -> saveToFile(target)) had no dedicated test; only the
-// partial-load reconstruct and the WASI path-mode "save as" were covered.
+// buffer -> edit -> saveToFile(target)) had no dedicated test; only partial-load
+// saves and the WASI path-mode "save as" were covered.
+// Main's atom-edit-log cases checked that a save-as never consumed the edit;
+// on the live object the edit must simply reach every later saveToFile().
+describe("an edit reaches every later saveToFile()", () => {
+  for (const backend of ["wasi", "emscripten"] as const) {
+    for (const via of ["buffer", "path"] as const) {
+      it(`[${backend}] ${via}: two saveToFile() calls both carry one edit`, async () => {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const source = await createTempFile(".mp3");
+        const first = await createTempFile(".mp3");
+        const second = await createTempFile(".mp3");
+        try {
+          const bytes = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+          await writeFile(source, bytes);
+          const file = await tl.open(via === "path" ? source : bytes);
+          try {
+            file.tag().setTitle("Saved Twice");
+            await file.saveToFile(first);
+            await file.saveToFile(second);
+          } finally {
+            file.dispose();
+          }
+          for (const target of [first, second]) {
+            const reopened = await tl.open(
+              new Uint8Array(await readFile(target)),
+            );
+            try {
+              expect(
+                reopened.tag().title,
+                `${backend}: ${target}`,
+              ).toStrictEqual("Saved Twice");
+            } finally {
+              reopened.dispose();
+            }
+          }
+        } finally {
+          for (const path of [source, first, second]) {
+            await rm(path).catch(() => {});
+          }
+        }
+      });
+    }
+  }
+});
+
 describe("AudioFileImpl.saveToFile() full-load (taglib-0iq)", () => {
   it("[emscripten] writes a full-load edit to the target path", async () => {
     const emsc = await TagLib.initialize({ forceWasmType: "emscripten" });
@@ -861,10 +1002,30 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
-  // A WASI path-mode save-as and a partial-load save rebuild the file on a
-  // fresh handle, copying the editing handle's extra state onto it: a copied
-  // channel is re-applied, so only changed channels may be copied.
-  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+  // A save-as saves the SAME live object (path-backed through private bytes on
+  // WASI; buffer-backed on Emscripten) or, for a partial handle, replays its
+  // recorded edits onto a fresh full handle, so an untouched channel is never
+  // damaged.
+  const SAVE_AS_VIAS = [
+    "path-mode save-as",
+    "full-load save-as",
+    "partial-load save",
+  ] as const;
+  const openSaveAs = async (
+    via: (typeof SAVE_AS_VIAS)[number],
+    tl: TagLib,
+    seeded: Uint8Array,
+    sourcePath: string,
+  ) => {
+    if (via === "path-mode save-as") return tl.open(sourcePath);
+    if (via === "full-load save-as") return tl.open(seeded.slice());
+    return tl.open(new File([seeded.slice()], "seeded.flac"), {
+      partial: true,
+      maxHeaderSize: 4096,
+      maxFooterSize: 1024,
+    });
+  };
+  for (const via of SAVE_AS_VIAS) {
     it(`a ${via} keeps untouched FLAC picture dimensions on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -873,16 +1034,16 @@ describe("save() leaves untouched structured channels intact", () => {
       await writeFile(sourcePath, seeded);
       for (const backend of BACKENDS) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file =
-          via === "path-mode save-as"
-            ? await tl.open(sourcePath)
-            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
-                partial: true,
-                maxHeaderSize: 4096,
-                maxFooterSize: 1024,
-              });
+        const file = await openSaveAs(via, tl, seeded, sourcePath);
         const targetPath = await createTempFile(".flac");
         try {
+          if (via === "partial-load save") {
+            expectThrows(
+              () => file.getFileBuffer(),
+              "INVALID_ARGUMENT",
+              "the start and the end",
+            );
+          }
           file.tag().setTitle("title only");
           await file.saveToFile(targetPath);
         } finally {
@@ -897,7 +1058,7 @@ describe("save() leaves untouched structured channels intact", () => {
     });
   }
 
-  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+  for (const via of SAVE_AS_VIAS) {
     it(`a ${via} carries a picture the caller added on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -906,16 +1067,16 @@ describe("save() leaves untouched structured channels intact", () => {
       await writeFile(sourcePath, seeded);
       for (const backend of BACKENDS) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file =
-          via === "path-mode save-as"
-            ? await tl.open(sourcePath)
-            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
-                partial: true,
-                maxHeaderSize: 4096,
-                maxFooterSize: 1024,
-              });
+        const file = await openSaveAs(via, tl, seeded, sourcePath);
         const targetPath = await createTempFile(".flac");
         try {
+          if (via === "partial-load save") {
+            expectThrows(
+              () => file.getFileBuffer(),
+              "INVALID_ARGUMENT",
+              "the start and the end",
+            );
+          }
           file.addPicture(TEST_PICTURES.frontCover);
           await file.saveToFile(targetPath);
         } finally {
@@ -981,50 +1142,9 @@ describe("save() leaves untouched structured channels intact", () => {
     }
   });
 
-  // The rebuild copies a changed field even when empty, so an untracked field
-  // must report undefined, never true: an unread-empty field on a partial load
-  // reported as changed would be copied as a clear and wipe the original.
-  it("handles report untracked fields as undefined and tracked ones by change on both backends", async () => {
-    for (const backend of BACKENDS) {
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(
-        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
-      );
-      try {
-        const { handle } = file as unknown as { handle: FileHandle };
-        const report = () => ({
-          lyrics: handle.isFieldDirty?.("lyrics"),
-          mp4Freeform: handle.isFieldDirty?.("_mp4Freeform"),
-          pictures: handle.isFieldDirty?.("pictures"),
-          ratings: handle.isFieldDirty?.("ratings"),
-        });
-        const before = report();
-        file.addPicture(TEST_PICTURES.frontCover);
-        expect({ before, after: report() }, backend).toStrictEqual({
-          before: {
-            lyrics: undefined,
-            mp4Freeform: undefined,
-            pictures: false,
-            ratings: false,
-          },
-          after: {
-            lyrics: undefined,
-            mp4Freeform: undefined,
-            pictures: true,
-            ratings: false,
-          },
-        });
-      } finally {
-        file.dispose();
-      }
-    }
-  });
-
-  // A partial rebuild used to skip every empty field as possibly "unread", so
-  // an explicit removePictures() was silently dropped. The partial-load case
-  // guards that rule; the save-as case (a complete source, which always carried
-  // clears) guards the dirty mark that makes the rebuild copy the channel.
-  for (const via of ["path-mode save-as", "partial-load save"] as const) {
+  // A save-as must carry an explicit removePictures(): the live object holds
+  // the clear, and no untouched channel is re-applied over it.
+  for (const via of SAVE_AS_VIAS) {
     it(`a ${via} carries removePictures() on both backends`, async () => {
       const seeded = flacWithPicture(
         new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -1033,16 +1153,16 @@ describe("save() leaves untouched structured channels intact", () => {
       await writeFile(sourcePath, seeded);
       for (const backend of BACKENDS) {
         const tl = await TagLib.initialize({ forceWasmType: backend });
-        const file =
-          via === "path-mode save-as"
-            ? await tl.open(sourcePath)
-            : await tl.open(new File([seeded.slice()], "seeded.flac"), {
-                partial: true,
-                maxHeaderSize: 4096,
-                maxFooterSize: 1024,
-              });
+        const file = await openSaveAs(via, tl, seeded, sourcePath);
         const targetPath = await createTempFile(".flac");
         try {
+          if (via === "partial-load save") {
+            expectThrows(
+              () => file.getFileBuffer(),
+              "INVALID_ARGUMENT",
+              "the start and the end",
+            );
+          }
           file.removePictures();
           await file.saveToFile(targetPath);
         } finally {

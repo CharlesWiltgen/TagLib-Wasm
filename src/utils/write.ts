@@ -1,4 +1,4 @@
-import { EnvironmentError, FileOperationError } from "../errors.ts";
+import { fileError } from "../errors/file-error.ts";
 import { getPlatformIO } from "../runtime/platform-io.ts";
 
 /**
@@ -12,7 +12,6 @@ export async function writeFileData(
   try {
     await getPlatformIO().writeFile(path, data);
   } catch (error) {
-    if (error instanceof EnvironmentError) throw error;
-    throw new FileOperationError("write", (error as Error).message, path);
+    throw fileError(error, { operation: "write", path });
   }
 }

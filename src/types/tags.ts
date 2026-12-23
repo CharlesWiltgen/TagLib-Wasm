@@ -35,8 +35,9 @@ export interface Tag {
 
 /**
  * Basic tag data as returned by the internal FileHandle interface.
- * Single string values (not arrays): each scalar field is the first value of
- * its property map entry, the same read on both backends.
+ * Single string values (not arrays): each scalar field comes from the live
+ * TagLib tag's scalar getter (multi-value fields use TagLib's format
+ * separator, `" / "` for generic/Xiph and `", "` for MP4).
  * @internal
  */
 export interface BasicTagData {
@@ -48,6 +49,28 @@ export interface BasicTagData {
   year: number;
   track: number;
 }
+
+/** The text fields that {@link TagInput} and {@link ExtendedTag} have beside those they list. */
+export type OtherTextField =
+  | "remixedBy"
+  | "language"
+  | "publisher"
+  | "mood"
+  | "media"
+  | "grouping"
+  | "work"
+  | "catalogNumber"
+  | "barcode"
+  | "musicbrainzReleaseArtistId"
+  | "musicbrainzWorkId"
+  | "musicbrainzReleaseTrackId"
+  | "podcastId"
+  | "podcastUrl"
+  | "radioStationOwner"
+  | "asin"
+  | "script"
+  | "involvedPeople"
+  | "encoding";
 
 /**
  * Input type for writing tags. Accepts both single strings and arrays.
@@ -61,7 +84,14 @@ export interface BasicTagData {
  * });
  * ```
  */
-export interface TagInput {
+export interface TagInput extends Readonly<
+  Partial<Record<OtherTextField, string | string[]>>
+> {
+  /** Unsynchronized lyrics; of the entries that readTags() gives, the text. */
+  readonly lyrics?:
+    | string
+    | string[]
+    | import("../constants/complex-properties.ts").UnsyncedLyrics[];
   /** Track title */
   readonly title?: string | string[];
   /** Artist name */
@@ -76,21 +106,22 @@ export interface TagInput {
   readonly year?: number;
   /**
    * Full release date (e.g. "1975-10-31" or "1975"). Maps to the same DATE tag
-   * as {@link year}; when both are provided, `date` wins (more precise).
+   * as {@link year}; when both are given and differ from what the file has, `date`
+   * counts, and a `year` that says something else is in `notStored`.
    */
   readonly date?: string | string[];
   /** Track number */
   readonly track?: number;
   /**
    * Raw track field (e.g. "03" or "3/12"). Maps to the same TRACKNUMBER tag as
-   * {@link track}; when both are provided, `trackNumber` wins (it preserves
-   * zero-padding and the "/total" suffix that a number cannot).
+   * {@link track}; when both are given and differ from what the file has,
+   * `trackNumber` counts, for it has the zeros and the "/total" that a number
+   * cannot have, and a `track` that says something else is in `notStored`.
    */
   readonly trackNumber?: string | string[];
 
   // Extended string fields
   readonly appleSoundCheck?: string | string[];
-  readonly appleGaplessInfo?: string | string[];
   readonly albumArtist?: string | string[];
   readonly composer?: string | string[];
   readonly conductor?: string | string[];
@@ -124,10 +155,10 @@ export interface TagInput {
   /** Content advisory in the ITUNESADVISORY convention ('1' = explicit, '2' = clean, '0' = unspecified) */
   readonly itunesAdvisory?: string | string[];
   /**
-   * Content advisory tri-state (taglib-an30): "explicit" | "clean" |
-   * "unspecified". Stored as MP4's native rtng atom on MP4, ITUNESADVISORY
-   * elsewhere. "unspecified" clears the representation; undefined leaves it
-   * unchanged.
+   * Content advisory tri-state: "explicit" | "clean" | "unspecified". Stored
+   * as the ITUNESADVISORY property on every format (TagLib maps it per
+   * format). "unspecified" clears the property; undefined leaves it unchanged.
+   * Beside {@link itunesAdvisory} the same holds as for `year` beside `date`.
    */
   readonly advisory?: "explicit" | "clean" | "unspecified";
   readonly replayGainTrackGain?: string | string[];
@@ -172,7 +203,8 @@ export interface TagInput {
  * };
  * ```
  */
-export interface ExtendedTag extends Tag {
+export interface ExtendedTag
+  extends Tag, Readonly<Partial<Record<OtherTextField, string[]>>> {
   /**
    * Full release date as stored in the DATE tag (e.g. "1975-10-31" or "1975").
    * Preserves day/month precision that the numeric {@link Tag.year} cannot.
@@ -307,8 +339,6 @@ export interface ExtendedTag extends Tag {
    * cannot create an EXTRAPROPERTIES tag.
    */
   readonly extraProperties?: Record<string, string[]>;
-  /** Staged raw ID3v2 frame replacements: frame ID → list of body byte arrays. */
-  id3v2Frames?: Record<string, Uint8Array[]>;
 }
 
 /**
@@ -350,6 +380,42 @@ export interface FieldMapping {
 export type PropertyMap = { [K in PropertyKey]?: string[] } & {
   [key: string]: string[] | undefined;
 };
+
+/**
+ * What `setProperties()` takes: a {@link PropertyMap}, where a field with one
+ * value may also be given as a plain string. An empty string or list removes
+ * the field.
+ */
+export type PropertyInput = {
+  readonly [K in PropertyKey]?: string | readonly string[];
+} & {
+  readonly [key: string]: string | readonly string[] | undefined;
+};
+
+/** Options for a write of properties or tags. */
+export interface PropertyWriteOptions {
+  /**
+   * Throw an error with the code `PROPERTY_NOT_STORED`, and write nothing, when
+   * something was not stored. By default the keys of that are returned as
+   * `notStored` and the rest is written.
+   */
+  strict?: boolean;
+}
+
+/** What a write of tags to a file reports. */
+export interface TagWriteResult {
+  /**
+   * The fields that were not stored in full, named and ordered as in the call:
+   *   - no tag of the file can hold the value,
+   *   - it is no name of a field (`ALBUM` for `album`, or a misspelling),
+   *   - it differs from another field of the same property: a `year` from `date`, a
+   *     `track` from `trackNumber`, or an `advisory` from `itunesAdvisory`,
+   *   - it states a rating or chapters as text, and the tags have no `ratings` or
+   *     `chapters`.
+   * Empty when everything is stored.
+   */
+  notStored: string[];
+}
 
 /**
  * MP4 freeform (`----:mean:name`) data-type names exposed by TagLib-Wasm.

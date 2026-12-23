@@ -5,18 +5,17 @@
  * compatibility while adding WASI optimizations for server environments.
  */
 
+import { resolve } from "node:path";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vite-plus/test";
-import { TagLibInitializationError } from "../src/errors/classes.ts";
 import { detectRuntime } from "../src/runtime/detector.ts";
 import {
   getRecommendedConfig,
   isWasiAvailable,
   loadUnifiedTagLibModule,
-  ModuleLoadError,
 } from "../src/runtime/unified-loader/index.ts";
 import { loadTagLibModule, TagLib } from "../src/index.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { cpuTime, expectRejects } from "./_assert-helpers.ts";
 
 describe("Runtime detection", () => {
   it("detects Node environment correctly", () => {
@@ -79,17 +78,17 @@ describe("Unified loader", () => {
   });
 
   it("compares performance between implementations", async () => {
-    const startWasi = performance.now();
+    const startWasi = cpuTime();
     const wasiModule = await loadUnifiedTagLibModule({
       forceWasmType: "wasi",
     });
-    const wasiTime = performance.now() - startWasi;
+    const wasiTime = cpuTime() - startWasi;
 
-    const startEmscripten = performance.now();
+    const startEmscripten = cpuTime();
     const emscriptenModule = await loadUnifiedTagLibModule({
       forceWasmType: "emscripten",
     });
-    const emscriptenTime = performance.now() - startEmscripten;
+    const emscriptenTime = cpuTime() - startEmscripten;
 
     expect(wasiTime < 1000).toBeTruthy();
     expect(emscriptenTime < 1000).toBeTruthy();
@@ -117,8 +116,8 @@ describe("Unified loader", () => {
           forceWasmType: "wasi",
           wasmBinary: new Uint8Array([1, 2, 3]),
         }),
-      ModuleLoadError,
-      "wasmBinary",
+      "INVALID_ARGUMENT",
+      "wasmUrl",
     );
   });
 
@@ -131,8 +130,8 @@ describe("Unified loader", () => {
           forceWasmType: "wasi",
           wasmUrl: "/nonexistent/path.wasm",
         }),
-      ModuleLoadError,
-      "WASI",
+      "INITIALIZATION",
+      resolve("/nonexistent/path.wasm"),
     );
   });
 });
@@ -148,8 +147,8 @@ describe("Main API", () => {
           forceWasmType: "wasi",
           wasmUrl: "/nonexistent/taglib-wasi.wasm",
         }),
-      TagLibInitializationError,
-      "WASI",
+      "INITIALIZATION",
+      resolve("/nonexistent/taglib-wasi.wasm"),
     );
   });
 
@@ -160,7 +159,7 @@ describe("Main API", () => {
           forceWasmType: "wasi",
           wasmBinary: new Uint8Array([1, 2, 3]),
         }),
-      TagLibInitializationError,
+      "INVALID_ARGUMENT",
       "wasmBinary",
     );
   });

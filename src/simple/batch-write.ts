@@ -4,9 +4,26 @@
  */
 
 import type { AudioFile } from "../taglib.ts";
-import type { TagInput } from "../types.ts";
-import { fromTagLibKey } from "../constants/properties.ts";
-import { mergeTagUpdatesInto } from "../utils/tag-mapping.ts";
+import type {
+  PropertyWriteOptions,
+  TagInput,
+  TagWriteResult,
+} from "../types.ts";
+import type { TagLibError } from "../errors/base.ts";
+import { unexpectedError } from "../errors/unexpected-error.ts";
+import { bindPathSafely } from "../utils/file.ts";
+import { inGroups } from "../utils/groups.ts";
+import {
+  captureDestinationExpectation,
+  type PublishExpectation,
+} from "../utils/publish.ts";
+import {
+  createEditQueue,
+  type FileEdit,
+  noteEdit,
+  type SaveDestination,
+} from "../utils/save-destinations.ts";
+import { writeTagUpdate } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -17,7 +34,10 @@ export interface WriteTagUpdate {
   path: string;
   /**
    * Partial typed tag fields to merge with the file's existing metadata. An
-   * empty object performs a save with no tag changes (a no-op rewrite).
+   * empty object changes nothing, and the file is not written.
+   * Like the Simple API writers, this is a property edit (`setProperties`):
+   * only the named fields change. On MP4 a typed or binary freeform atom (an
+   * Apple-mean integer `BARCODE`) survives it.
    */
   tags?: Partial<TagInput>;
   /**
@@ -27,65 +47,140 @@ export interface WriteTagUpdate {
    * EMPTY ARRAY removes the key (the qyw2/nc5 clearing contract; no
    * empty-string carrier). Applied in the same single save as `tags`;
    * entries here take precedence over `tags` for the same normalized key.
-   * Writes are verbatim: unlike the typed `tags` channel (which clears the
-   * legacy YEAR field when DATE is set), a raw `properties` write does not
-   * reconcile related keys — exactly like the Full API's `setProperties`.
+   * Both channels are property edits, like the Full API's `setProperties`:
+   * a typed `year`/`date` or track write also removes the legacy YEAR /
+   * TRACKNUM copy, and track/disc totals pair with their number
+   * (src/capi/taglib_pair_totals.h).
    */
   properties?: Record<string, string[]>;
 }
 
-type WriteEntry = WriteTagUpdate | string;
+/** One input update's result/progress slot. */
+type WriteSlot = { readonly index: number; readonly displayPath: string };
 
-function entryPath(entry: WriteEntry): string {
-  return typeof entry === "string" ? entry : entry.path;
-}
+/** One bound publication target. Each entry has its own open, edit and save. */
+type BoundWriteTarget = {
+  boundPath: string;
+  slot: WriteSlot;
+  /** Noted at invocation. */
+  edit: FileEdit;
+};
+
+/** A path binding that failed before any await; carried as a per-input error. */
+type FailedWriteTarget = {
+  readonly slot: WriteSlot;
+  readonly error: TagLibError;
+};
 
 /**
- * Shared batch-write driver: the read-side executeBatch contract applied to
- * writes (taglib-pmhp). Per-file try/catch with ok/error items, abort between
- * chunks (never mid-save), progress after each file, input-order-preserving
- * results. Saves write in place: a file that fails during its save may be left
- * partially written.
+ * Bind one input's path synchronously (never re-resolved after the first
+ * await) and capture its destination generation or absence.
  */
-async function executeWriteBatch(
-  entries: WriteEntry[],
+function bindTarget(
+  note: (captured: PublishExpectation) => FileEdit,
+  index: number,
+  displayPath: string,
+): BoundWriteTarget | FailedWriteTarget {
+  const slot = { index, displayPath };
+  const binding = bindPathSafely(displayPath);
+  if ("error" in binding) return { slot, error: binding.error };
+  try {
+    return {
+      boundPath: binding.bound,
+      slot,
+      edit: note(captureDestinationExpectation(binding.bound)),
+    };
+  } catch (error) {
+    return { slot, error: unexpectedError(error, "write") };
+  }
+}
+
+/** Noting an entry cannot fail as a whole, or those noted before it would hold up others. */
+const bindTargets = (
+  note: (captured: PublishExpectation) => FileEdit,
+  paths: readonly string[],
+) => paths.map((path, index) => bindTarget(note, index, path));
+
+/**
+ * shared batch-write driver: the read-side executeBatch contract applied to
+ * writes (taglib-pmhp). Per-target try/catch with ok/error items, abort between
+ * chunks (never mid-save), progress per input slot in completion order, and
+ * results in input order. Entries for one file take turns, in input order; with
+ * `continueOnError: false`, none starts once another has failed, and the batch rejects when
+ * those under way have ended. Each save changes the file where it is, as saveToFile() does.
+ */
+async function executeWriteBatch<D, E extends Error>(
+  targets: readonly (BoundWriteTarget | FailedWriteTarget)[],
   options: BatchOptions,
-  writer: (path: string) => Promise<void>,
-): Promise<BatchResult<void>> {
-  if (entries.length === 0) return { items: [], duration: 0 };
+  writer: (
+    target: BoundWriteTarget,
+    destination: SaveDestination,
+  ) => Promise<D>,
+  errorOf: (error: unknown) => TagLibError | E,
+): Promise<BatchResult<D, TagLibError | E>> {
+  // An abort or a failure leaves entries that never get their turn.
+  using _noted = {
+    [Symbol.dispose]() {
+      for (const target of targets) {
+        if ("edit" in target) target.edit[Symbol.dispose]();
+      }
+    },
+  };
+  const { concurrency, continueOnError = true, onProgress, signal } = options;
+  const groups = inGroups(targets, concurrency);
+  const total = targets.length;
+  if (total === 0) return { items: [], duration: 0 };
   // Mirror executeBatch: initialize BEFORE the loop so a Wasm init failure
   // rejects the batch instead of surfacing as a per-file error item under
   // the default continueOnError.
   await getTagLib();
   const startTime = Date.now();
-  const {
-    concurrency = 4,
-    continueOnError = true,
-    onProgress,
-    signal,
-  } = options;
-  const items: BatchItem<void>[] = [];
+  const items: BatchItem<D, TagLibError | E>[] = [];
   let processed = 0;
-  const total = entries.length;
+  let stoppedBy: { readonly error: unknown } | undefined;
 
-  for (let i = 0; i < entries.length; i += concurrency) {
+  for (const group of groups) {
     signal?.throwIfAborted();
-    const chunk = entries.slice(i, i + concurrency);
-    const chunkPromises = chunk.map(async (entry, idx) => {
-      const index = i + idx;
-      const path = entryPath(entry);
-      try {
-        await writer(path);
-        items[index] = { status: "ok", path, data: undefined };
-      } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error));
-        items[index] = { status: "error", path, error: err };
-        if (!continueOnError) throw err;
-      }
-      processed++;
-      onProgress?.(processed, total, path);
-    });
-    await Promise.all(chunkPromises);
+    const ended = await Promise.allSettled(
+      group.map(async (target) => {
+        try {
+          if ("error" in target) {
+            if (!continueOnError) stoppedBy ??= { error: target.error };
+            throw target.error;
+          }
+          const [destination] = target.edit.destinations;
+          const data = await target.edit.inTurn(async () => {
+            if (stoppedBy !== undefined) throw stoppedBy.error;
+            try {
+              return await writer(target, destination);
+            } catch (error) {
+              if (!continueOnError) stoppedBy ??= { error: errorOf(error) };
+              throw error;
+            }
+          });
+          items[target.slot.index] = {
+            status: "ok",
+            path: target.slot.displayPath,
+            data,
+          };
+        } catch (error) {
+          const err = errorOf(error);
+          items[target.slot.index] = {
+            status: "error",
+            path: target.slot.displayPath,
+            error: err,
+          };
+          if (!continueOnError) throw err;
+        }
+        processed++;
+        onProgress?.(processed, total, target.slot.displayPath);
+      }),
+    );
+    // Nothing of the batch is under way any more when the caller learns that it failed.
+    if (stoppedBy !== undefined) throw stoppedBy.error;
+    for (const entry of ended) {
+      if (entry.status === "rejected") throw entry.reason;
+    }
   }
   return { items, duration: Date.now() - startTime };
 }
@@ -96,41 +191,46 @@ async function executeWriteBatch(
  * The batch write counterpart to {@link readTagsBatch}: same
  * {@link BatchOptions} contract (concurrency, continueOnError, onProgress,
  * signal). Each file is updated in ONE save via a single `setProperties`
- * fold: the typed `tags` merge ({@link mergeTagUpdatesInto} — the same
- * semantics as {@link applyTagsToFile}) plus the raw wire-key `properties`
- * entries. Saves write in place: a file that fails during its save may be left
- * partially written.
+ * fold: the normalized typed `tags` input (the same semantics as
+ * {@link applyTagsToFile}) plus the raw wire-key `properties` entries. Each
+ * file is changed where it is, as by {@link AudioFile.saveToFile}.
  *
- * @param updates - Per-file tag updates; a path may appear more than once
- *   (the last update for a path wins).
+ * Each update is a property edit: only the fields it names change, and on MP4
+ * a typed or binary freeform atom (an Apple-mean integer `BARCODE`) survives
+ * it.
+ *
+ * @param updates - Per-file tag updates. Entries for the same file, however it
+ *   is spelled, apply in input order, each on top of the one before.
  * @param options - Batch processing options (concurrency, error handling,
- *   progress, abort).
- * @returns A `BatchItem` per update in input order plus total duration in ms.
+ * progress, abort), and `strict`: a file that cannot store a field is left as
+ * it is and becomes that file's error, `PROPERTY_NOT_STORED`.
+ * @returns A `BatchItem` per update in input order, with what that file cannot
+ * store in `data.notStored`, plus total duration in ms.
  * @throws If `continueOnError` is `false` and any file fails to process.
  */
 export async function writeTagsBatch(
   updates: WriteTagUpdate[],
-  options: BatchOptions = {},
-): Promise<BatchResult<void>> {
-  const byPath = new Map(updates.map((u) => [u.path, u]));
-  return executeWriteBatch(updates, options, (path) =>
-    withAudioFileSaveToFile(path, (audioFile) => {
-      const update = byPath.get(path)!;
-      const merged =
-        update.tags !== undefined
-          ? mergeTagUpdatesInto(audioFile.properties(), update.tags)
-          : {};
-      // Raw wire-key entries fold into the same map so one setProperties call
-      // carries every change (taglib-pmhp review). The empty-array removal
-      // (qyw2/nc5) is the map's own rule: `{ COMPILATION: [] }` removes the
-      // key with no empty-string carrier (setProperty(key, "") leaves one).
-      if (update.properties !== undefined) {
-        for (const [key, values] of Object.entries(update.properties)) {
-          merged[fromTagLibKey(key)] = values;
-        }
-      }
-      audioFile.setProperties(merged);
-    }),
+  options: BatchOptions & PropertyWriteOptions = {},
+): Promise<BatchResult<TagWriteResult>> {
+  const given = [...updates];
+  return executeWriteBatch(
+    bindTargets(
+      noteEdit,
+      given.map(({ path }) => path),
+    ),
+    options,
+    async ({ boundPath, slot }, destination) => {
+      let notStored: string[] = [];
+      await withAudioFileSaveToFile(
+        boundPath,
+        (audioFile) => {
+          notStored = writeTagUpdate(audioFile, given[slot.index], options);
+        },
+        destination,
+      );
+      return { notStored };
+    },
+    (error): TagLibError => unexpectedError(error, "write"),
   );
 }
 
@@ -142,22 +242,33 @@ export async function writeTagsBatch(
  * from — the pair is a per-invocation contract, so precomputed per-path
  * plans can be looked up without relying on invocation order (taglib-pmhp
  * review). A one-argument mutator keeps working. Changes are saved per file;
- * same {@link BatchOptions} contract and save semantics.
+ * same {@link BatchOptions} contract.
  *
  * @param files - File paths on disk, updated in place.
  * @param mutator - Called once per file with the open audio file and its
- *   path; changes are saved automatically.
+ *   path. It may be async; changes are saved once it has finished.
  * @param options - Batch processing options (concurrency, error handling,
  *   progress, abort).
- * @returns A `BatchItem` per file in input order plus total duration in ms.
+ * @returns A `BatchItem` per file in input order plus total duration in ms. An
+ *   item's `error` is a `TagLibError`, or what the mutator threw.
  * @throws If `continueOnError` is `false` and any file fails to process.
  */
 export async function editTagsBatch(
   files: string[],
-  mutator: (audioFile: AudioFile, path: string) => void,
+  mutator: (audioFile: AudioFile, path: string) => unknown,
   options: BatchOptions = {},
-): Promise<BatchResult<void>> {
-  return executeWriteBatch(files, options, (path) =>
-    withAudioFileSaveToFile(path, (audioFile) => mutator(audioFile, path)),
+): Promise<BatchResult<void, Error>> {
+  return executeWriteBatch(
+    // The mutator is the caller's code, so these take turns among themselves only.
+    bindTargets(createEditQueue(), files),
+    options,
+    ({ boundPath, slot }, destination) =>
+      withAudioFileSaveToFile(
+        boundPath,
+        (audioFile) => mutator(audioFile, slot.displayPath),
+        destination,
+      ),
+    // What the mutator throws is the caller's own.
+    (error) => (error instanceof Error ? error : new Error(String(error))),
   );
 }

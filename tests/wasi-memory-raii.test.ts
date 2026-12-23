@@ -7,7 +7,6 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { expectThrows } from "./_assert-helpers.ts";
-import { MemoryError } from "../src/errors/classes.ts";
 import {
   heapViews,
   WasmAlloc,
@@ -105,7 +104,7 @@ describe("WasmAlloc", () => {
       () => {
         alloc.write(largeData);
       },
-      MemoryError,
+      "INTERNAL",
       "Write exceeds allocation bounds",
     );
 
@@ -113,7 +112,7 @@ describe("WasmAlloc", () => {
       () => {
         alloc.read(20);
       },
-      MemoryError,
+      "INTERNAL",
       "Read exceeds allocation bounds",
     );
   });
@@ -225,8 +224,8 @@ describe("RAII Error Scenarios", () => {
       () => {
         new WasmAlloc(wasm, 100);
       },
-      MemoryError,
-      "malloc returned null",
+      "OUT_OF_MEMORY",
+      "No room for 100 bytes",
     );
   });
 

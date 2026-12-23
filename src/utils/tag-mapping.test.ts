@@ -68,8 +68,8 @@ describe(mapPropertiesToExtendedTag.name, () => {
       mapPropertiesToExtendedTag({ compilation: ["0"] }).compilation,
     ).toStrictEqual(false);
     // Non-canonical disk values (literal "true" COMPILATION fields) must
-    // read the same on both backends: WASI canonicalizes to "1", Emscripten
-    // surfaces "true" verbatim (taglib-c9b).
+    // read the same on both backends; raw transport is verbatim and the typed
+    // mapper accepts both spellings (taglib-c9b).
     expect(
       mapPropertiesToExtendedTag({ compilation: ["true"] }).compilation,
     ).toStrictEqual(true);
@@ -218,5 +218,29 @@ describe(normalizeTagInput.name, () => {
     expect(result.title).toStrictEqual(["T"]);
     expect(result.artist).toStrictEqual(["A", "B"]);
     expect(Object.keys(result).length).toStrictEqual(2);
+  });
+
+  it("preserves an explicit totalTracks beside a combined trackNumber", () => {
+    const result = normalizeTagInput({
+      trackNumber: "3/12",
+      totalTracks: 15,
+    });
+    expect(result.trackNumber).toStrictEqual(["3/12"]);
+    expect(result.totalTracks).toStrictEqual(["15"]);
+  });
+
+  it("ignores structured ExtendedTag fields, but not lyrics, which are text", () => {
+    const result = normalizeTagInput({
+      title: "T",
+      pictures: [{ mimeType: "image/png", data: new Uint8Array([1]) }],
+      ratings: [{ rating: 0.5 }],
+      lyrics: [{ text: "la" }],
+      chapters: [{ startTimeMs: 0, title: "Intro" }],
+      bext: { description: "x" },
+      bextData: new Uint8Array([1]),
+      ixml: "<BWFXML/>",
+      extraProperties: { CUSTOM: ["x"] },
+    } as unknown as Parameters<typeof normalizeTagInput>[0]);
+    expect(result).toStrictEqual({ title: ["T"], lyrics: ["la"] });
   });
 });

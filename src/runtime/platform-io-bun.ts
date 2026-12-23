@@ -1,74 +1,45 @@
 /**
  * Bun PlatformIO provider (taglib-xhie split).
+ *
+ * Bun implements node:fs faithfully, so reads share the Node descriptor-bound
+ * verification path (open + fstat before/after read).
  */
 
-import type { PlatformIO } from "./platform-io.ts";
-import { readFullFile } from "./platform-io-partial.ts";
+import type * as NodeFsPromises from "node:fs/promises";
+import { type PlatformIO, toPlatformStat } from "./platform-io.ts";
+import {
+  readFileVerifiedNode,
+  readPartialVerifiedNode,
+} from "./platform-io-node.ts";
 
-type BunFile = {
-  arrayBuffer(): Promise<ArrayBuffer>;
-  size: number;
-  /// Bun exposes lazy seek-backed ranges: `slice` reads nothing until asked.
-  slice(start?: number, end?: number): { arrayBuffer(): Promise<ArrayBuffer> };
-};
+type NodeFs = typeof NodeFsPromises;
 
 type BunGlobal = {
-  file(path: string): BunFile;
   write(path: string, data: Uint8Array): Promise<number>;
 };
 
-// Same contract as the Node and Deno providers (taglib-essc): files small
-// enough to fit the two windows are read whole, larger ones are spliced from a
-// header read and a footer read. Bun's Blob.slice is the seek — both ranges are
-// lazy, so only the requested bytes cross from disk.
-async function bunReadPartial(
-  B: BunGlobal,
-  path: string,
-  headerSize: number,
-  footerSize: number,
-): Promise<Uint8Array> {
-  const file = B.file(path);
-  const fileSize = file.size;
-  const full = await readFullFile(
-    async (p) => new Uint8Array(await B.file(p).arrayBuffer()),
-    path,
-    headerSize,
-    footerSize,
-    fileSize,
-  );
-  if (full) return full;
-
-  const actualHeader = Math.min(headerSize, fileSize);
-  const header = new Uint8Array(
-    await file.slice(0, actualHeader).arrayBuffer(),
-  );
-  const actualFooter = Math.min(footerSize, fileSize);
-  const footerStart = fileSize - actualFooter;
-  const footer = new Uint8Array(
-    await file.slice(footerStart, fileSize).arrayBuffer(),
-  );
-
-  const combined = new Uint8Array(actualHeader + actualFooter);
-  combined.set(header, 0);
-  combined.set(footer, actualHeader);
-  return combined;
-}
-
 export function createBunIO(): PlatformIO {
   const B = (globalThis as Record<string, unknown>).Bun as BunGlobal;
+
+  // Dynamic on purpose: node:fs must not enter the browser bundle graph.
+  async function getFs(): Promise<NodeFs> {
+    return await import("node:fs/promises");
+  }
+
   return {
-    readFile: async (path) => {
-      return new Uint8Array(await B.file(path).arrayBuffer());
+    readFile: async (path, expected) => {
+      const fs = await getFs();
+      return await readFileVerifiedNode(fs, path, expected);
     },
     writeFile: async (path, data) => {
       await B.write(path, data);
     },
     stat: async (path) => {
-      return { size: B.file(path).size };
+      const fs = await getFs();
+      return toPlatformStat(await fs.stat(path));
     },
     async *readDir(path) {
-      // Dynamic on purpose: node:fs must not enter the browser bundle graph.
-      const fs = await import("node:fs/promises");
+      const fs = await getFs();
       const entries = await fs.readdir(path, { withFileTypes: true });
       for (const entry of entries) {
         yield {
@@ -78,7 +49,23 @@ export function createBunIO(): PlatformIO {
         };
       }
     },
-    readPartial: (path, headerSize, footerSize) =>
-      bunReadPartial(B, path, headerSize, footerSize),
+    readPartial: async (path, headerSize, footerSize, expected) => {
+      const fs = await getFs();
+      return await readPartialVerifiedNode(
+        fs,
+        path,
+        headerSize,
+        footerSize,
+        expected,
+      );
+    },
+    rename: async (from, to) => {
+      const fs = await getFs();
+      await fs.rename(from, to);
+    },
+    unlink: async (path) => {
+      const fs = await getFs();
+      await fs.unlink(path);
+    },
   };
 }

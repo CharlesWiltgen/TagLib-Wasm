@@ -1,15 +1,17 @@
 /**
- * The scalar projection behind `tag()`: each basic field is the FIRST value of
- * its property map entry, on every backend.
+ * The `tag()` scalar fields as property reads and edits: the one mapping
+ * between TagLib's Tag interface (title, artist, album, comment, genre, year,
+ * track) and the property keys that carry them, for both backends.
  *
- * Emscripten used TagLib's Tag accessors for title/artist/album/genre, whose
- * multi-value join ("T1 / T2") made the same file read differently from WASI's
- * first-value snapshot and turned a write-back into a collapse on one side
- * only (taglib-6ubi.14). One projection over the property map removes the
- * seam: both backends already expose the same map, ID3v1-only values included.
+ * A scalar is a view of the property projection, never a second write path:
+ * every setter is a property edit (so every copy of the field changes, and a
+ * comment write touches only the bare comment), and every getter reads the
+ * same map `properties()` reports.
  */
-import { toTagLibKey } from "../constants/properties.ts";
-import { firstValueString } from "./mirror-fields.ts";
+import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
+import { GENERAL_EXTENDED_PROPERTIES } from "../constants/general-extended-properties.ts";
+import type { BasicTagData } from "../types/tags.ts";
+import { parseLeadingInt, parseYear } from "./mirror-fields.ts";
 
 export const BASIC_TAG_FIELDS = [
   "title",
@@ -21,27 +23,156 @@ export const BASIC_TAG_FIELDS = [
 
 export type BasicTagField = (typeof BASIC_TAG_FIELDS)[number];
 
-/** The TagLib wire key each scalar field projects from. */
-export const BASIC_WIRE_KEYS: Readonly<Record<BasicTagField, string>> = {
-  title: toTagLibKey("title"),
-  artist: toTagLibKey("artist"),
-  album: toTagLibKey("album"),
-  comment: toTagLibKey("comment"),
-  genre: toTagLibKey("genre"),
-};
+/** The property key each scalar field reads and writes. */
+const SCALAR_KEYS = {
+  title: BASIC_PROPERTIES.title.key,
+  artist: BASIC_PROPERTIES.artist.key,
+  album: BASIC_PROPERTIES.album.key,
+  comment: BASIC_PROPERTIES.comment.key,
+  genre: BASIC_PROPERTIES.genre.key,
+  year: BASIC_PROPERTIES.date.key,
+  track: BASIC_PROPERTIES.trackNumber.key,
+} as const satisfies Record<keyof BasicTagData, string>;
 
-/** True when `field` is one of the five scalar fields (not year/track). */
-export function isBasicTagField(field: string): field is BasicTagField {
-  return (BASIC_TAG_FIELDS as readonly string[]).includes(field);
+/**
+ * The legacy spellings of the year and track, which TagLib's
+ * XiphComment::year()/track() fall back to (xiphcomment.cpp). They are copies
+ * of the same field on every format (a TXXX:YEAR included): every typed read
+ * (tag(), readTags()) falls back to them, and every year or track edit
+ * removes them.
+ */
+export const LEGACY_SCALAR_KEYS = { year: "YEAR", track: "TRACKNUM" } as const;
+
+/** The removal of `field`'s legacy copy that every year or track edit carries. */
+export function legacyKeyRemoval(
+  field: "year" | "track",
+): Record<string, string[]> {
+  return { [LEGACY_SCALAR_KEYS[field]]: [] };
 }
 
-/** The five scalar fields as strings: first value, "" when absent. */
-export function basicTagStrings(
-  lookup: (field: BasicTagField) => unknown,
-): Record<BasicTagField, string> {
-  const result = {} as Record<BasicTagField, string>;
-  for (const field of BASIC_TAG_FIELDS) {
-    result[field] = firstValueString(lookup(field));
+/** TagLib's join for a multi-value field read as one string (Tag::joinTagValues). */
+const JOIN = " / ";
+
+type PropertyValues = Readonly<Record<string, readonly string[] | undefined>>;
+
+/** A year or track number from its raw value: 0 when none or negative. */
+function scalarNumber(field: "year" | "track", text: string): number {
+  const parsed = field === "year" ? parseYear(text) : parseLeadingInt(text);
+  return Math.max(0, parsed ?? 0);
+}
+
+/** The first value of `key`, or "". */
+function firstValue(props: PropertyValues, key: string): string {
+  return props[key]?.[0] ?? "";
+}
+
+/** The scalar fields a property map reports; see the file comment. */
+export function basicTagFromProperties(props: PropertyValues): BasicTagData {
+  const text = (field: BasicTagField) =>
+    (props[SCALAR_KEYS[field]] ?? []).join(JOIN);
+  const numeric = (field: "year" | "track") =>
+    scalarNumber(
+      field,
+      firstValue(props, SCALAR_KEYS[field]) ||
+        firstValue(props, LEGACY_SCALAR_KEYS[field]),
+    );
+  return {
+    title: text("title"),
+    artist: text("artist"),
+    album: text("album"),
+    comment: text("comment"),
+    genre: text("genre"),
+    year: numeric("year"),
+    track: numeric("track"),
+  };
+}
+
+/** The full release date `tag().date` reads: DATE, else the legacy YEAR. */
+export function basicTagDate(props: PropertyValues): string | undefined {
+  return (
+    firstValue(props, SCALAR_KEYS.year) ||
+    firstValue(props, LEGACY_SCALAR_KEYS.year) ||
+    undefined
+  );
+}
+
+/**
+ * The property edit for writing back what a scalar field reads: `key` as it is
+ * stored, not as the read joined (" / ") or narrowed it ("1986-03-25" reads 1986,
+ * "A1" reads 0). The native layer changes nothing for a value written as it is
+ * stored (ADR-012). No edit when `key` stores no text: a legacy YEAR stands in for DATE.
+ */
+function storedEdit(
+  current: PropertyValues,
+  key: string,
+): Record<string, string[]> {
+  const stored = current[key];
+  return stored !== undefined && stored.length > 0
+    ? { [key]: [...stored] }
+    : {};
+}
+
+/**
+ * The property edit a scalar setter makes over the file's `current`
+ * properties: an empty string or a 0 year or track clears the field, as
+ * TagLib's own setters do. Writing back what the field reads is no edit.
+ */
+export function basicTagEdit<F extends keyof BasicTagData>(
+  field: F,
+  value: BasicTagData[F],
+  current: PropertyValues,
+): Record<string, string[]> {
+  const key = SCALAR_KEYS[field];
+  if (basicTagFromProperties(current)[field] === value) {
+    return storedEdit(current, key);
   }
-  return result;
+  const cleared = value === "" || value === 0;
+  if (field === "year" || field === "track") {
+    return basicTagRawEdit(field, cleared ? "" : String(value));
+  }
+  return { [key]: cleared ? [] : [String(value)] };
+}
+
+/** The edit `setDate(raw)` makes, with basicTagEdit's write-back rule. */
+export function basicTagDateEdit(
+  raw: string,
+  current: PropertyValues,
+): Record<string, string[]> {
+  return raw === (basicTagDate(current) ?? "")
+    ? storedEdit(current, SCALAR_KEYS.year)
+    : basicTagRawEdit("year", raw);
+}
+
+/**
+ * The property edit for a raw year or track value (`setDate("1975-10-31")`,
+ * `setTrack(3, 12)` as "3/12"): "" clears. The legacy Xiph copy is removed.
+ */
+export function basicTagRawEdit(
+  field: "year" | "track",
+  raw: string,
+): Record<string, string[]> {
+  return {
+    [SCALAR_KEYS[field]]: raw === "" ? [] : [raw],
+    ...legacyKeyRemoval(field),
+  };
+}
+
+/**
+ * The property edit `setTrack(track, total)` makes. A bare number keeps the
+ * file's total (the native pair owner, src/capi/taglib_pair_totals.h), so
+ * only an explicit non-positive total clears it; 0 clears the track.
+ */
+export function basicTagTrackEdit(
+  current: PropertyValues,
+  track: number,
+  total?: number,
+): Record<string, string[]> {
+  if (track === 0 || total === undefined) {
+    return basicTagEdit("track", track, current);
+  }
+  if (total > 0) return basicTagRawEdit("track", `${track}/${total}`);
+  return {
+    ...basicTagRawEdit("track", String(track)),
+    [GENERAL_EXTENDED_PROPERTIES.totalTracks.key]: [],
+  };
 }

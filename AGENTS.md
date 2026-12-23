@@ -3,6 +3,8 @@
 WebAssembly build of TagLib for reading/writing audio metadata in JS/TS.
 Works in Node.js, Bun, Deno, browsers, and Cloudflare Workers.
 
+Code written for 2.x: read [Migrating from 2.x to 3.0](docs/guide/migrating-to-3.md) first.
+
 ## Install
 
 ```text
@@ -45,7 +47,7 @@ await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
 - **Chapters?** → Full API: `audioFile.getChapters()`, `audioFile.setChapters([...])` (MP3 + MP4)
 - **Synchronized lyrics / event timing (SYLT/ETCO)?** → Full API: `audioFile.getSynchronizedLyrics()` / `setSynchronizedLyrics(...)` and `getEventTimingCodes()` / `setEventTimingCodes(...)` (MP3/AAC)
 - **Broadcast metadata (BWF `bext`/iXML)?** → Full API: `audioFile.getBext()` / `setBext(...)` / `getIxml()` / `setIxml(...)` (WAV + FLAC)
-- **Raw/vendor ID3v2 frames (RGAD, NCON, custom TXXX, …)?** → Full API: `audioFile.getId3v2Frames(id)` / `setId3v2Frames(id, data)` / `removeId3v2Frames(id)` (MP3/ADTS AAC)
+- **Raw/vendor ID3v2 frames (RGAD, NCON, custom TXXX, …)?** → Full API: `audioFile.getId3v2Frames(id)` / `setId3v2Frames(id, data)` / `removeId3v2Frames(id)` (MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio)
 - **MP4 freeform atoms (typed or binary)?** → Full API: `audioFile.getMP4FreeformItems()` / `setMP4FreeformItems(items)` (MP4 only)
 
 ## Simple API Reference
@@ -80,7 +82,7 @@ const sum = await readMediaChecksum("song.mp3");
 // cannot be delimited answers the WHOLE FILE with source: "file", where a tag
 // edit does move the hash. basis: "pcm" asks FLAC for its STREAMINFO MD5
 // instead ({ algorithm: "md5", source: "flac-streaminfo-md5" }) and throws
-// UnsupportedFormatError off FLAC. Per-format shape table (which files get
+// UNSUPPORTED_OPERATION off FLAC. Per-format shape table (which files get
 // which source, incl. the MP3 re-mux caveat and the 64 KiB scan bound):
 // docs/api/index.md § "Which container shapes get which `source`".
 const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
@@ -93,20 +95,28 @@ const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
 
 // Write
 await applyTagsToFile("song.mp3", { title: "New" }); // Writes to disk
-const buf = await applyTags("song.mp3", { title: "New" }); // Returns modified buffer
+const { bytes } = await applyTags("song.mp3", { title: "New" }); // The modified file
+// Both also resolve notStored: the fields that were not stored in full, by
+// your names (["artist"] for a MOD file, ["ALBUM"] for a name that is no field),
+// [] when all is stored. A third argument
+// { strict: true } throws PROPERTY_NOT_STORED instead and writes nothing. So do
+// updateFile() and copyWithTags(); writeTagsBatch() reports data.notStored per
+// file, and with strict that file's item is the error.
 const buf2 = await applyCoverArt("song.mp3", imgData, "image/jpeg");
 
 // Batch (10-20x faster than sequential)
 const results = await readTagsBatch(files, { concurrency: 8 });
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // Batch writes: same BatchOptions contract (concurrency, continueOnError,
-// onProgress, signal). Per-file ok/error items in input order; a file that
-// fails during its save may be left partially written (saves write in place,
-// not to a temp file); abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
+// onProgress, signal). Per-file ok/error items in input order; onProgress runs
+// in completion order. Each file is changed where it is, as by saveToFile();
+// abort is honored between files, never mid-save. WriteTagUpdate = { path, tags?, properties? }
 // — `tags` is the typed merge; `properties` is a raw WIRE-key map with the
 // SAME shape and rule as the Full API's setProperties (empty array removes
-// the key; no empty-string carrier). Both apply in ONE save. A duplicate
-// path applies the last update; an update with no fields still re-saves.
+// the key; no empty-string carrier). Both apply in ONE save. Entries for
+// one file, however it is spelled, apply in input order, each on top of the one
+// before, also when concurrency > 1; a change by another program in between
+// makes the next entry fail. An update with no fields still re-saves.
 await writeTagsBatch([
   { path: "song.mp3", tags: { title: "New" } },
   {
@@ -170,8 +180,10 @@ interface Tag {
 //     applyTags() is converted with round(dB*256) (lossless for values that
 //     came from a file), a string[] passes the raw wire integer verbatim.
 //   appleSoundCheck (iTunNORM), appleGaplessInfo (iTunSMPB): string[]
-//   trackNumber: string | string[]  — RAW track field ("03", "3/12"); wins over
-//     the numeric `track` on write, and is what makes readTags -> applyTags
+//   trackNumber: string | string[]  — RAW track field ("03", "3/12"); counts more
+//     than the numeric `track` on write, as `date` than `year` and `itunesAdvisory`
+//     than `advisory` (a loser that says something else is in notStored; where only
+//     one differs from the file, that one is written), and is what makes readTags -> applyTags
 //     round-trip without destroying a "/total" suffix
 //   discNumber, totalTracks, totalDiscs, bpm: number
 //   compilation: boolean
@@ -200,10 +212,14 @@ tag.genre;
 
 // Write tags (setter methods, not property assignment; they chain)
 tag.setTitle("New").setArtist("New").setAlbum("New");
-tag.setYear(2024);
+tag.setYear(2024); // DATE "2024". Writing back what a field reads changes nothing:
+// setYear(tag.year) keeps "1975-10-31", setTitle(tag.title) keeps every value.
 tag.setDate("1975-10-31"); // `year` resyncs to the leading year. `setDate("")` clears both date and year.
-tag.setTrack(5);
-tag.setTrack(5, 11); // Explicit "5/11" pair; omit the total to keep one the file states.
+tag.setTrack(5); // Keeps the file's track total: "3/12" becomes "5/12".
+tag.setTrack(5, 11); // Explicit "5/11" pair; setTrack(5, 0) drops the total.
+// Every setter is a property edit of its field (TITLE, ARTIST, ALBUM, COMMENT,
+// GENRE, DATE, TRACKNUMBER), so it changes every copy of the field and nothing
+// else. Year and track edits also remove the legacy YEAR / TRACKNUM copy.
 
 // Audio properties (can be undefined — guard before dereferencing)
 const props = audioFile.audioProperties();
@@ -223,16 +239,27 @@ props.mpeg?.lame; // LameExtension: encoder, encoderDelay, encoderPadding, gains
 // LAME stream ReplayGain is separate from tag-level REPLAYGAIN_* properties.
 
 // Save
-audioFile.save(); // Returns boolean; throws FileOperationError on a partial load (use saveToFile())
-audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only; default is v2.4 + ID3v1 sync
-const buffer = audioFile.getFileBuffer(); // Get modified data (throws FileOperationError on a partial load — open with { partial: false } — or if WASI path-mode read-back fails; never returns empty on failure)
+audioFile.save(); // Returns true or throws; SAVE_REFUSED on a partial load (use saveToFile())
+audioFile.save({ id3v2Version: 3, id3v1: "remove" }); // MP3-only
+// A save writes only what was asked for: without an edit the file keeps its bytes.
+// An MP3 edit writes ID3v2.4 and updates an ID3v1 tag that is there; none is made
+// (id3v1: "write" asks for one). id3v2Version: 4 upgrades also without an edit.
+// saveToFile(): changes the file where it is, so it keeps its permissions, dates,
+// links and other attributes; with a path it writes there and leaves the source
+// alone. A partial handle re-reads the source and makes the accepted edits again.
+// FILE_CHANGED: another program changed the file since it was opened; nothing was
+// written. A disk without room for a longer file leaves it as it was (IO_FAILED). After
+// that, a failure (SAVE_FAILED), a crash or a power cut can leave it half written.
+// A failed save keeps the edits, for a retry or another path, unless the open file or
+// its file may be half done: isValid() is false then, and it must be reopened.
+const buffer = audioFile.getFileBuffer(); // Get modified data (throws INVALID_ARGUMENT on a partial load — open with { partial: false } — and a code of the category "file" if WASI path-mode read-back fails; never returns empty on failure)
 
 // Media checksum: the same digest as the Simple API's readMediaChecksum(), from
 // an already-open handle. Returns `MediaChecksum` — { algorithm, hex,
 // bytesHashed, source }, where `source` is a `ChecksumSource`. The file's bytes
-// are what get hashed, never the handle's partial-load window image; pass
+// are what get hashed, never the handle's partial window bytes; pass
 // `MediaChecksumOptions` ({ basis: "pcm" }) for FLAC's STREAMINFO MD5, which
-// throws UnsupportedFormatError on anything else. `ChecksumAlgorithm` is the
+// throws UNSUPPORTED_OPERATION on anything else. `ChecksumAlgorithm` is the
 // digest name ("sha256" for the payload, "md5" for STREAMINFO).
 const sum = await audioFile.mediaChecksum(); // { algorithm: "sha256", hex, bytesHashed, source: "audio-payload" | "file" }
 
@@ -253,22 +280,44 @@ audioFile.setProperties({ albumArtist: ["VA"], composer: ["Bach"] });
 // Clearing contract: writing an EMPTY value removes the
 // property — setProperty(key, "") and removeProperty(key) are equivalent on
 // both backends. setProperties merges on both backends: keys it omits are left
-// unchanged and an empty array removes. A values array is written verbatim:
-// [""] is stored where the container can represent an empty value (MP3, MP4,
-// WAV) and dropped where it cannot (FLAC, Ogg).
+// unchanged, and an empty array, "" or [""] removes.
+
+// Not-stored contract: setProperties() returns the keys that no tag of the file
+// can hold in full, as you wrote them ([] when all is stored): an artist on a MOD
+// file, a BPM of 70000 on MP4, which keeps the number it had. The rest is written.
+// setProperties(props, { strict: true }) throws PROPERTY_NOT_STORED instead, and
+// writes nothing. setProperty() and tag() do not report.
+
+// Read contract: properties() returns every property that has a text value, and
+// never an empty one; getProperty() always agrees. A field that is empty,
+// encrypted or not text doesn't appear (MP3: find it with getId3v2Frames()). So
+// a map read from one file never clears anything when written to another.
+
+// Write-back contract: a value written exactly as a getter returned it is NO
+// edit, for every getter/setter pair, in every format. So
+// setProperties({ ...audioFile.properties(), title: ["New"] }) edits the title
+// alone. A value that differs replaces every copy of the field in the file. An
+// empty list removes: setRatings([]) also deletes a rating such as "3/5".
+// Removing a tag (stripId3Tags(), save({ id3v1: "remove" })) loses no property
+// that was shown: what only that tag holds moves to the format's own tag first.
+// stripId3Tags() throws PROPERTY_NOT_STORED, and removes nothing, for a field whose
+// name a Vorbis comment cannot hold (details.keys, such as "GRößE").
 
 // Tag shape contract: tag READS are arrays everywhere —
 // readTags/readTagsBatch/scanFolder, properties(), and getProperty() all
-// return string[] (undefined = absent). Scalars exist only in the typed
-// accessors (tag().title) and the write side (setProperty takes a single
-// value; use setProperties for multi). First-value idiom: getProperty(k)?.[0].
+// return string[] (undefined = no text value). Scalars exist only in the typed
+// accessors (tag().title, several values joined with " / ", TagLib's own
+// Tag::joinTagValues convention, for every format) and the write side
+// (setProperty takes a single value; use setProperties for multi).
+// First-value idiom: getProperty(k)?.[0].
 
 // Ratings (normalized 0.0-1.0)
 audioFile.getRating(); // number | undefined
 audioFile.setRating(0.8); // 4/5 stars
 audioFile.setRating(0.8, "user@example.com");
 
-// Chapters (MP3 ID3v2 CHAP; MP4 QuickTime track / Nero chpl)
+// Chapters (MP3 ID3v2 CHAP; MP4 QuickTime track / Nero chpl; non-finite times reject;
+// ID3 CHAP/QuickTime/both cap at 4,294,967,295 ms, Nero chpl up to 922,337,203,685,477 ms; no NUL in any text)
 audioFile.getChapters(); // Chapter[]: { startTimeMs, endTimeMs?, title?, id?, source? }
 audioFile.setChapters([{ startTimeMs: 0, title: "Intro" }]); // replaces all
 audioFile.setChapters([{ startTimeMs: 0, title: "Intro" }], {
@@ -293,7 +342,7 @@ audioFile.setEventTimingCodes({
 
 // Opus: audioProperties() also exposes outputGainDb (OpusHead gain, RFC 7845)
 
-// BWF bext + iXML (WAV/FLAC only); the setters throw UnsupportedFormatError on
+// BWF bext + iXML (WAV/FLAC only); the setters throw UNSUPPORTED_OPERATION on
 // other formats, the getters return undefined
 audioFile.getBext(); // BroadcastAudioExtension | undefined (parsed EBU 3285 chunk)
 // setBext takes a complete BroadcastAudioExtension — read-modify-write:
@@ -305,32 +354,17 @@ audioFile.getIxml(); // raw iXML string | undefined; setIxml(null) removes
 
 // MP4 items (MP4/M4A only). Standard atoms take TagLib's item name ("trkn",
 // "©nam"); a freeform atom takes the full `----:mean:name` key. Each call
-// changes exactly the atom it names. Calls apply in order: a
-// property write drops the pending text atoms it supersedes, and the
-// item/list log is applied to the file last, so an item or list write after
-// a property write wins for its atom. getMP4Item answers only the exact atom
-// (a `----:...:TRACKNUMBER` twin does not answer "trkn"), and a pending write
-// is visible before save, normalized like a fresh read (trkn "07/09" reads
-// "7/9", cpil "true" reads "0"). A typed freeform atom (type ≠ utf8) is
-// never removed by a property clear; it is replaced by a non-empty item/list
-// write under its own key, or by a property write TagLib stores on that exact
-// atom (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin
-// survives it).
+// changes exactly the atom it names through TagLib's item API. getMP4Item
+// answers the exact atom (a `----:...:TRACKNUMBER` twin does not answer
+// "trkn"), and a pending write is visible before save, normalized like a fresh
+// read (trkn "07/09" reads "7/9", cpil "true" reads "0"). Property writes go
+// through TagLib's PropertyMap under TagLib's canonical property spelling;
+// use the exact-atom calls when an atom name must be preserved.
 audioFile.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 audioFile.setMP4Item("----:com.apple.iTunes:MOOD", "Happy");
 audioFile.removeMP4Item("----:com.apple.iTunes:MOOD");
-// covr, stem and chpl are rejected with MetadataError (use getPictures() /
+// covr, stem and chpl are rejected with INVALID_ARGUMENT (use getPictures() /
 // getChapters()); rtng is the advisory byte, an integer 0-255 ("" removes).
-// tag() setters are field-level, not atom-level: a title/artist/album/genre/
-// track/year clear removes only the standard atom and keeps an unowned
-// freeform twin; setComment("") is the exception and clears the freeform
-// COMMENT twin too. A save is a delta: it applies only the fields and atoms
-// the caller wrote, so an unrelated freeform atom or pair total is never
-// re-encoded; a property write does replace or delete the other spellings of
-// its own field.
-// Twin-only tag()/properties() reads (a freeform twin answering for a standard
-// atom it does not own) remain a separate, pre-existing divergence
-// (taglib-6ubi.22).
 
 // Typed MP4 freeform atoms — the lossless path for binary/typed items
 // (Acoustid fingerprints, vendor tags) that properties() would coerce to text.
@@ -351,22 +385,19 @@ audioFile.setMP4FreeformItems([
 // integer, and bytes for every other type. An untyped binary atom reads as
 // "implicit"; a non-4-byte integer reads as "other" with typeCode + raw bytes.
 
-// Raw ID3v2 frames (escape hatch, MP3/ADTS AAC): { id, data, flags? }[]
+// Raw ID3v2 frames (escape hatch, any format with ID3v2): { id, data, flags? }[]
 audioFile.getId3v2Frames("TXXX"); // every frame with this ID
 const rgadBody = new Uint8Array([/* raw frame body bytes */]);
 audioFile.setId3v2Frames("RGAD", [rgadBody]); // replaces ALL frames with this ID
 audioFile.removeId3v2Frames("NCON"); // = setId3v2Frames("NCON", [])
 // data excludes the 10-byte frame header; bytes round-trip verbatim for
-// frames TagLib doesn't model. For modeled IDs (TIT2, APIC, ...): a typed
-// getter sees a raw write only after save() (the save re-reads the handle
-// from the bytes it wrote), and the bytes may be normalized by that or a
-// later save. A typed write to the same ID as an existing raw write is
-// silently ignored until that raw frame is removed or the file is saved
-// (raw always wins within a save). flags is reserved for
-// forward compat and is never populated on read (TagLib blanks header flags
-// at render). On both backends, a raw write to an ID3v1-mapped ID
-// (TIT2/TPE1/TALB/COMM/TCON/TDRC/TRCK) suspends ID3v1<->ID3v2 duplicate-sync
-// on save() until that frame is removed.
+// frames TagLib doesn't model. Frames are built with TagLib's frame factory:
+// a modeled ID (TIT2, COMM, APIC, ...) becomes that real frame type and typed
+// getters see it immediately; a save renders it through TagLib and may
+// normalize the bytes. Raw and typed writes act on the same live tag, so for
+// the same ID the later write wins. setId3v2Frames replaces every frame with
+// that ID ([] removes them). flags is reserved for forward compat and is never
+// populated on read. A save keeps the flags of untouched ID3v2.4 frames.
 ```
 
 ### RatingUtils
@@ -481,13 +512,8 @@ import { readTags } from "taglib-wasm/simple";
 // Type imports
 import type { AudioProperties, FolderScanResult, Tag } from "taglib-wasm";
 
-// Error utilities
-import {
-  isFileOperationError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  TagLibError,
-} from "taglib-wasm";
+// Errors
+import { isTagLibError, TagLibError } from "taglib-wasm";
 ```
 
 The barrel is tree-shaken to leaf granularity by esbuild, rollup, vite, and
@@ -515,7 +541,9 @@ embed with `deno compile --allow-read --include taglib-web.wasm myapp.ts`.
 **Memory**: Simple API auto-manages. Full API requires `using` (preferred) or `dispose()`; a best-effort
 FinalizationRegistry also releases a forgotten handle when its wrapper is garbage-collected, but that path
 is non-deterministic — explicit disposal is still the contract.
-WASI path mode (Node.js/Bun/Deno with file paths) uses ~1-2MB regardless of file size.
+WASI path mode (Node.js/Bun/Deno with file paths) reads and saves the file in parts, so
+memory use does not grow with the file, only with its tags and pictures. A file can be
+larger than 2 GB.
 Buffer mode (browsers, or when passing Uint8Array) uses ~2x file size.
 
 **Supported formats**: MP3 (ID3v1/v2), ADTS/raw AAC, MP4/M4A, FLAC, OGG (Vorbis,
@@ -530,36 +558,56 @@ property — `ALBUM ARTIST`/`ALBUM_ARTIST`→albumArtist, `ORGANIZATION`→label
 `MUSICBRAINZ_ALBUMTYPE`→releaseType, `MUSICBRAINZ_ALBUMSTATUS`→releaseStatus,
 `CONTENTADVISORY`/`EXPLICIT`→itunesAdvisory. `PUBLISHER` is its own property,
 not a spelling of `label`.
+**Track and disc totals**: a tag that stores a total of its own beside one in
+the number (`"3/12"` and `TOTALTRACKS` `14`) shows its own (14), and an edit
+of the number keeps it. A total of 0 is not set, as in TagLib: `"3/0"` reads
+as track 3 with no total, and another tag's total for the same track shows.
+Another tag's total beside a different number (`7/98`, or `7` with
+`TRACKTOTAL` `98`, next to track 3) is not shown.
 **Content advisory**: typed `advisory: "explicit" | "clean" | "unspecified"`
-on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". On MP4 the
-value lives in the native `rtng` atom (0/1/2), bridged in C++ on both backends; other
-formats use ITUNESADVISORY (TXXX/freeform/Vorbis/APE/ASF). `"unspecified"` clears the
-representation (removes rtng + freeform atom on MP4, the TXXX frame/freeform/Vorbis
-field elsewhere).
-`DATE` is canonical; a `YEAR`-only file populates `year`/`date` on the typed surface
-(properties() keeps the raw `YEAR` key), and a typed write canonicalizes it. Canonical
-spelling wins when a file carries both; writes through setProperties normalize aliases.
+on `readTags()`/`applyTags()` — wire values `ITUNESADVISORY` "1"/"2"/"0". Stored
+as the `ITUNESADVISORY` property on every format (TagLib maps it per format;
+MP4 uses its native `rtng` atom); `"unspecified"` clears that property.
+`DATE` is canonical on the typed surface; a `YEAR`-only file populates
+`year`/`date` on read (`properties()` keeps the raw `YEAR` key). Canonical
+spelling wins when a file carries both; writes through setProperties resolve
+aliases to the canonical key and replace or remove every spelling of the field.
 
 ## Error Handling
 
+Every error is a `TagLibError`; its `code` says what happened. Use `isTagLibError()`
+(exported by every entry point), not `instanceof`: a second bundle, an iframe or a
+Worker has its own class.
+
 ```typescript
 try {
-  using audioFile = await taglib.open(buffer);
+  using audioFile = await taglib.open("song.mp3");
 } catch (error) {
-  if (isUnsupportedFormatError(error)) {
-    /* error.format */
-  }
-  if (isFileOperationError(error)) {
-    /* error.operation, error.path */
-  }
-  if (isTagLibError(error)) {
-    /* base error type */
+  if (isTagLibError(error, "UNSUPPORTED_OPERATION")) {
+    /* error.details.format, error.details.supportedFormats */
+  } else if (isTagLibError(error)) {
+    /* error.code, error.category, error.path, error.operation, error.cause */
+  } else {
+    throw error; // what your own callback threw, or an AbortError
   }
 }
 ```
 
-Error types: `TagLibInitializationError`, `FileOperationError`, `UnsupportedFormatError`,
-`InvalidFormatError`, `MemoryError`, `MetadataError`, `EnvironmentError`.
+| `category` | Codes                                                                                      | What to do                                                           |
+| ---------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
+| `input`    | `INVALID_FORMAT`, `AMBIGUOUS_FORMAT`, `PROPERTY_NOT_STORED`, `UNSUPPORTED_OPERATION`       | Skip or report the file                                              |
+| `file`     | `FILE_NOT_FOUND`, `PERMISSION_DENIED`, `PATH_OUTSIDE_SANDBOX`, `FILE_CHANGED`, `IO_FAILED` | Check the path or permissions; reopen after another program's change |
+| `save`     | `SAVE_REFUSED` (nothing written, handle usable), `SAVE_FAILED` (check the file, reopen)    | See `details.reason` of `SAVE_REFUSED`                               |
+| `handle`   | `HANDLE_DISPOSED`, `HANDLE_INVALIDATED`                                                    | Reopen the file                                                      |
+| `argument` | `INVALID_ARGUMENT` (`details.argument`)                                                    | Correct the call                                                     |
+| `runtime`  | `INITIALIZATION`, `ENVIRONMENT`, `OUT_OF_MEMORY`                                           | Change the environment                                               |
+| `internal` | `INTERNAL`                                                                                 | Report it                                                            |
+
+A file without cover art is no error: `exportCoverArt()` and `exportPictureByType()`
+resolve `undefined`, `copyCoverArt()` resolves `0`. To post an error to another thread,
+send `error.toJSON()` and use `TagLibError.from()` there. Inside the library, only
+`taglibError()` (`src/errors/base.ts`) makes an error; the catalog
+(`src/errors/catalog.ts`) owns each code's category and words.
 
 ## Common Mistakes
 
@@ -623,6 +671,15 @@ for (const item of result.items) {
 import { applyTagsToFile, readTags } from "taglib-wasm/simple";
 const tags = await readTags("song.mp3");
 await applyTagsToFile("song.flac", tags); // Format mapping is automatic
+// Every text field, custom names ("MYCUSTOM") and lyrics go along. To change the year in
+// such a copy, set both fields: { ...tags, year: 1999, date: "1999" }.
+// Pictures, ratings, chapters, bext and ixml do not go along: write them with
+// setPictures(), setRatings(), setChapters(), setBext(), setIxml().
+// Their text forms (RATING, CHAPTER001NAME) are in notStored, unless the tags also have
+// ratings or chapters.
+// What a file says about its own audio stays with it, also in clearTags(): gapless info,
+// a FLAC's speaker layout, WMA's ISVBR/PEAKVALUE/..., mp3gain's undo data, TLEN. The list
+// is INTRINSIC_PROPERTIES (src/utils/tag-mapping-shared.ts). ReplayGain does go along.
 ```
 
 ### Cloudflare Worker
@@ -670,14 +727,6 @@ input.addEventListener("change", async (e) => {
 
 ## Contributing
 
-### Root-cause, not patch-on-patch
-
-**Owner standing directive:** _"Avoid patch-on-patch solutions — you own the
-entire codebase."_ When a defect exposes a wrong boundary or model, fix that
-layer and migrate every caller. Do not layer guards, equality checks, or
-special cases over a broken design; only leave a limitation when the root
-cause is explicitly out of scope and documented.
-
 ### Setup
 
 ```bash
@@ -707,7 +756,6 @@ pnpm run api:report       # Regenerate the reports after an intentional API chan
 pnpm run build:ts         # Bundle gate: catches bundler-resolution breaks
 pnpm run build:wasm       # Rebuild both Wasm backends
 pnpm run build:wasm:wasi  # Rebuild WASI Wasm only (requires WASI SDK 34)
-pnpm run refresh:wasi     # Refresh build/taglib-wasi.wasm from a CI/Linux build
 ```
 
 The C++ sources build as **C++20**. TagLib upstream hardcodes C++17;
@@ -715,14 +763,14 @@ The C++ sources build as **C++20**. TagLib upstream hardcodes C++17;
 `tag`/`tag_c` targets instead of forking `lib/taglib` or relying on `-std` flags
 (CMake appends its own `-std=gnu++17` last).
 
-The WASI reference binary is a **CI/Linux** build: wasi-sdk's prebuilt libc++
-archives embed the builder's paths, so a macOS build cannot match it
-(taglib-yk7j). Never commit a local macOS WASI rebuild. `.github/workflows/wasi-reference.yml`
-is the one place that builds and compares it: it runs advisory on pushes that
-touch the WASI inputs, build-and-upload for `pnpm run refresh:wasi` (which
-verifies the artifact's source SHA and sha256 before committing), and as a hard
-gate (`mode: check`) in the publish workflow and `release-safe.sh` before any
-registry write.
+The WASI binary is **not committed**: wasi-sdk's prebuilt libc++ archives embed
+the builder's absolute paths, so no macOS build can match the CI/Linux build
+that ships (taglib-yk7j). `.gitignore` excludes `build/taglib-wasi.wasm`; build
+it locally with `pnpm run build:wasm:wasi` (WASI SDK 34), and let CI build it:
+`ci.yml`'s `Build (WASI)` job uploads a `wasi-build` artifact that the test jobs
+download, and the publish workflow builds it from the release commit for the
+package it ships. The Emscripten binary is byte-reproducible and stays
+committed, with its freshness check in `ci.yml`.
 
 **Browser smoke (local/pre-release).** CI does not run a browser binary. The
 browser loader contract (`tests/browser-loader-config.test.ts`), the browser
@@ -730,7 +778,7 @@ barrel graph (`tests/browser-entry-surface.test.ts`), and the Vite bundle check
 are the CI gates. For a real browser, run:
 
 ```bash
-pnpm run build          # populate dist/
+pnpm run build          # populate dist/ (builds both Wasm backends; needs both SDKs)
 pnpm run smoke:browser  # prints the harness URL
 ```
 
@@ -804,12 +852,10 @@ the shipped-Wasm resolver under Deno); the Publish workflow runs it on
 `publish-dir` _before_ the PUT and again from the registry afterwards.
 
 **The action artifacts are hand-offs, so they expire in a day.** Every
-`upload-artifact` step in `ci.yml` and `wasi-reference.yml` sets
-`retention-days: 1`: `embind-build` and `wasi-build` are consumed by jobs in
-the same run (`download-artifact`); `wasi-reference` is downloaded by
-`scripts/refresh-wasi-reference.sh` (and on a failed publish check as a
-recovery reference); `coverage-lcov` exists for a human download — SonarCloud
-computes its own lcov. Published bytes ship through npm/JSR/GitHub Releases,
+`upload-artifact` step in `ci.yml` sets `retention-days: 1`: `embind-build` and
+`wasi-build` are consumed by jobs in the same run (`download-artifact`);
+`coverage-lcov` exists for a human download — SonarCloud computes its own lcov.
+Published bytes ship through npm/JSR/GitHub Releases,
 not through these, and the 90-day default had left 837 artifacts (476 MB) of
 superseded builds behind by 2026-10-12. A day covers the hand-off and a
 same-day rerun. `retention-days` is an `upload-artifact` input, not a
@@ -835,7 +881,8 @@ pins the file set a publish ships).
 ### Architecture
 
 Two Wasm backends: **Emscripten** (browsers) and **WASI** (Node.js/Bun/Deno).
-Auto-selected at runtime. Both wrap TagLib 2.3.2 C++ via a C boundary layer.
+Auto-selected at runtime. Both wrap TagLib 2.3.2 C++ (plus upstream commit ab3526af, a
+Matroska size fix not yet in a release) via a C boundary layer.
 
 Key files: `build/taglib_embind.cpp` (Emscripten), `src/capi/taglib_read.cpp` +
 `src/capi/taglib_write.cpp` (WASI halves, shared `taglib_shim_common.cpp`),
@@ -847,84 +894,81 @@ the WASI backend speaks MessagePack through `lib/mpack`, and the
 TS side has an encoder/decoder pair in `src/msgpack/` built on the
 `@msgpack/msgpack` runtime dependency — its one runtime dependency.)
 
-### The dual-backend state model (read before adding a feature)
+### The backend state model (read before adding a feature)
 
-The two backends do not merely differ in packaging — they use **different state
-models**, and that difference is the single largest source of subtle bugs in
-this project. Every parity bug found so far is an instance of it.
+Both backends keep **one live parsed TagLib object** as the state — there is no
+write snapshot and no diff. Reads call TagLib accessors on the live object;
+writes call TagLib setters on the same object; a save asks TagLib to save it.
+The WASI adapter caches the decoded read projection (`tagData` /
+`rawProperties`) so repeated reads avoid re-encoding; every write invalidates
+that cache, and it is never sent back as write state.
 
-**Emscripten is imperative.** JavaScript holds a live handle to a C++ object.
-A write crosses into C++ immediately, and a subsequent read reflects it:
-
-```ts
-// src/taglib/embind-adapter.ts — setTagData
-setTagData(data) {
-  const tw = raw.getTag();      // live C++ TagWrapper
-  if (data.title !== undefined) tw.setTitle(data.title);  // applied now
-}
-```
-
-**WASI is declarative.** C++ hands JavaScript a MessagePack _snapshot_. Writes
-mutate a JS-side cache; nothing reaches C++ until `save()` sends the written
-state — the fields the caller changed and the structured channels that changed.
-MP4 also gets an exact-atom edit log, applied last:
-
-```ts
-// src/runtime/wasi-adapter/file-handle.ts — setTagData
-setTagData(data) {
-  this.state.tagData = props.setBasicTagData(this.state.tagData, data);
-  // nothing crossed to C++ here; MP4 writes go through mp4.applyBasicWrite
-}
-// ...and only at save() (handle-state.ts):
-writeTagsToWasm(this.wasi, this.state.fileData, writtenState);
-```
-
-**The consequence.** "Write, then ask" can legitimately give different answers
-per backend. Emscripten reports the live object; WASI reports whatever the
-cache or the file says. Neither is wrong — they are different models — but code
-written against one silently misbehaves on the other.
-
-#### Where the abstraction leaks
-
-- **Immediate vs. deferred reads.** The recurring trap:
-  `hasID3v1Tag()` checked a C++ location on Emscripten and a cache field on
-  WASI — same name, different semantics. TagLib 2.3.1 introduced a fresh
-  instance upstream: FLAC's `hasBEXTData()`/`hasiXMLData()` changed from
-  reporting in-memory payload to on-disk block presence, so a read between
-  `setBext()` and `save()` now answers differently.
-- **Asymmetric write paths.** WASI's `apply_propmap`
-  (`src/capi/taglib_write.cpp`) calls `setProperties()` _and then_
-  writes `TITLE`/`ARTIST`/`ALBUM` again through `file->tag()`. The Embind path
-  writes only through the tag. On files carrying two tag types, a double-write
-  through a `TagUnion` can reach tags the other backend never touches.
-- **Write-time directives riding the tag snapshot.** WASI has no side channel,
-  so control flags travel as `_`-prefixed pseudo-tags. `_mp4ChapterStyle` is
-  assembled in `src/runtime/wasi-adapter/structured-fields.ts` and consumed by
-  `taglib_chapters.cpp` (`scan_chapters_map_entry`); `_stripId3` is assembled
-  in the same TS module and consumed by `taglib_id3_strip.cpp`
-  (`scan_id3_strip_entry`). They are filtered from real tag data by allowlists
-  (`src/msgpack/encoder.ts`, `src/runtime/wasi-adapter/tag-keys.ts`).
-  Emscripten needs no equivalent.
-- **Optimistic cache updates.** Because WASI cannot ask C++ mid-session, some
-  writes update the cache to predict what C++ will do. When the prediction is
-  wrong, the backends diverge until save/reopen.
-- **Staging to imitate the other model.** It runs both directions — the
-  Embind adapter keeps a `stagedId3v2Frames` mirror so the imperative side can
-  present deferred-style semantics.
+- **Emscripten**: the handle is an Embind object owning the parsed file over an
+  in-memory `VectorStream`.
+- **WASI**: the handle is an integer id into `src/capi/taglib_live.cpp` —
+  `tl_live_open_buffer` parses an in-memory `VectorStream`; `tl_live_open_path`
+  parses an `OverlayStream` (`src/capi/core/overlay_stream.h`): the file is read
+  where it is, and what TagLib writes is held in memory as pieces between the
+  ranges of the file. A save renders into those pieces. The handle stays bound
+  to its path, and `tl_live_settle_source` marks the pieces as written.
+- **Property writes share one merge boundary**: `src/taglib/property-merge.ts`
+  resolves public/alias keys to the same field identity and merges a caller's
+  partial update onto the live native property map, preserving untouched wire
+  spellings before TagLib's `File::setProperties()` applies the merged map.
+  Simple/batch writers submit only their normalized input.
+- **Partial loading** keeps only the header and footer windows in memory. The
+  handle parses a read-only window stream for reads: head at offset 0, tail at
+  its real file offsets, and the true total length over an opaque gap, so
+  length- and position-based measurements are truthful. A read that touches a
+  window spans head, gap and tail as one logical range (so TagLib's backward
+  Ogg page search can reach the tail); a read wholly inside the gap returns
+  nothing. Every mutation the physical owner accepts is recorded as the
+  caller's own call (`src/taglib/partial-edits.ts`); a call that returns false
+  is not. A save re-reads the complete source, opens a fresh full handle,
+  replays the recorded calls through TagLib's setters, saves, and writes the
+  result.
+  Full handles never replay: they save the live object directly.
+- **Writing** goes through one synchronous function (`commitContent` in
+  `src/utils/publish.ts`), so no other code of the program runs between the
+  check and the write. The file itself is changed (owner decision, 2026-12-22):
+  it is opened for writing first, and the descriptor must be the version of the
+  file that the save is for, else `FILE_CHANGED`. Only then the save is rendered,
+  so a target that cannot be written changes nothing in the open file. Only what
+  differs from the file is written, and a save that writes nothing does not count
+  as a change for other open files. What goes beyond the old end is
+  written first; if the disk is full, the file gets its old length back. Each of
+  the two parts ends with a flush, as a write can succeed for data that the disk
+  never takes; only a file system that cannot flush goes without. Then
+  the ranges that move are written in an order in which none overwrites what is
+  still to be read, and last what TagLib wrote. A new file is made exclusively,
+  and taken away if it cannot be finished; a dangling symlink is an error. The
+  handle settles to the identity of the descriptor, never of the path. A string
+  open path is bound once before the first await; a save-as keeps the open-time
+  identity, so a later `save()` to a source replaced in the meantime rejects.
+- **Save failure policy**: a save that leaves the file as it was costs no edit.
+  The live handle is invalidated only where TagLib's own save broke off in it, or
+  where its file is half written or could not be loaded again (`runSave` in
+  `src/taglib/persistence.ts`). Every later save then rejects until the file is
+  reopened. A partial handle's save renders a copy, so a failure there does not
+  touch the handle. Overlapping `saveToFile()` calls serialize in
+  order, and `save()` throws while one is in flight.
 
 #### Rules when adding or changing an `AudioFile` method
 
-1. Implement it on **both** backends, or make it fail loudly on the one that
-   lacks it. Silent no-ops are how backend-specific bugs hide.
+1. Implement it on **both** backends (share C++ helpers where possible), or make
+   it fail loudly on the one that lacks it. Silent no-ops are how backend-specific
+   bugs hide.
 2. Add a parity test that runs the **same scenario** on both backends —
    `forEachBackend()` / `BackendAdapter` (`tests/backend-adapter.ts`), or
    a loop over `TagLib.initialize({ forceWasmType })`. Without `forceWasmType`
    the detector selects the WASI backend, so such a test is _not_ parity coverage.
 3. Prefer one seed-then-assert scenario looped over both backends, so the test
    can actually fail on divergence.
-4. Decide explicitly whether a read reflects **staged** or **saved** state, and
-   make both backends agree. Most parity bugs are an unexamined answer here.
-5. Update `tests/PARITY-COVERAGE.md`, the per-method × backend matrix.
+4. A write must name only the fields it changes and preserve untouched native
+   spellings; never rebuild a tag from its lossy public property projection.
+5. Tests must prove they exercised the intended loading mode (for partial
+   loading, assert the handle really is partial), not just pass on a full load.
+6. Update `tests/PARITY-COVERAGE.md`, the per-method × backend matrix.
 
 #### Regression tests must be observed failing
 

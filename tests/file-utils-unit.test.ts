@@ -1,10 +1,12 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
   readFile,
   rm,
+  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -13,6 +15,7 @@ import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import {
   copyCoverArt,
   exportCoverArt,
+  exportPictureByType,
   findCoverArtFiles,
   importPictureWithType,
   loadPictureFromFile,
@@ -23,7 +26,7 @@ import {
   readPictures,
   setBufferMode,
 } from "../src/simple/index.ts";
-import type { PictureType } from "../src/types.ts";
+import type { Picture, PictureType } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 setBufferMode(true);
@@ -121,7 +124,7 @@ describe("savePictureToFile", () => {
 });
 
 describe("exportCoverArt", () => {
-  it("should throw when no cover art found", async () => {
+  it("writes no image when there is no cover art", async () => {
     // Create an MP3 with no cover art
     const original = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     const noCoverBuffer = await (async () => {
@@ -131,11 +134,36 @@ describe("exportCoverArt", () => {
     const noCoverPath = `${TEMP_DIR}/no-cover.mp3`;
     await writeFile(noCoverPath, noCoverBuffer);
 
-    await expectRejects(
-      () => exportCoverArt(noCoverPath, `${TEMP_DIR}/out.jpg`),
-      Error,
-      "No cover art found",
+    const imagePath = `${TEMP_DIR}/out.jpg`;
+    await writeFile(imagePath, new Uint8Array([1, 2, 3]));
+    expect(await exportCoverArt(noCoverPath, imagePath)).toBeUndefined();
+    expect(
+      await exportPictureByType(noCoverPath, imagePath, "BackCover"),
+    ).toBeUndefined();
+    expect([...(await readFile(imagePath))]).toStrictEqual([1, 2, 3]);
+  });
+
+  it("says what it wrote", async () => {
+    const data = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]);
+    const audioPath = `${TEMP_DIR}/with-back.mp3`;
+    const imagePath = `${TEMP_DIR}/back.png`;
+    await writeFile(
+      audioPath,
+      await applyPictures(new Uint8Array(await readFile(FIXTURE_PATH.mp3)), [
+        { mimeType: "image/png", data, type: "BackCover" },
+      ]),
     );
+    const written = {
+      path: imagePath,
+      mimeType: "image/png",
+      type: "BackCover",
+      size: data.length,
+    };
+    expect(await exportCoverArt(audioPath, imagePath)).toStrictEqual(written);
+    expect(
+      await exportPictureByType(audioPath, imagePath, "BackCover"),
+    ).toStrictEqual(written);
+    expect(new Uint8Array(await readFile(imagePath))).toStrictEqual(data);
   });
 });
 
@@ -174,34 +202,41 @@ describe("findCoverArtFiles", () => {
 });
 
 describe("copyCoverArt", () => {
-  it("should throw when source has no cover art", async () => {
+  const picture = (type: "FrontCover" | "BackCover"): Picture => ({
+    mimeType: "image/png",
+    data: new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2]),
+    type,
+  });
+  const audio = async (name: string, pictures: Picture[]): Promise<string> => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const noCover = await applyPictures(new Uint8Array(original), []);
-    const srcPath = `${TEMP_DIR}/src-no-cover.mp3`;
-    const tgtPath = `${TEMP_DIR}/tgt-no-cover.mp3`;
-    await writeFile(srcPath, noCover);
-    await writeFile(tgtPath, noCover);
+    const path = `${TEMP_DIR}/${name}.mp3`;
+    await writeFile(path, await applyPictures(original, pictures));
+    return path;
+  };
 
-    await expectRejects(
-      () => copyCoverArt(srcPath, tgtPath),
-      Error,
-      "No cover art found",
+  it("leaves the target as it is when there is nothing to copy", async () => {
+    const source = await audio("copy-none", []);
+    const target = await audio("copy-target", [picture("BackCover")]);
+    const before = await readFile(target);
+    expect(await copyCoverArt(source, target)).toStrictEqual(0);
+    expect(await copyCoverArt(source, target, { copyAll: true })).toStrictEqual(
+      0,
     );
+    expect(await readFile(target)).toStrictEqual(before);
   });
 
-  it("should throw copyAll when source has no pictures", async () => {
-    const original = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const noCover = await applyPictures(new Uint8Array(original), []);
-    const srcPath = `${TEMP_DIR}/src-no-pics.mp3`;
-    const tgtPath = `${TEMP_DIR}/tgt-no-pics.mp3`;
-    await writeFile(srcPath, noCover);
-    await writeFile(tgtPath, noCover);
-
-    await expectRejects(
-      () => copyCoverArt(srcPath, tgtPath, { copyAll: true }),
-      Error,
-      "No pictures found",
+  it("says how many pictures the target holds", async () => {
+    const source = await audio("copy-two", [
+      picture("FrontCover"),
+      picture("BackCover"),
+    ]);
+    const target = await audio("copy-to", []);
+    expect(await copyCoverArt(source, target)).toStrictEqual(1);
+    expect(await readPictures(target)).toHaveLength(1);
+    expect(await copyCoverArt(source, target, { copyAll: true })).toStrictEqual(
+      2,
     );
+    expect(await readPictures(target)).toHaveLength(2);
   });
 });
 
@@ -225,4 +260,25 @@ describe("importPictureWithType", () => {
     expectDefined(backCovers[0]);
     expect(backCovers[0].mimeType).toStrictEqual("image/jpeg");
   });
+
+  it.skipIf(process.platform === "win32")(
+    "changes the file itself, which keeps its mode",
+    async () => {
+      const tempAudio = `${TEMP_DIR}/import-mode.mp3`;
+      const tempImage = `${TEMP_DIR}/test-mode.png`;
+      await copyFile(FIXTURE_PATH.mp3, tempAudio);
+      await chmod(tempAudio, 0o640);
+      await writeFile(
+        tempImage,
+        new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      );
+      const before = await stat(tempAudio);
+
+      await importPictureWithType(tempAudio, tempImage, "FrontCover");
+
+      const info = await stat(tempAudio);
+      expect(info.mode & 0o777).toStrictEqual(0o640);
+      expect(info.ino).toStrictEqual(before.ino);
+    },
+  );
 });

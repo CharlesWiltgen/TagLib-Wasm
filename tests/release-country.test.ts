@@ -105,14 +105,14 @@ describe("RELEASECOUNTRY cross-backend round-trip (taglib-m0c2)", () => {
 describe("RELEASECOUNTRY typed simple-API round-trip (taglib-m0c2)", () => {
   it("applyTags(string) -> readTags returns [string]", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(src, { releaseCountry: "US" });
+    const modified = (await applyTags(src, { releaseCountry: "US" })).bytes;
     const tags = await readTags(modified);
     expect(tags.releaseCountry).toStrictEqual(["US"]);
   });
 
   it("applyTags(string[]) -> readTags returns the array verbatim", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const modified = await applyTags(src, { releaseCountry: ["US"] });
+    const modified = (await applyTags(src, { releaseCountry: ["US"] })).bytes;
     const tags = await readTags(modified);
     expect(tags.releaseCountry).toStrictEqual(["US"]);
   });

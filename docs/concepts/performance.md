@@ -196,11 +196,14 @@ Audio metadata is typically stored in specific locations:
 - **Header (first 1MB)**: ID3v2 tags (MP3), FLAC metadata blocks, MP4 atoms
 - **Footer (last 128KB)**: ID3v1 tags (MP3), APE tags
 
-For a 500MB audio file, Smart Partial Loading:
+For a 500MB audio file that fits the partial-loading rules, Smart Partial Loading:
 
 - **Without**: Loads all 500MB into memory
 - **With**: Loads only ~1.1MB (1MB header + 128KB footer)
 - **Performance gain**: ~450x less memory usage
+
+Files that cannot be windowed (see Limitations) fall back to a full load, so the
+saving applies only to eligible files.
 
 ### Usage
 
@@ -215,6 +218,7 @@ console.log(file.tag().title);
 // Editing needs the bytes in memory
 using editable = await taglib.open(fileInput, { partial: false });
 editable.tag().setTitle("New Title");
+editable.save();
 const updated = editable.getFileBuffer();
 ```
 
@@ -225,72 +229,108 @@ The window applies to:
 - **Browser `File`**: `File.slice()` reads the two windows
 - **A path on the Emscripten backend**: one ranged read covers both windows
 - **A path on WASI** (Node.js, Bun, Deno): the handle seeks through the file for
-  its tags instead; `partial` and the window sizes are ignored
+  its tags instead; `partial` and the window sizes are ignored unless the path
+  takes the host-buffer fallback (for example a POSIX path with `..` or a
+  backslash), where the partial windows apply
 - **Buffers and `ArrayBuffer`s**: always loaded in full, so there is no benefit
 
 ### What the Window Saves
 
-With the default windows the file data in memory is capped at about 1.1MB
+For an eligible file the data kept in memory is capped at about 1.1MB
 regardless of file size — roughly 450x less than a full read of a 500MB file.
 Raising the window sizes raises that cap, and never by more than the windows
-themselves.
+themselves. A file that falls back to a full load is not capped.
 
 ### Smart Save Behavior
 
-A partial handle holds only the windows, so it cannot save in place or hand back
-its bytes. `saveToFile()` rebuilds the complete file from its source; `save()`
-and `getFileBuffer()` throw `FileOperationError` until the handle is reopened
-with `{ partial: false }`.
+A save changes the file where it is. A WASI path open reads and writes it in parts: if the
+new tags fit in the old space, only they are written, and otherwise the audio is moved. So
+the memory does not grow with the file. The Emscripten backend writes the whole file. A
+partial handle keeps only the metadata windows in memory: `saveToFile()` reads the
+complete source, makes the accepted edits again on that, and writes the result. A save to
+a **different destination** leaves the source untouched.
+`save()` (`SAVE_REFUSED`) and `getFileBuffer()` (`INVALID_ARGUMENT`) still throw
+because the middle of the file is not in memory.
 
 ```typescript
-// Node.js/Bun/Deno: a path open is seek-based, so edits save normally
-using file = await taglib.open("/music/large.flac");
+// File input: the complete source is re-read, then written to the destination
+using file = await taglib.open(fileInput);
 file.tag().setTitle("New Title");
-await file.saveToFile("/music/large-edited.flac");
+await file.saveToFile("/music/large-edited.mp3");
 
-// Browser File: partial by default; reopen in full to edit and export
-using editable = await taglib.open(fileInput, { partial: false });
-editable.tag().setTitle("New Title");
-const updated = editable.getFileBuffer();
+// Path input: the file itself is changed
+using pathFile = await taglib.open("/music/large.mp3");
+pathFile.tag().setTitle("New Title");
+await pathFile.saveToFile();
 ```
+
+A full save renders the live object; a partial save replays the accepted edits
+onto a fresh full handle opened over the complete source. A save-as never
+modifies the source as a side effect. After any successful save the handle
+reports the representation it just wrote; an intentionally lossy export (for
+example `{ id3v2Version: 3 }`) therefore reads back normalized.
 
 ### Best Practices
 
 1. **Use it for reads**: a `File` larger than the windows is windowed by
-   default; there is nothing to switch on.
-2. **Budget the window, not the file**: with the defaults the memory cost is
-   about 1.1MB for any file size.
-3. **Reopen in full to edit**: `save()` and `getFileBuffer()` throw on a
-   partial handle, so use `{ partial: false }` when you need the bytes.
+   default when the format is eligible; files that cannot be windowed are read
+   in full.
+2. **Budget the window, not the file**: when the window applies, the default
+   memory cost is about 1.1MB; a full-load fallback reads the whole file.
+3. **Use `saveToFile()` for partial handles**: it re-reads the complete source
+   and writes the result. `save()` and `getFileBuffer()` throw when only the
+   windows are in memory, so use `{ partial: false }` when you need the bytes.
+
+4. **A save waits for the disk**: it returns once the disk has the data, which takes
+   a few milliseconds for each file on an SSD and longer on other drives.
 
 Files no larger than the windows load in full and never become partial.
 
 ### Limitations
 
-1. **No in-place save**: a partial handle must go through `saveToFile()` or a
-   full reopen.
+1. **A crash can damage the file**: the file itself is changed, so a crash or a power cut
+   during the write can leave it half written. To be safe from that, save to a new path
+   and rename the file yourself.
 2. **Not for streaming**: requires random access to the file.
-3. **Format dependent**: a format whose metadata sits outside the windows falls
-   back to a full read.
+3. **Format dependent**: partial loading applies when a container walker can
+   prove the metadata sits inside the windows and the windows establish the
+   real measurements and trailer state: MP4 (faststart, with the top-level
+   media atom headers observable), FLAC, Ogg (all codec header packets in the
+   header window and a complete final page in the footer), and MPEG with a
+   Xing/Info/VBRI header whose first frame chains to a verified next frame
+   header in the window. A file whose metadata overruns the windows, an MPEG
+   without declared geometry and that next frame header, an Ogg whose footer
+   cuts the final page, a footer smaller than 128 bytes (or smaller than 160
+   when an ID3v1 block must be probed for an APEv2 tag ahead of it), or an
+   unknown format is read in full.
 
 ### Error Handling
 
 Opening never throws because partial loading is unsupported — a file that does
-not fit the windows is read in full. The failures are on the handle: `save()`
-and `getFileBuffer()` throw `FileOperationError` for a partially loaded file.
+not fit the windows, whose format is not recognised, or whose windows do not
+establish the measurements and trailers is read in full. The failures are on
+the handle: `save()` throws `SAVE_REFUSED` and `getFileBuffer()` `INVALID_ARGUMENT` for a
+partially loaded file, and `saveToFile()` throws when the source is no longer
+readable, has changed since it was opened, or the destination changed before
+the write could commit. A save that leaves the file as it was keeps your edits,
+so you can try again or save to another path.
 
 ```typescript
-import { FileOperationError } from "taglib-wasm";
+import { isTagLibError } from "taglib-wasm";
 
 try {
   using file = await taglib.open(fileInput);
   file.tag().setTitle("New Title");
   file.save();
 } catch (error) {
-  if (error instanceof FileOperationError) {
+  if (
+    isTagLibError(error, "SAVE_REFUSED") &&
+    error.details.reason === "partial-load"
+  ) {
     // Partial load: reopen in full to edit in memory
     using full = await taglib.open(fileInput, { partial: false });
     full.tag().setTitle("New Title");
+    full.save();
     const updated = full.getFileBuffer();
   }
 }

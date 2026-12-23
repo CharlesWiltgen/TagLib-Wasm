@@ -39,9 +39,8 @@ async function main() {
     //   file.setArtist("New Artist");
     //
     //   // Save changes
-    //   if (file.save()) {
-    //     console.log("💾 File saved successfully");
-    //   }
+    //   file.save();
+    //   console.log("💾 File saved successfully");
     //
     //   // Clean up
     //   file.dispose();

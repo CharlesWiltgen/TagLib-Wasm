@@ -1,9 +1,10 @@
 #!/bin/bash
-# Verify the wasm-determinism toolchain pins agree across every file that
-# declares them. The wasm reference checks (build-embind in ci.yml and
-# wasi-reference.yml) byte-compare fresh builds against the committed binaries,
-# so a toolchain bump that misses one pin reds a check with a confusing
-# "binary is stale" error — this has happened twice
+# Verify the wasm build toolchain pins agree across every file that declares
+# them. The Emscripten check byte-compares a fresh build against the committed
+# binary, and every WASI build (ci.yml, sonarcloud.yml and the publish
+# workflow) must produce the shipped/ tested binary with the same toolchain, so
+# a bump that misses one pin reds a check with a confusing "stale binary" or
+# "different bytes" error — this has happened twice
 # (6.0.3->6.0.6 and 6.0.6->6.0.7 both left publish-everywhere.yml and/or
 # setup-dev-env.sh behind). This guard makes drift fail fast at the pins
 # themselves. Runs in CI (lint job) and locally (pnpm run check:all).
@@ -12,13 +13,14 @@
 #   emsdk    — .github/workflows/{ci,publish-everywhere}.yml
 #              (mymindstorm/setup-emsdk version:) and build/setup-dev-env.sh
 #              (emsdk install/activate). sonarcloud.yml carries no emsdk pin:
-#              that job tests the committed binaries instead of building.
-#   wasi-sdk — .github/workflows/{ci,wasi-reference}.yml (WASI_VERSION),
-#              build/setup-dev-env.sh (WASI_VERSION),
+#              that job runs the tests against the built WASI binary, not an
+#              Emscripten build.
+#   wasi-sdk — .github/workflows/{ci,publish-everywhere,sonarcloud,windows-tests}.yml
+#              (WASI_VERSION), build/setup-dev-env.sh (WASI_VERSION),
 #              build/setup-wasi-sdk.sh (WASI_SDK_VERSION_FULL)
-#   binaryen — .github/workflows/{ci,wasi-reference}.yml, build/setup-dev-env.sh
-#              (binaryen@), and mise.toml (npm:binaryen) when that local file
-#              exists
+#   binaryen — .github/workflows/{ci,publish-everywhere,sonarcloud,windows-tests}.yml,
+#              build/setup-dev-env.sh (binaryen@), and mise.toml
+#              (npm:binaryen) when that local file exists
 #   deno     — .github/workflows/{ci,publish-everywhere,sonarcloud}.yml
 #              (deno-version:); every workflow is scanned, so a new file
 #              declaring a second version also fails
@@ -78,7 +80,7 @@ require_pin "emsdk (build/setup-dev-env.sh)" "$emsdk_dev"
 check_family "emsdk" "$emsdk_wf
 $emsdk_dev"
 
-WASI_WF_FILES=(.github/workflows/ci.yml .github/workflows/wasi-reference.yml)
+WASI_WF_FILES=(.github/workflows/ci.yml .github/workflows/publish-everywhere.yml .github/workflows/sonarcloud.yml .github/workflows/windows-tests.yml)
 wasi_wf=""
 for f in "${WASI_WF_FILES[@]}"; do
   value="$(grep -oE 'WASI_VERSION[:=][[:space:]]*"?[0-9]+\.[0-9]+' "$f" \

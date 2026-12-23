@@ -38,31 +38,36 @@ async function main() {
   console.log(`File loaded successfully: ${fileHandle.isValid()}`);
   console.log(`Format: ${fileHandle.getFormat()}\n`);
 
-  // Get and display tag information
-  const tag = fileHandle.getTag();
-  if (tag) {
-    console.log("=== Tag Information ===");
-    console.log(`Title: ${tag.title()}`);
-    console.log(`Artist: ${tag.artist()}`);
-    console.log(`Album: ${tag.album()}`);
-    console.log(`Year: ${tag.year()}`);
-    console.log(`Track: ${tag.track()}`);
-    console.log(`Genre: ${tag.genre()}`);
-    console.log(`Comment: ${tag.comment()}\n`);
-
-    // Modify tags
-    console.log("=== Modifying Tags ===");
-    tag.setTitle("New Title from Embind");
-    tag.setArtist("Embind Artist");
-    tag.setAlbum("Embind Album");
-    tag.setYear(2024);
-    tag.setTrack(1);
-    tag.setGenre("Electronic");
-    tag.setComment("Modified with TagLib-Wasm Embind API");
-
-    console.log(`New Title: ${tag.title()}`);
-    console.log(`New Artist: ${tag.artist()}\n`);
+  // Get and display tag information. The raw Embind handle exposes the
+  // property map; AudioFile.tag() in the Full API is the scalar view of it.
+  const tags = fileHandle.getProperties();
+  console.log("=== Tag Information ===");
+  for (const key of [
+    "TITLE",
+    "ARTIST",
+    "ALBUM",
+    "DATE",
+    "TRACKNUMBER",
+    "GENRE",
+    "COMMENT",
+  ]) {
+    console.log(`${key}: ${(tags[key] ?? []).join(" / ")}`);
   }
+  console.log();
+
+  // Modify tags: each key changes alone; an empty list removes it.
+  console.log("=== Modifying Tags ===");
+  fileHandle.setProperties({
+    TITLE: ["New Title from Embind"],
+    ARTIST: ["Embind Artist"],
+    ALBUM: ["Embind Album"],
+    DATE: ["2024"],
+    TRACKNUMBER: ["1"],
+    GENRE: ["Electronic"],
+    COMMENT: ["Modified with TagLib-Wasm Embind API"],
+  });
+  console.log(`New Title: ${fileHandle.getProperty("TITLE")}`);
+  console.log(`New Artist: ${fileHandle.getProperty("ARTIST")}\n`);
 
   // Get audio properties
   const audioProps = fileHandle.getAudioProperties();

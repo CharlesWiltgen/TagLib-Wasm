@@ -43,8 +43,9 @@ JavaScript/TypeScript.
 The Simple API provides the easiest way to read and write audio metadata. Every
 function takes an [`AudioFileInput`](#audiofileinput) — a file path (string),
 buffers (Uint8Array/ArrayBuffer), a browser `File`, or a
-[`NamedAudioInput`](#namedaudioinput): a buffer paired with a name, so batch
-results can be correlated back to their source.
+[`NamedAudioInput`](#namedaudioinput): a buffer paired with a name, used as the
+filename hint for format selection and to correlate batch results back to their
+source.
 
 ### readTags()
 
@@ -107,17 +108,31 @@ const file = (document.getElementById("file-input") as HTMLInputElement)
 const tagsFromFile = await readTags(file);
 ```
 
+A field that is typed as a number or a boolean is left out where its text is none, such as a
+disc number of `A1` or a compilation flag of `maybe`.
+[`properties()`](#properties) gives the text of every field.
+
 ### applyTags()
 
 Apply metadata tags to an audio file and return the modified buffer. The input
 file is not modified — a path is read, not written; use
 [`applyTagsToFile()`](#applytagstofile) to update a file in place.
 
+Tags are applied as property edits: only the fields you name change, in every
+tag of the file that holds them, and every other field keeps its bytes. On MP4
+that includes typed or binary freeform atoms, such as an integer `BARCODE`.
+
 ```typescript
 function applyTags(
   input: AudioFileInput,
   tags: Partial<TagInput>,
-): Promise<Uint8Array>;
+  options?: PropertyWriteOptions,
+): Promise<AppliedTags>;
+
+interface AppliedTags {
+  bytes: Uint8Array;
+  notStored: string[];
+}
 ```
 
 #### Parameters
@@ -126,10 +141,52 @@ function applyTags(
   data (Uint8Array/ArrayBuffer), browser `File`, or `NamedAudioInput`
 - `tags`: Object containing tags to apply (partial update supported, type
   `Partial<TagInput>`)
+- `options`: `{ strict: true }` throws a `TagLibError` with the code
+  `PROPERTY_NOT_STORED` instead, and writes nothing, when the file cannot store
+  one of the fields
 
 #### Returns
 
-Promise resolving to the modified audio file as Uint8Array.
+Promise resolving to `bytes`, the modified audio file, and `notStored`, the
+fields that were not stored, by the names you used. It is empty when everything is
+stored, and otherwise has:
+
+- what no tag of the file can hold: a MOD file has a title but no artist. See
+  [`setProperties()`](#setproperties) for what counts.
+- a name that is no tag field: `ALBUM` for `album`, or a misspelling.
+- the field that lost where two of the same property say different things.
+
+These are the fields that share a property: `year` and `date`, `track` and `trackNumber`,
+`advisory` and `itunesAdvisory`. `readTags()` gives both. After a change of one, a write to
+the same file takes the one you changed. In a write to **another** file both are new, so the
+second of each pair counts. To copy tags with another year, set both:
+
+```typescript
+import { applyTagsToFile, readTags } from "taglib-wasm/simple";
+
+const tags = await readTags("song.mp3");
+await applyTagsToFile("copy.flac", { ...tags, year: 1999, date: "1999" });
+```
+
+The result of `readTags()` can be given as it is. Its text fields, custom names and
+lyrics are written; pictures, ratings and chapters have methods of their own
+(`setPictures()`, `setRatings()`, `setChapters()`), and so have the broadcast data of a WAV
+file (`setBext()`, `setIxml()`). Some formats state a rating or chapters
+as text, such as `RATING` or `CHAPTER001NAME`: `notStored` names these unless `tags` also
+has `ratings` or `chapters`, and `setProperty()` writes them.
+
+What a file says about its own audio is not written either, and `notStored` does not name it,
+for it would be wrong in another file. To write such a value yourself, use `setProperty()`:
+
+| Written by          | Fields                                                                                                                                                                            |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Apple               | `iTunSMPB` (gapless playback), `ENCODING PARAMS`                                                                                                                                  |
+| The FLAC tools      | `WAVEFORMATEXTENSIBLE_CHANNEL_MASK` (speaker layout)                                                                                                                              |
+| Windows Media       | `ISVBR`, `VBRPEAK`, `PEAKVALUE`, `AVERAGELEVEL`, `DEVICECONFORMANCETEMPLATE`, `WMFSDKVERSION`, `WMFSDKNEEDED`, `MEDIAFOUNDATIONVERSION`, and the four that begin with `WM/WMADRC` |
+| mp3gain and aacgain | `MP3GAIN_UNDO`, `MP3GAIN_MINMAX`, `MP3GAIN_ALBUM_MINMAX`, `REPLAYGAIN_UNDO`, `REPLAYGAIN_TRACK_MINMAX`, `REPLAYGAIN_ALBUM_MINMAX`                                                 |
+| ID3v2 (`TLEN`)      | `LENGTH`                                                                                                                                                                          |
+
+ReplayGain, Sound Check and R128 values are written.
 
 #### Example
 
@@ -137,7 +194,7 @@ Promise resolving to the modified audio file as Uint8Array.
 import { applyTags } from "taglib-wasm/simple";
 
 // Update specific tags from file path
-const modifiedBuffer = await applyTags("song.mp3", {
+const { bytes: modifiedBuffer } = await applyTags("song.mp3", {
   title: "New Title",
   artist: "New Artist",
   year: 2024,
@@ -146,10 +203,17 @@ const modifiedBuffer = await applyTags("song.mp3", {
 // Write the modified file
 await Deno.writeFile("song-updated.mp3", modifiedBuffer);
 
+// See what a file cannot hold
+const { bytes, notStored } = await applyTags("song.mod", {
+  title: "New Title",
+  artist: "New Artist",
+});
+console.log(bytes.length, notStored); // ..., ["artist"]
+
 // From File object (browsers)
 const file = (document.getElementById("file-input") as HTMLInputElement)
   .files![0];
-const modifiedBufferFromFile = await applyTags(file, {
+const { bytes: modifiedBufferFromFile } = await applyTags(file, {
   title: "New Title",
   artist: "New Artist",
 });
@@ -159,8 +223,29 @@ const modifiedBufferFromFile = await applyTags(file, {
 
 Update metadata tags in an audio file and save changes to disk.
 
+Calls for the same file may run at the same time. They take turns, also with
+`TagLib.updateFile()`, `TagLib.copyWithTags()`, `writeTagsBatch()` and the
+functions that import or copy cover art, so every edit reaches the file and the
+result is that of the same calls one after the other. Functions that run a callback of
+yours, `TagLib.edit()` and `editTagsBatch()`, do not wait for these: await one
+before you start the other.
+
+On MP4 a tag update changes only the atoms of the fields it names: a typed or
+binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
+every property write and clear, and only the exact-item methods
+(`removeMP4Item()`, `setMP4FreeformItems()`) remove it. See
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
+
 ```typescript
-function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
+function applyTagsToFile(
+  file: string,
+  tags: Partial<TagInput>,
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult>;
+
+interface TagWriteResult {
+  notStored: string[];
+}
 ```
 
 #### Parameters
@@ -168,10 +253,15 @@ function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
 - `file`: File path as a string (required for disk operations)
 - `tags`: Object containing tags to update (partial update supported, type
   `Partial<TagInput>`)
+- `options`: `{ strict: true }` throws a `TagLibError` with the code
+  `PROPERTY_NOT_STORED` instead, and writes nothing, when the file cannot store
+  one of the fields
 
 #### Returns
 
-Promise that resolves when the file has been successfully updated on disk.
+Promise that resolves when the file has been successfully updated on disk, with
+`notStored`: the fields that the file cannot hold, as in
+[`applyTags()`](#applytags).
 
 #### Example
 
@@ -221,8 +311,8 @@ interface AudioProperties {
   // Format-specific extras, absent when not meaningful for the format
   readonly durationMs?: number; // Duration in milliseconds (more precise than `duration`)
   readonly codecId?: string; // MP4/M4A only — raw sample-entry four-CC ("mp4a", "alac", "ec-3", "fLaC")
-  readonly mpegVersion?: number; // MPEG version (1 or 2, MP3 only)
-  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3, MP3 only)
+  readonly mpegVersion?: number; // MPEG version (1, 2, 2.5, or 4 for ADTS; MP3/ADTS only)
+  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3; 0 for ADTS)
   readonly isEncrypted?: boolean; // DRM-encrypted (when the format reports it; MP4/ASF always)
   readonly formatVersion?: number; // Format-specific version number (APE, WavPack, TTA, …)
   readonly bitrateMode?: BitrateMode; // Bitrate mode (MP3 only)
@@ -259,8 +349,20 @@ console.log(`Lossless: ${props.isLossless}`);
 
 ### clearTags()
 
-Remove all metadata tags and embedded pictures from an audio file and return the
-stripped content. The input file is not modified — a path is read, not written.
+Remove the metadata modeled by the library from an audio file and return the
+stripped content: the text properties exposed by `properties()`, plus the
+dedicated structured fields (pictures, lyrics, ratings, chapters, synchronized
+ID3v2 frames, and BWF bext/iXML when present). Tag constructs outside those
+surfaces — for example raw/unmodeled ID3v2 frames, unmapped MP4 atoms, or MP4
+freeform items the `PropertyMap` does not represent — are not named by this
+sweep and may remain; clear those through their exact accessors
+(`setMP4FreeformItems([])`, `removeMP4Item()`, `removeId3v2Frames()`, ...).
+The input file is not modified — a path is read, not
+written.
+
+What the file says about its own audio is not metadata, and stays: the fields in the
+[table of `applyTags()`](#applytags), such as Apple's gapless information (`iTunSMPB`),
+without which albums that run together get short gaps, and a FLAC's cue sheet.
 
 ```typescript
 function clearTags(file: AudioFileInput): Promise<Uint8Array>;
@@ -273,8 +375,8 @@ function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 
 #### Returns
 
-Promise resolving to the modified audio file as `Uint8Array`, with all tags and
-pictures removed.
+Promise resolving to the modified audio file as `Uint8Array`, with the modeled
+text properties and structured metadata cleared.
 
 #### Example
 
@@ -414,7 +516,7 @@ either `"sha256"` or `"md5"`.
 | `"encoded"` (default) | `"sha256"`  | `"file"`                | the whole file — a format with no payload rule (Ogg, WMA, …) or a walk that gave up on the bytes it was given   | the file's byte count    |
 | `"pcm"`               | `"md5"`     | `"flac-streaminfo-md5"` | FLAC's own STREAMINFO MD5: the digest of the _uncompressed_ stream, read out of the file's first metadata block | `16`                     |
 
-`basis: "pcm"` is FLAC-only and throws `UnsupportedFormatError` for any other
+`basis: "pcm"` is FLAC-only and throws `UNSUPPORTED_OPERATION` for any other
 format. Everything else is `basis: "encoded"`, the SHA-256 over the media
 payload as it is stored.
 
@@ -467,28 +569,43 @@ not move the digest" promise is a promise about `"audio-payload"` only.
 
 An input TagLib cannot read fails by content, and for everything that is simply
 nothing it fails the same way whatever the input form and whichever backend: a
-zero-length input or junk bytes throw `InvalidFormatError`, a path that is not
-there throws `FileOperationError`, and none of them reports a `source`.
+zero-length input or junk bytes throw `INVALID_FORMAT`, a path that is not
+there throws `FILE_NOT_FOUND`, and none of them reports a `source`.
 
-**One asymmetry survives — on WASI only; Emscripten reads a path as a buffer, so the
-two forms agree there — and it is the one to guard against treating a digest as
-evidence.** A **buffer** (`Uint8Array`, `ArrayBuffer`, `File`) is refused by
-content. A **path** is opened first, and its file class is chosen by extension —
-so a path whose bytes the parse reads _something_ out of can still answer a
-digest where the identical bytes as a buffer throw. Upstream's corrupt
+**A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
+buffer has none.** Both bindings use the same native selector, which weighs the
+evidence. Anchored content wins outright: container magic at the header
+position (after any ID3v2 tag; Ogg's probe is not yet anchored, taglib-mfmy.19), a TrueAudio header whose checksum holds, or an
+IT, S3M or XM parse that validates. So an MP4 that merely contains `fLaC`, a WAV
+whose INFO text contains `MAC `, a WAV named `.mp3`, and a module titled `ID3`
+or `TTA1` all open as what they are. Below that, the filename's format wins when
+TagLib's own probe for it agrees (a `.mod` name takes the bytes only when a
+tracker signature is recognized or no MPEG stream is detected, so an MP3 named
+`.mod` stays MP3). Then comes a MOD whose signature at offset 1080 names a
+tracker, whose patterns fit in the file, and whose bytes TagLib does not detect
+as MPEG; then TagLib's own unanchored probes; then MPEG; then extension
+admission, which requires audio evidence. When anchored evidence is tied, the
+extension breaks the tie; an anonymous buffer that is a valid file of two
+formats throws `AMBIGUOUS_FORMAT`, whose message names the
+remedy, opening it as `{ name, data }`. A partial save and the handle it
+settles keep the class chosen at open. A
+named input whose bytes the selector reads _something_ out of can still answer
+a digest where the identical anonymous bytes throw: upstream's corrupt
 `garbage.mp3` answers `source: "audio-payload"` by path and throws as a buffer,
-and a junk file named `.mpc` answers `source: "file"` by path; the set measured in
-this repository's and upstream's corpora is pinned by
+and a junk file named `.mpc` answers `source: "file"` by path. The set measured
+in this repository's and upstream's corpora is pinned by
 `PATH_ACCEPTS_WHILE_BUFFER_REFUSES` in `tests/checksum-input-contract.test.ts`,
 and property-yielding junk in general behaves this way. Read "the call throws" as
 a promise about zero-length, unrecognizable and missing inputs — not as "no
 corrupt file on disk can answer a digest".
 
-What a path _is_ refused for is being nothing at all: the parse must have read an
-audio property, or the head must be content a detector recognises. So `empty.mp3`
-and a junk `.mp3` are refused whatever the extension says, exactly as the same
-bytes are as a buffer, and a file whose head is unreadable but whose audio TagLib
-does read (an MP3 behind a large APEv2 tag, say) still opens.
+A path _is_ refused for being nothing at all: zero-byte files are refused whatever
+the extension, and a non-tracker extension-admitted parse must have read audio
+evidence, so `empty.mp3` and a junk `.mp3` are refused exactly as the same bytes
+are as a buffer. A structurally identified container is admitted even with zero measured
+audio properties (a metadata-only MP4 whose trailing `moov` lies past the first
+4 KiB, say), and a file whose head is unreadable but whose audio TagLib does read
+(an MP3 behind a large APEv2 tag, say) still opens.
 
 <!-- Walk trace (rows above): src/taglib/media-ranges.ts — `walkMpeg` (ID3v2 skip,
      64 KiB MPEG_SCAN_LIMIT, trailing-tag trim), `walkMp4` (per-mdat),
@@ -515,8 +632,8 @@ const pcm = await readMediaChecksum("song.flac", { basis: "pcm" });
 ```
 
 A partial load does not weaken the digest: a `File` big enough for `TagLib.open`
-to splice a header+footer window is still checked as the file it came from, not
-as the window image.
+to window its header and footer is still checked as the file it came from, not
+as the partial window bytes.
 
 ### getTagLib()
 
@@ -569,11 +686,14 @@ Configuration options for batch operations:
 
 ```typescript
 interface BatchOptions {
-  /** Number of files to process concurrently (default: 4) */
+  /** Number of files to process concurrently, 1 or more (default: 4) */
   concurrency?: number;
   /** Continue processing on errors (default: true) */
   continueOnError?: boolean;
-  /** Progress callback */
+  /**
+   * Called as each input finishes, in completion order (not input order; the
+   * returned `items` array is always in input order).
+   */
   onProgress?: (processed: number, total: number, currentFile: string) => void;
   /** AbortSignal to cancel the batch operation between chunks */
   signal?: AbortSignal;
@@ -594,7 +714,7 @@ Result structure for batch operations:
 ```typescript
 type BatchItem<T> =
   | { status: "ok"; path: string; data: T }
-  | { status: "error"; path: string; error: Error };
+  | { status: "error"; path: string; error: TagLibError };
 
 interface BatchResult<T> {
   /** Results for each file (check status to discriminate) */
@@ -781,9 +901,29 @@ function writeTagsBatch(
     tags?: Partial<TagInput>; // typed merge
     properties?: Record<string, string[]>; // raw WIRE-key map ([] removes)
   }>,
-  options?: BatchOptions,
-): Promise<BatchResult<void>>;
+  options?: BatchOptions & PropertyWriteOptions,
+): Promise<BatchResult<TagWriteResult>>;
 ```
+
+Each item with the status `ok` has `data.notStored`: the fields that this file
+cannot hold, typed ones first. With `{ strict: true }`, such a file is left as it
+is, and its item is an error with the code `PROPERTY_NOT_STORED`.
+
+Each update is applied in one save through TagLib's `PropertyMap`
+(`setProperties`), merging the typed `tags` and raw `properties` channels. Raw entries
+count as the later ones when both name a field (see
+[`setProperties()`](#setproperties)). A
+file may appear more than once, also under several names: its entries apply in
+input order, each on top of the one before, whatever the `concurrency`. If
+another program changes the file in between, the next entry fails and that change
+is kept. With `continueOnError: false`, no entry starts after a failure, and the
+call rejects once those that had started have ended. Results are in input order; `onProgress` is called as
+each input completes (completion order).
+On MP4 a tag update changes only the atoms of the fields it names: a typed or
+binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
+every property write and clear, and only the exact-item methods
+(`removeMP4Item()`, `setMP4FreeformItems()`) remove it. See
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
 
 #### Example
 
@@ -802,8 +942,11 @@ const result = await writeTagsBatch(
   { concurrency: 8 },
 );
 
-const updated = result.items.filter((i) => i.status === "ok").length;
-console.log(`Updated ${updated} files`);
+for (const item of result.items) {
+  if (item.status === "error") console.error(item.path, item.error);
+  else if (item.data.notStored.length > 0)
+    console.warn(item.path, "cannot hold", item.data.notStored);
+}
 ```
 
 Mutator-callback variant `editTagsBatch()` — opens each file, applies
@@ -812,7 +955,7 @@ Mutator-callback variant `editTagsBatch()` — opens each file, applies
 ```typescript
 function editTagsBatch(
   files: string[],
-  mutator: (audioFile: AudioFile, path: string) => void,
+  mutator: (audioFile: AudioFile, path: string) => unknown,
   options?: BatchOptions,
 ): Promise<BatchResult<void>>;
 ```
@@ -821,15 +964,15 @@ function editTagsBatch(
 
 - `files`: Paths on disk to open, mutate, and save in place
 - `mutator`: Called once per file with the open `AudioFile` and the `path` it
-  was opened from; changes are saved automatically after it returns. The pair is
+  was opened from. It may be async; changes are saved once it has finished. The pair is
   a per-invocation contract, so a precomputed per-path plan needs no order
   coupling (a one-argument mutator keeps working)
-- `options`: Same options as `writeTagsBatch()`
+- `options`: `BatchOptions`, as for `readTagsBatch()`
 
 #### Returns
 
-Promise with per-file `ok`/`error` items in input order plus `duration` — the
-same result contract as `writeTagsBatch()`.
+Promise with per-file `ok`/`error` items in input order plus `duration`. What
+[`setProperties()`](#setproperties) could not store is for the mutator to look at.
 
 ### findDuplicates()
 
@@ -992,9 +1135,24 @@ interface OpenOptions {
 ```
 
 `partial` affects a `File` input and a path opened on the Emscripten backend; a
-WASI path open is seek-based and ignores it. A partially loaded handle cannot
-`save()` or `getFileBuffer()` (both throw `FileOperationError`): use
-`saveToFile()`, or open with `{ partial: false }` when you need the bytes.
+WASI path open is normally seek-based and ignores it, but a path the WASI guest
+cannot resolve directly (for example a POSIX path containing `..` or a
+backslash) falls back to host-buffer I/O and can be partially loaded like any
+other path open. A partially loaded handle cannot `save()` (`SAVE_REFUSED`)
+or `getFileBuffer()` (`INVALID_ARGUMENT`) because only its header and footer windows are
+in memory: use `saveToFile()` (in place or to a different destination — the
+complete source is re-read and the accepted edits replayed onto a fresh full
+handle), or open with `{ partial: false }` when you need the bytes in memory.
+Partial loading applies when the metadata is provably inside the windows and
+their real positions and file length establish every measurement and trailer:
+MP4 (faststart, with the top-level media atom headers observable), FLAC
+(metadata chain and any trailer inside the windows), Ogg (all codec header
+packets in the header window and a complete final page in the footer), and MPEG
+with a Xing/Info/VBRI header declaring frames and size whose first frame chains
+to a verified next frame header in the window. A footer window smaller than the
+128-byte ID3v1 block falls back to a full load; when the last 128 bytes are
+ID3v1, the footer must be at least 160 bytes so an APEv2 footer immediately
+before it can be probed. Other files load in full.
 
 ##### Returns
 
@@ -1002,9 +1160,10 @@ Promise resolving to an `AudioFile` instance.
 
 ##### Throws
 
-- `InvalidFormatError` if the file cannot be parsed as audio
-- `FileOperationError` if a path cannot be read (for example a path outside
-  the WASI preopens)
+- `INVALID_FORMAT` if the file cannot be parsed as audio, `AMBIGUOUS_FORMAT` if it
+  is a valid file of two formats
+- `FILE_NOT_FOUND`, `PERMISSION_DENIED`, `PATH_OUTSIDE_SANDBOX` or `IO_FAILED` if a
+  path cannot be read
 
 ##### Example
 
@@ -1040,17 +1199,26 @@ Update tags in a file and save changes to disk in one operation. This is a
 convenience method that opens, modifies, saves, and closes the file.
 
 ```typescript
-updateFile(path: string, tags: Partial<TagInput>): Promise<void>
+updateFile(
+  path: string,
+  tags: Partial<TagInput>,
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult>
 ```
 
 ##### Parameters
 
 - `path`: File path to update
 - `tags`: Object containing tags to update
+- `options`: `{ strict: true }`, as for [`applyTagsToFile()`](#applytagstofile)
+
+##### Returns
+
+Promise with `notStored`, the fields that the file cannot hold.
 
 ##### Throws
 
-- Error if file operations fail
+- `TagLibError` if the file cannot be read, or the save fails
 
 ##### Example
 
@@ -1129,7 +1297,12 @@ Create a copy of a file with updated tags. Reads the source file, applies the
 specified tags, and saves to a new destination path.
 
 ```typescript
-copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>): Promise<void>
+copyWithTags(
+  sourcePath: string,
+  destPath: string,
+  tags: Partial<TagInput>,
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult>
 ```
 
 ##### Parameters
@@ -1137,6 +1310,12 @@ copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>): Pro
 - `sourcePath`: Path to the source audio file
 - `destPath`: Path where the copy will be saved
 - `tags`: Tags to set on the copy (type `Partial<TagInput>`)
+- `options`: `{ strict: true }` throws, and writes no copy, when the copy cannot
+  store one of the fields
+
+##### Returns
+
+Promise with `notStored`, the fields that the copy cannot hold.
 
 ##### Example
 
@@ -1148,9 +1327,9 @@ await taglib.copyWithTags("original.mp3", "copy.mp3", {
   comment: "This is a copy",
 });
 
-// Transcode workflow: copy tags to a re-encoded file
-await taglib.copyWithTags("master.flac", "output.mp3", {
-  comment: "Converted from FLAC",
+// Save a tagged copy (audio bytes are copied as-is; no transcoding)
+await taglib.copyWithTags("master.flac", "archive/master.flac", {
+  comment: "Archived copy",
 });
 ```
 
@@ -1249,8 +1428,8 @@ interface AudioProperties {
   // Format-specific extras, absent when not meaningful for the format
   readonly durationMs?: number; // Duration in milliseconds (more precise than `duration`)
   readonly codecId?: string; // MP4/M4A only — raw sample-entry four-CC ("mp4a", "alac", "ec-3", "fLaC")
-  readonly mpegVersion?: number; // MPEG version (1 or 2, MP3 only)
-  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3, MP3 only)
+  readonly mpegVersion?: number; // MPEG version (1, 2, 2.5, or 4 for ADTS; MP3/ADTS only)
+  readonly mpegLayer?: number; // MPEG layer (1, 2, or 3; 0 for ADTS)
   readonly isEncrypted?: boolean; // DRM-encrypted (when the format reports it; MP4/ASF always)
   readonly formatVersion?: number; // Format-specific version number (APE, WavPack, TTA, …)
   readonly bitrateMode?: BitrateMode; // Bitrate mode (MP3 only)
@@ -1320,20 +1499,21 @@ Get the tag object for reading/writing basic metadata.
 tag(): MutableTag
 ```
 
-Returns a `MutableTag` object with getters and setters for metadata fields. Each
-read field is `undefined` when the tag does not carry it:
+Returns a `MutableTag` object with getters and setters for metadata fields. The
+scalar getters return TagLib's raw scalar values — an empty string or `0` when
+absent; `date` is `undefined` when absent:
 
 ```typescript
 interface MutableTag {
-  // Read properties (readonly; undefined when absent)
-  readonly title: string | undefined;
-  readonly artist: string | undefined;
-  readonly album: string | undefined;
-  readonly comment: string | undefined;
-  readonly genre: string | undefined;
-  readonly year: number | undefined;
+  // Read properties (readonly)
+  readonly title: string;
+  readonly artist: string;
+  readonly album: string;
+  readonly comment: string;
+  readonly genre: string;
+  readonly year: number; // 0 when absent
   readonly date: string | undefined; // Full release date (e.g. "1975-10-31"), the lossless companion to `year`. Same underlying tag at higher precision.
-  readonly track: number | undefined;
+  readonly track: number; // 0 when absent
 
   // Write methods (chainable)
   setTitle(value: string): MutableTag;
@@ -1341,9 +1521,9 @@ interface MutableTag {
   setAlbum(value: string): MutableTag;
   setComment(value: string): MutableTag;
   setGenre(value: string): MutableTag;
-  setYear(value: number): MutableTag;
-  setDate(value: string): MutableTag; // Set the full release date; `year` resyncs to the leading year. `setDate("")` clears both date and year.
-  setTrack(value: number, total?: number): MutableTag; // Explicit total writes "n/total"; omitted keeps a stated pair; non-positive total clears the denominator.
+  setYear(value: number): MutableTag; // DATE; 0 clears. Removes any legacy YEAR copy.
+  setDate(value: string): MutableTag; // The full release date (DATE); `year` reads its leading number. "" clears. Removes any legacy YEAR copy.
+  setTrack(value: number, total?: number): MutableTag; // TRACKNUMBER: "n/total" with a positive total; without one the file's total is kept, and a 0 total drops it. A 0 track clears. Removes any legacy TRACKNUM copy.
 }
 ```
 
@@ -1355,30 +1535,51 @@ console.log(tag.title); // Read
 tag.setTitle("New Title").setArtist("New Artist"); // Write (chainable)
 ```
 
-A multi-value field reads as its **first** value, the same scalar view on both
-backends (e.g. a FLAC `TITLE` holding `["T1", "T2"]` reads as `"T1"`). Use
-`properties()`, `getProperty()`, and `setProperties()` for the array view.
-Writing the scalar read back is a no-op while the field holds more than one
-value, so a read-modify-write loop never drops hidden values; to collapse it
-deliberately, write a one-element list through `setProperties()`.
+The scalar accessors are a view of `properties()`. Each getter reads the same
+projection, and each setter is a property edit of its field: `TITLE`, `ARTIST`, `ALBUM`,
+`COMMENT`, `GENRE`, `DATE` (for `setYear` and `setDate`) or `TRACKNUMBER`.
+The year and track setters also remove the field's legacy copy (`YEAR`,
+`TRACKNUM`), and a read falls back to it when the main key is absent.
+`comment` is the plain comment: on ID3v2 the comment frame without a
+description (never iTunes' Sound Check data), on Xiph the `COMMENT` field
+(`DESCRIPTION` is a separate property). Reading a field and writing it back
+changes nothing: when the read joined several values or narrowed a date or
+track (`"1986-03-25"` reads as `1986`, `"A1"` as `0`), the write leaves the
+stored value alone. A `year` is the date's first four digits, or fewer when
+nothing follows them (`"199?"` names no year), and ID3v1 gets the same one.
+`date` falls back to a legacy `YEAR` as `year` does. An empty string or a `0`
+year or track clears the field, unless that is what the field already reads
+(a `TRACKNUMBER` of `"A1"` reads `0`, so `setTrack(0)` leaves it); use
+`removeProperty()` to clear it then. The text setters take strings only and throw
+`INVALID_ARGUMENT` for anything else.
+Use `properties()`, `getProperty()`, and `setProperties()` for the array view.
+
+A field holding several values reads as one string joined with `" / "`
+(`"Alice / Bob"`). That is TagLib's own convention: its `Tag::joinTagValues()`
+joins values this way for ID3v2, Vorbis, APE and WMA. TagLib's MP4 getters
+alone use `", "`; TagLib-Wasm keeps TagLib's general convention for every
+format, so the same values read the same way in any container. The separator
+exists only in this string: values are never stored joined, and
+`properties()` and `getProperty()` return them as an array.
 
 Every setter returns the same `MutableTag`, so writes can be chained. `save()` is
 not part of the chain: it is the terminal operation on the open `AudioFile`.
 
-On MP4 these setters are field-level, not atom-level. A clear (`""` or `0`)
-removes only the standard atom (`©nam`, `trkn`, `©day`, …) and leaves
-an unowned freeform twin such as `----:com.apple.iTunes:TITLE` in place. The
-comment setter is the exception: `setComment("")` writes the full PropertyMap,
-so it applies the freeform twin-clear as well. `setTrack(n)` keeps a stated
-pair's denominator; a `setProperties({ trackNumber })` write replaces the raw
-pair.
+Because a setter is a property edit, it updates every copy of the field the
+file holds (an MP3's ID3v2, APEv2 and ID3v1 tags; a freeform MP4 twin of a
+standard atom; a raw WMA attribute named after the field) and leaves every
+other field as it is (see
+[Files with multiple tags](../concepts/files-with-multiple-tags.md)). `setTrack(value, total)` with a positive total writes
+`value/total`.
 
 #### Property Map Methods
 
 ##### properties()
 
-Get all metadata properties as a key-value map. Includes both standard and
-format-specific properties.
+Get every property that has a text value as a key-value map, standard and
+format-specific ones. No list is empty, and neither is any value. A field that is
+empty, encrypted or not text doesn't appear; for MP3, use
+[`getId3v2Frames()`](#getid3v2frames) to find it.
 
 ```typescript
 properties(): PropertyMap
@@ -1394,27 +1595,62 @@ type PropertyMap =
 
 ##### setProperties()
 
-Merge a partial PropertyMap into the file: keys in the map are replaced, keys it
-omits are left unchanged, and an empty array removes a key. Both backends behave
-the same way; `setProperties({ albumArtist: ["VA"] })` changes only
-`albumArtist`.
+Merge a partial PropertyMap into the file's live TagLib property map: keys in
+the map are replaced, keys it omits are left unchanged in their existing native
+spelling, and an empty array or string removes a key. A field with one value can
+be given as a string: `{ title: "New" }` is `{ title: ["New"] }`. Anything else,
+such as a number, throws `INVALID_ARGUMENT` before anything changes. For the projected PropertyMap, an
+edited field also replaces or removes the other ASCII-uppercased alias spellings
+that resolve to the same canonical key (for example `ALBUM ARTIST` for
+`albumArtist`). Only the named keys change, in every tag of the file that
+holds them, each through its own TagLib API (see
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#property-writes-an-edit-to-one-field-rewrites-every-tag)).
+On MP4 an existing atom keeps its spelling (`iTunNORM`), its other case
+spellings are removed, and a typed or binary freeform atom (an Apple-mean
+integer `BARCODE`) survives every property write and clear; use
+`removeMP4Item()` / `setMP4FreeformItems()` to remove one. The same applies to
+`setProperty()` and `removeProperty()`.
 
-A total-only write (`{ TRACKTOTAL: ["12"] }` or `{ DISCTOTAL: … }`) pairs with
-the number already on the file, in every format (`"5/11"` → `"5/12"`). Vorbis
-(FLAC, OGG), WAV and AIFF store the result as separate `TRACKNUMBER`/
-`TRACKTOTAL` fields; ID3 (MP3) and MP4 store the combined `"n/total"` value. A
-pair supplied in the same map wins. A total needs a number: on a file with no
-number, the pair encodes as `0/<total>` (`"0/12"`).
+When one map names a field under two spellings, the later entry wins, so
+`{ ...file.properties(), UPC: ["2"] }` sets the barcode. An empty entry never
+erases a value given under the other spelling.
+
+A value containing an embedded NUL throws `INVALID_ARGUMENT` before anything
+changes, as in every method that writes text: no tag can store one. Write
+several values as separate list entries.
+
+Not every format has a place for every field. `setProperties()` writes what the
+file can hold and returns the keys it cannot, as you wrote them: a MOD file has
+no artist, and the BPM of an MP4 file is a whole number up to 32767. Such a
+field keeps the value it had. One of which only a part fits, such as the first of
+two titles, is written that far, and returned too. The list is empty when everything
+is stored.
+A removal is never in it. `setProperty()` and `tag()` do not report this.
 
 ```typescript
-setProperties(properties: PropertyMap): void
+const notStored = file.setProperties({ artist: ["Ann"], bpm: ["70000"] });
+if (notStored.length > 0) console.warn("Not in the file:", notStored);
+```
+
+With `{ strict: true }`, a key that would be returned throws a `TagLibError`
+with the code `PROPERTY_NOT_STORED` instead (`details.keys`, `details.format`),
+and nothing is written.
+
+```typescript
+setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[]
+
+interface PropertyWriteOptions {
+  strict?: boolean;
+}
 ```
 
 ##### getProperty()
 
-Get all values for a property key. Tag reads are arrays (taglib-sip2) —
-`undefined` means the key is absent; use `?.[0]` for the first value. The scalar
-convenience lives in the typed accessors (`tag().title`).
+Get all values for a property key. Tag reads are arrays of raw strings
+(taglib-sip2) — `undefined` means there is no text value, as in `properties()`;
+use `?.[0]` for the first value. Boolean/numeric interpretation lives on `ExtendedTag` /
+`readExtendedTag()`, not on this raw PropertyMap getter. The scalar convenience
+lives in the typed accessors (`tag().title`).
 
 ```typescript
 getProperty(key: string): string[] | undefined
@@ -1422,12 +1658,17 @@ getProperty(key: string): string[] | undefined
 
 ##### setProperty()
 
-Set a single property value.
-
-A `TRACKTOTAL`/`DISCTOTAL` write follows the same rule as `setProperties`: it
-replaces a denominator the number field already states, in every format —
-separate `TRACKNUMBER`/`TRACKTOTAL` fields on Vorbis (FLAC, OGG), WAV and AIFF;
-the combined `"n/total"` value on ID3 (MP3) and MP4.
+Set a single property value; an empty value removes the field. Uses the same
+alias-aware, case-folded field identity as `setProperties()` (exact public
+camelCase keys first; `year` maps to DATE while raw `YEAR` stays distinct, except
+on APE, Musepack and WavPack, where
+[a raw `YEAR` is stored only when there is no date](../concepts/taglib-foot-guns.md#ape-musepack-wavpack-a-year-write-replaces-the-full-date)),
+with the same PropertyMap scope and MP4 destructive behavior (exact mixed-case
+MP4 freeform atoms and mapped binary atoms are addressed with `setMP4Item()` /
+`setMP4FreeformItems()`, and mapped binary atoms also with the direct native
+Tag setters listed under [`tag()`](#tag)).
+A typed boolean value (for example `compilation`) is converted to the canonical
+`"1"`/`"0"` wire string before dispatch on both backends.
 
 ```typescript
 setProperty(key: string, value: string): void
@@ -1437,8 +1678,10 @@ setProperty(key: string, value: string): void
 
 Remove a single property by key. Equivalent to `setProperty(key, "")` — the
 empty-string clearing contract, made explicit (taglib-qyw2): an empty write
-removes the property from the file on save on both backends. Empty-string values
-are never stored.
+removes the property from the projected PropertyMap on save on both backends.
+Like `setProperty()`, it does not address an exact mixed-case MP4 freeform atom
+outside the PropertyMap (use `removeMP4Item()` there). In `setProperties()`, an
+empty array, an empty string and `[""]` are removal too.
 
 ```typescript
 removeProperty(key: string): void
@@ -1493,7 +1736,7 @@ setPictures(pictures: Picture[]): void
 ```
 
 An empty list clears pictures on every format. A non-empty list throws
-`UnsupportedFormatError` on formats with no picture-capable tag (MOD, S3M, XM,
+`UNSUPPORTED_OPERATION` on formats with no picture-capable tag (MOD, S3M, XM,
 IT, SHN) before either backend sees the write.
 
 ##### addPicture()
@@ -1504,7 +1747,7 @@ Add a single picture to the audio file.
 addPicture(picture: Picture): void
 ```
 
-Throws `UnsupportedFormatError` on the same formats. APEv2 (APE, WavPack, MPC)
+Throws `UNSUPPORTED_OPERATION` on the same formats. APEv2 (APE, WavPack, MPC)
 keeps one front and one back picture; other types share the front slot, and
 extras are discarded. Adding a FrontCover replaces the front slot; a BackCover
 or other type fills its slot only when empty and is discarded when occupied —
@@ -1560,6 +1803,17 @@ interface Chapter {
 }
 ```
 
+Chapter timestamps must be finite numbers: non-finite values (`NaN`,
+`Infinity`) are rejected with `INVALID_ARGUMENT` before ordering or end-time
+inference. Finite values round to the nearest integer millisecond and clamp to 0.
+The bound is selected from the requested destination before ordering and
+end-time inference: ID3v2 CHAP (MP3/AAC) and MP4 QuickTime (`"quicktime"`
+default, and the `"both"` intersection) cap at 4,294,967,295 ms (unsigned
+32-bit milliseconds); Nero `chpl` caps at 922,337,203,685,477 ms (signed 64-bit
+100-nanosecond units). Chapter titles and IDs cannot contain an embedded NUL; a
+rejected list leaves the existing chapters and their timestamps
+untouched.
+
 Chapters are read from ID3v2 `CHAP` frames (MP3) or, for MP4, a QuickTime
 chapter track (preferred when present) or a Nero `chpl` atom. `endTimeMs` is
 inferred for MP4 chapters as the next chapter's start time, or the track
@@ -1581,9 +1835,14 @@ interface SetChaptersOptions {
 ```
 
 MP3 (ID3v2 CHAP), ADTS/raw AAC and MP4 are supported; other formats throw
-`UnsupportedFormatError`. `setChapters([])` clears all chapters. For MP3, an
-omitted `endTimeMs` is filled from the next chapter's start (and from the track
-duration for the last chapter). Call `save()` to persist.
+`UNSUPPORTED_OPERATION`. `setChapters([])` clears all chapters. For MP3 and
+ADTS/raw AAC, an omitted `endTimeMs` is filled from the next chapter's start,
+and from the track duration for the last chapter. MP4 writers serialize only the
+title and start time. Timestamps are rounded to the nearest integer millisecond,
+clamped to 0, and bounded by the requested writer (ID3v2 CHAP and MP4
+QuickTime/`"both"`: 4,294,967,295 ms; Nero `chpl`: 922,337,203,685,477 ms);
+non-finite timestamps reject the whole write before ordering/inference. Call
+`save()` to persist.
 
 ```typescript
 const file = await taglib.open("audiobook.m4b");
@@ -1604,7 +1863,7 @@ file.save();
 
 Typed ID3v2 synchronized lyrics (SYLT) and event timing codes (ETCO). Neither
 frame is a text property, and both are MP3/ADTS AAC only — every other format
-throws `UnsupportedFormatError`. Raw payloads remain reachable through
+throws `UNSUPPORTED_OPERATION`. Raw payloads remain reachable through
 `getId3v2Frames("SYLT")` / `getId3v2Frames("ETCO")`. `timeMs` values are
 rounded to the nearest integer and clamped to 0 on write.
 
@@ -1734,7 +1993,7 @@ interface BroadcastAudioExtension {
 
 ##### setBext()
 
-Encode and write a `bext` chunk. Throws `UnsupportedFormatError` for
+Encode and write a `bext` chunk. Throws `UNSUPPORTED_OPERATION` for
 non-WAV/FLAC files. `version` defaults to 2 when any loudness field is present;
 over-long string fields are truncated to their widths and loudness values are
 clamped.
@@ -1783,11 +2042,15 @@ file.setIxml("<BWFXML>…</BWFXML>");
 file.save();
 ```
 
-#### Raw ID3v2 Frame Methods (MP3 / ADTS AAC)
+#### Raw ID3v2 Frame Methods
 
 Escape hatch for reading/writing raw ID3v2 frame bodies by frame ID — for vendor
 or unmodeled frames (`RGAD`, `NCON`, `SYTC`, custom `TXXX`, …) that have no
-dedicated `AudioFile` method.
+dedicated `AudioFile` method. Available on every format with an ID3v2 tag:
+MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UNSUPPORTED_OPERATION`. An
+encrypted or grouped frame of an ID3v2.4 tag keeps its bytes. When it would have to be
+written anew, as when the tag changes version, `save()` throws `SAVE_REFUSED`;
+remove the frame with `removeId3v2Frames()` or replace it first.
 
 ##### getId3v2Frames()
 
@@ -1816,20 +2079,18 @@ removeId3v2Frames(id: string): void
 ```
 
 `data` is the frame body without the 10-byte header — the caller owns the body
-encoding. Bytes round-trip verbatim for frames TagLib does not model. For
-TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only after
-`save()`, which re-reads the handle from the bytes it wrote; bytes may be
-normalized by that save or a later one; and raw reads reflect persisted state
-plus pending raw writes — not pending typed edits (backend-dependent). A typed
-write to the same ID as an existing raw write is silently ignored until that
-raw frame is removed or the file is saved — raw writes always win within a
-save. Frames with
-compression/encryption flags are not supported for write (writes emit zero
-flags). `Id3v2Frame.flags` exists for forward compatibility, but reads never
-populate it today — TagLib always blanks header flags when re-rendering a frame.
-On both backends, a raw write to an ID3v1-mapped frame ID (`TIT2`, `TPE1`,
-`TALB`, `COMM`, `TCON`, `TDRC`, `TRCK`) suspends the usual ID3v1↔ID3v2
-duplicate-sync on `save()` until that raw frame is removed.
+encoding. Frames are built with TagLib's frame factory: an ID TagLib models
+(`TIT2`, `COMM`, `APIC`, …) becomes that real frame type, so typed getters see
+the value immediately and a save renders it through TagLib (the bytes may be
+normalized); an unmodeled ID (`RGAD`, `NCON`, `SYTC`, …) stays an unknown frame
+and its bytes round-trip verbatim. Raw reads report the live tag's current
+frames, including typed edits made before save. Raw and typed writes operate on
+the same live TagLib tag, so for the same frame ID the later write wins.
+`setId3v2Frames()` replaces every frame with that ID (an empty array removes
+them); `removeId3v2Frames()` is the same as `setId3v2Frames(id, [])`.
+`Id3v2Frame.flags` exists for forward compatibility and is not filled in on read. A
+save keeps the flags of untouched ID3v2.4 frames. Frames with compression or
+encryption flags are not supported for write.
 
 ```typescript
 const file = await taglib.open("song.mp3");
@@ -1869,13 +2130,15 @@ a fresh read (`trkn` `"07/09"` reads `"7/9"`, `disk` `"5/0"` reads `"5"`,
 
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes, for example `©grp`)
   or a `----:mean:name` freeform key (for example
-  `----:com.apple.iTunes:iTunNORM`). Other keys read as `undefined`.
+  `----:com.apple.iTunes:iTunNORM`; mean and name must be non-empty and contain
+  no `:`). Other keys read as `undefined`.
 
 ##### Throws
 
-- Error if not an MP4 file
-- `MetadataError` for `covr`, `stem` or `chpl` (use `getPictures()` or
-  `getChapters()`)
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` for `covr`, `stem`, `chpl`, or `gnre` (`covr`/`stem` use the
+  picture API, `chpl` uses `getChapters()`, and `gnre` is the legacy numeric
+  genre atom — use the property `genre` API instead)
 
 ##### setMP4Item()
 
@@ -1888,25 +2151,23 @@ setMP4Item(key: string, value: string): void
 ##### Parameters
 
 - `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a
-  `----:mean:name` freeform key. An atom with no property mapping (for example
-  `abcd`) is written as that atom on both backends; a bare key that is neither
-  form is rejected. `covr`, `stem` and `chpl` are rejected; `rtng`
-  is the advisory byte, an integer 0–255 (an empty value removes it).
+  `----:mean:name` freeform key (mean and name non-empty, neither containing
+  `:`). An atom with no property mapping (for example `abcd`) is written as
+  that atom on both backends; a bare key that is neither form is rejected.
+  `covr`, `stem`, `chpl`, and `gnre` are rejected; `rtng` is the advisory
+  byte, an integer 0–255 (an empty value removes it).
 - `value`: Item value (at most 1 MiB); an empty string removes the atom. Each
-  call changes exactly the atom it names. Calls apply in order: a property
-  write drops the pending text atoms it supersedes, and the item/list log is
-  applied to the file last, so an item write after a property write wins for
-  that atom in the same save. A typed (non-UTF-8) freeform atom is never
-  removed by a property clear; it is replaced by a non-empty item/list write
-  under its own key, or by a property write TagLib stores on that exact atom
-  (a `title` write lands on `©nam`, so a typed `----:…:TITLE` twin survives).
+  call changes exactly the atom it names through TagLib's item API. Property
+  writes go through TagLib's PropertyMap, which uses TagLib's canonical
+  property spelling for the atoms it touches; use the exact-atom calls when a
+  specific atom name must be preserved.
 
 ##### Throws
 
-- Error if not an MP4 file, or if the key is neither a 4-character atom name
-  nor a `----:mean:name` freeform key
-- `MetadataError` for `covr`, `stem` or `chpl`, or for an `rtng` value that is
-  not an integer 0–255
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` if the key is neither a 4-character atom name nor a well-formed
+  `----:mean:name` freeform key, for `covr`, `stem`, `chpl`, or `gnre`, for an `rtng` value
+  that is not an integer 0–255, or for an ill-formed UTF-16 key/value
 
 ##### removeMP4Item()
 
@@ -1916,19 +2177,19 @@ Remove an MP4-specific metadata item.
 removeMP4Item(key: string): void
 ```
 
-Removes exactly the atom named. An unowned freeform twin of the same field, a
-typed atom, and every other atom are left alone. `covr`, `stem` and `chpl` are
-rejected; `rtng` clears the advisory byte.
+Removes exactly the atom named. Other atoms are left alone. `covr`, `stem`,
+`chpl`, and `gnre` are rejected; `rtng` removes the advisory byte.
 
 ##### Parameters
 
-- `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a
+- `key`: a 4-character MP4 atom name (four Latin-1 bytes) or a well-formed
   `----:mean:name` freeform key to remove
 
 ##### Throws
 
-- Error if not an MP4 file, or if the key is neither form
-- `MetadataError` for `covr`, `stem` or `chpl`
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` if the key is neither form, and for `covr`, `stem`, `chpl`, or
+  `gnre`
 
 ##### Example
 
@@ -1945,14 +2206,11 @@ if (file.isMP4()) {
 }
 ```
 
-The exact-atom guarantee covers the atoms these calls name. A save is a
-delta: it applies only the fields and atoms the caller wrote, so an unrelated
-freeform atom or pair total is never re-encoded. A property write applies to
-its own field only, but "field" includes that field's other spellings: a clear
-deletes an unowned UTF-8 freeform twin, and a write replaces an alias spelling
-it finds (a typed, non-UTF-8 twin survives). `tag()`/`properties()` twin-only
-reads — a freeform twin answering for a standard atom it does not own — remain
-a separate, pre-existing divergence (`taglib-6ubi.22`).
+`getMP4Item()`, `setMP4Item()` and `removeMP4Item()` address the exact atom they
+name through TagLib's item API. `properties()`/`setProperties()` use TagLib's
+PropertyMap, which writes property keys under TagLib's canonical spelling (for
+example an uppercase freeform atom name); use the exact-atom methods when an
+atom name must be preserved.
 
 ##### getMP4FreeformItems()
 
@@ -1996,24 +2254,34 @@ shape is int32-only.
 
 ##### Throws
 
-- Error if not an MP4 file
+- `UNSUPPORTED_OPERATION` if this is not an MP4 file
 
 ##### setMP4FreeformItems()
 
-Replace all freeform items. Entries with the same `mean`, `name`, and `type`
-are grouped into one atom; an empty array clears every freeform item. Standard
-MP4 atoms are unaffected. A single atom cannot mix types; a mixed list throws
-`MetadataError`.
+Replace every representable freeform item. The native collector excludes
+freeform atoms with an empty or colon-bearing `mean`/`name`, so those are
+neither read nor replaced. Entries with the same `mean`, `name`, and `type`
+are grouped into one atom; an empty array clears every representable freeform
+item. Standard MP4 atoms are unaffected. A single atom cannot mix types; a
+mixed list throws `INVALID_ARGUMENT`. Each encoded value is limited to 1 MiB; a
+larger value rejects the whole list before any atom changes.
 
-The write is an ordered diff: only atoms whose values changed are written, and
-each write names its exact `mean`/`name` atom. Typed atoms take part in the
-list; a property clear never removes one, and a non-empty item/list write under
-its own key (or a property write TagLib stores on that exact atom) replaces it.
+The write is an ordered diff over the representable list: only atoms whose
+values changed are written, and each write names its exact `mean`/`name` atom;
+other representable atoms (including foreign means and typed atoms) are left
+alone. Unrepresentable native atoms (empty/colon-bearing components) are
+outside the list's view. Typed atoms take part in the list, and a non-empty
+item/list write under its own key replaces it.
 
-Because the PropertyMap cannot represent binary or typed values, a text-only
-clear such as `clearTags()` removes the UTF-8 freeform items but leaves
-binary/typed atoms in place. Use `setMP4FreeformItems([])` to clear every
-freeform item.
+Property writes and clears use TagLib's `File::setProperties()` with the live
+property map. TagLib's MP4 tag erases or replaces the atom mapped from a
+property key without distinguishing its item type, so a property clear or
+property write can remove or overwrite a binary/typed freeform atom whose atom
+name maps to that property key (for example `----:com.apple.iTunes:MOOD` for
+`MOOD`). Freeform atoms the PropertyMap does not name (such as foreign means)
+are left alone. Because a text-level sweep does not enumerate every binary or
+unmapped atom, use `setMP4FreeformItems([])` to clear every representable
+freeform item and `removeMP4Item()` for exact atoms.
 
 ```typescript
 setMP4FreeformItems(items: readonly MP4FreeformItem[]): void
@@ -2038,8 +2306,8 @@ file.setMP4FreeformItems([
 
 ##### Throws
 
-- Error if not an MP4 file
-- `MetadataError` for an empty/colon-containing mean or name, an out-of-range
+- `UNSUPPORTED_OPERATION` if not an MP4 file
+- `INVALID_ARGUMENT` for an empty/colon-containing mean or name, an out-of-range
   integer, or a value shape that does not match the type
 
 #### AcoustID Integration
@@ -2092,47 +2360,62 @@ file.getProperty("replayGainAlbumPeak"); // string[] | undefined
 
 ##### Apple Sound Check and gapless playback
 
-Both are freeform MP4 atoms, written with Apple's exact casing (`iTunNORM` /
-`iTunSMPB`) rather than an upper-cased variant, so other tools recognise them.
+Both are freeform MP4 atoms. PropertyMap writes use TagLib's canonical
+upper-cased freeform fallback (`----:com.apple.iTunes:ITUNNORM` /
+`----:com.apple.iTunes:ITUNSMPB`), as explained in the
+[MP4 freeform casing note](./property-map.md). When another tool requires
+Apple's exact casing (`iTunNORM` / `iTunSMPB`), write the exact atom with
+`setMP4Item()` / `getMP4Item()` or the typed freeform API.
 
 ```typescript
-// Volume normalization (iTunNORM)
-file.setProperty("appleSoundCheck", iTunNORM);
-file.getProperty("appleSoundCheck"); // string[] | undefined
+// Volume normalization with Apple's exact casing (iTunNORM)
+file.setMP4Item("----:com.apple.iTunes:iTunNORM", iTunNORM);
+file.getMP4Item("----:com.apple.iTunes:iTunNORM"); // string | undefined
 
-// Gapless playback: encoder delay and padding (iTunSMPB)
-file.setProperty("appleGaplessInfo", iTunSMPB);
-file.getProperty("appleGaplessInfo"); // string[] | undefined
+// Gapless playback with Apple's exact casing (iTunSMPB)
+file.setMP4Item("----:com.apple.iTunes:iTunSMPB", iTunSMPB);
+file.getMP4Item("----:com.apple.iTunes:iTunSMPB"); // string | undefined
 ```
 
 #### File Operations
 
 ##### save()
 
-Save changes to the in-memory buffer, or in place for a WASI path open.
+Save changes to the in-memory buffer; a handle opened from a path saves in
+place (on either backend).
 
 ```typescript
-save(options?: SaveOptions): boolean
+save(options?: SaveOptions): true
 ```
 
-Returns `true` if successful. A failed write throws `FileOperationError` — in
-particular when the handle is partially loaded (open with `{ partial: false }`
-or use `saveToFile()`), and when a WASI path-mode write fails.
+Returns `true`, or throws: `SAVE_REFUSED` when nothing was written and the file can
+still be used, as for a partially loaded handle (open with `{ partial: false }` or use
+`saveToFile()`), a code of the category `file` when the file is as it was and the open file
+still has your edits, and `SAVE_FAILED` when the save failed in another way. The file must
+be reopened then, and it can be half written. Calling `save()` while any `saveToFile()` is in flight throws.
 
 `SaveOptions` is MP3/ID3-only and is ignored for other formats:
 
-- `id3v2Version?: 3 | 4` — version written for MP3 files (default `4`). v2.3
-  output is TagLib's documented lossy downgrade: TDRC becomes TYER+TDAT+TIME,
-  TDOR becomes TORY, TIPL/TMCL become IPLS, v2.4-only frames are dropped, and
-  UTF-8 text is coerced to UTF-16.
-- `id3v1?: "write" | "keep" | "remove"` — `"write"` (default) syncs ID3v1 from
-  ID3v2; `"keep"` writes only ID3v2, leaving the on-disk ID3v1 block untouched;
-  `"remove"` deletes the ID3v1 block. The values are exported as the
-  `Id3v1SaveMode` type.
+- `id3v2Version?: 3 | 4` — version written for MP3 files. An edit writes `4`, the
+  recommended version, unless you ask for `3`. Giving it converts the tag even
+  without an edit. v2.3
+  output uses that version's frames: TDRC becomes TYER+TDAT+TIME, TDOR becomes
+  TORY, TIPL/TMCL become IPLS, and UTF-8 text becomes UTF-16. Text those frames
+  cannot hold, such as the date `1986-03` or a mood, is
+  [kept in a custom frame](../concepts/taglib-foot-guns.md#mp3-an-id3v23-save-cuts-dates-and-genres-and-drops-mood);
+  v2.4-only frames that are not text are dropped.
+- `id3v1?: "write" | "keep" | "remove"` — without it, an edit updates the ID3v1
+  tag of a file that has one, and none is made. `"write"` writes one, made from
+  ID3v2 where the file has none; a field ID3v1 already has stays. `"keep"` leaves
+  the ID3v1 tag as it is on disk. `"remove"` deletes it, and what only it holds
+  moves to ID3v2. The values are exported as the `Id3v1SaveMode` type.
+
+A save without an edit keeps the file's bytes, unless `id3v2Version`, `"write"` or
+`"remove"` asks for a change.
 
 **Note**: For a buffer or `File` input this modifies the in-memory
 representation only; write the buffer to disk or use `saveToFile()`. A handle
-opened from a path on the WASI backend writes that file directly.
+opened from a path (on either backend) writes that file directly.
 
 ##### saveToFile()
 
@@ -2149,10 +2432,36 @@ saveToFile(path?: string, options?: SaveOptions): Promise<void>
 - `options` (optional): MP3/ID3 save controls — see `SaveOptions` under
   `save()`; ignored for other formats.
 
-**Smart Save for Partial Loading**: When the file was opened with partial
-loading enabled, `saveToFile()` automatically loads the complete file before
-saving, ensuring all audio data is preserved while applying your metadata
-changes.
+An existing file is changed where it is, so it keeps its permissions, dates, links and
+other attributes; a new one gets the permissions of any new file. A save to another path
+leaves the source untouched. A file that was opened in part is read whole, and the
+accepted edits are made again on that. Only what differs from the file is written, so a save
+without an edit leaves the file and its time alone. After a save that the disk refused, the
+next one writes the whole file.
+
+A save returns once the disk has the data, so it does not report success for data that a
+full disk or a network drive refused. Only a file system that cannot tell, such as a WebDAV
+drive in Deno on macOS, is not asked. In Bun on macOS, the data can still be in the memory of
+the drive, which matters only for a power cut right after the save.
+
+What makes the file longer is written first. If the disk is full, the save fails with
+`IO_FAILED` and the file is as it was. After that, a failure of the system throws
+`SAVE_FAILED`, and like a crash or a power cut it can leave the file half written. That
+includes a full disk where a copy of the file shares its blocks, as Finder’s Duplicate makes
+on APFS: there, also what stays in place needs space. To be safe from all that, save to a new
+path, rename that file yourself and reopen it.
+
+If another program changed or replaced the file since it was opened, or the target since
+`saveToFile()` was called, the save throws `FILE_CHANGED` and writes nothing. It sees this by
+the size and the time of the file, so not where another program or thread leaves both as they
+were. A save through another open file of the same thread is always seen. A symbolic
+link is followed; one to a file that does not exist throws `FILE_NOT_FOUND`.
+
+After a code of the category `file`, such as `PERMISSION_DENIED` or `IO_FAILED`, the target
+is as it was and the open file still has your edits: try again, or save to another path. If
+the open file or its file on disk may be half done, `isValid()` is `false`, and later saves
+throw `HANDLE_INVALIDATED` until you reopen it.
+Overlapping `saveToFile()` calls apply in call order, also to one file.
 
 ##### Example
 
@@ -2171,21 +2480,27 @@ after save() to get the updated file data.
 getFileBuffer(): Uint8Array
 ```
 
-Returns the complete audio file with any modifications.
+Returns the complete audio file with any modifications. Every call returns an
+independent copy: mutating the returned `Uint8Array` or transferring its
+`ArrayBuffer` does not alter the handle's private generation, later readbacks,
+or `mediaChecksum()`.
 
 ###### Throws
 
-- `FileOperationError`: If the file is partially loaded — a `File` larger than
-  the header and footer windows on either backend, or a path opened on the
-  Emscripten backend. Only those windows are in memory, so there is no complete
-  file to return. Use `saveToFile()`, or open with `{ partial: false }`. A WASI
-  path open is never partial and reads the file's bytes from disk.
-- `FileOperationError`: If the file was opened from a path on the WASI backend
-  (path mode) and the data cannot be read back from disk — for example, the
-  source file was moved or deleted after opening. The buffer is never silently
-  empty on failure. Note that when combined with `save()`, the save has already
-  written to disk before this read-back — a caught error does not mean the file
-  is untouched.
+- `INVALID_ARGUMENT` (`partial`): If the file was partially loaded — a `File` larger than
+  the header and footer windows on either backend, a path opened on the
+  Emscripten backend, or a WASI path that took the host-buffer fallback, when
+  the windows establish its metadata, geometry and trailers. Only those windows
+  are in memory, so there is no complete file to return. Use `saveToFile()`, or
+  open with `{ partial: false }`. A WASI path open in seek-based path mode is
+  never partial and reads the file's bytes from disk.
+- A code of the category `file`: If the file was opened from a path on the WASI backend
+  (path mode) and the data cannot be read back from disk — for example, another
+  program changed the file after opening or while it was being read, or
+  its identity cannot be established. The buffer is never silently empty on
+  failure. Note that when combined with `save()`, the save has already written
+  to disk before this read-back — a caught error does not mean the file is
+  untouched.
 
 ##### dispose()
 
@@ -2263,8 +2578,9 @@ type AudioFileInput =
 
 #### NamedAudioInput
 
-A buffer paired with a name, so batch results can be correlated back to their
-source.
+A buffer paired with a name. The name is the filename hint for format selection
+(required to open tracker modules from a buffer) and identifies the input in
+batch results.
 
 ```typescript
 interface NamedAudioInput {
@@ -2275,8 +2591,7 @@ interface NamedAudioInput {
 
 #### TagInput
 
-Input shape for writing tags; every field accepts a single string or a
-`string[]`.
+Input shape for writing tags. A text field accepts a single string or a `string[]`.
 
 ```typescript
 interface TagInput {
@@ -2287,10 +2602,10 @@ interface TagInput {
   readonly comment?: string | string[];
   readonly genre?: string | string[];
   readonly year?: number;
-  readonly date?: string | string[]; // wins over `year` when both set
-  readonly track?: number;
-  // Raw track field ("03", "3/12"); wins over `track` when both set, because it
-  // preserves padding and the "/total" suffix a number cannot represent
+  readonly date?: string | string[]; // the full date, such as "1999-05-06"
+  readonly track?: number; // 0 removes the track number, and `year: 0` the date
+  // Raw track field ("03", "3/12"), which keeps the padding and the "/total" that a
+  // number cannot have
   readonly trackNumber?: string | string[];
 
   // Extended string fields (abbreviated)
@@ -2301,7 +2616,6 @@ interface TagInput {
   readonly musicbrainzTrackId?: string | string[];
   readonly replayGainTrackGain?: string | string[];
   readonly appleSoundCheck?: string | string[]; // iTunNORM
-  readonly appleGaplessInfo?: string | string[]; // iTunSMPB
   // ...plus sort fields and further MusicBrainz/AcoustID/ReplayGain IDs
 
   // Extended numeric / boolean fields
@@ -2313,14 +2627,18 @@ interface TagInput {
 }
 ```
 
-Writing `totalTracks`/`totalDiscs` replaces a denominator the number field
-already states, in every format: `applyTags({ totalTracks: 11 })` on a file
-reading `"3/12"` writes `"3/11"`. Vorbis (FLAC, OGG), WAV and AIFF store the
-result as a separate `TRACKNUMBER`/`TRACKTOTAL` pair; ID3 (MP3) and MP4 store
-the combined `"n/total"` value. On one open handle the later of a pair and a
-total wins; a pair supplied in the same update still clears a stale separate
-total. A total needs a number: on a file with no number, the pair encodes as
-`0/<total>` (`"0/12"`).
+`year` and `date` share a property, and so do `track` and `trackNumber`:
+[`applyTags()`](#applytags) says which one counts.
+
+`totalTracks` and `totalDiscs` write the `TRACKTOTAL` and `DISCTOTAL`
+properties, which are paired with the number: on ID3v2 and MP4 the total lands
+in `TRCK`/`TPOS` or `trkn`/`disk`, and on Vorbis and APEv2 a slash-form number
+is updated to match. When one update gives `trackNumber: "3/12"` and a
+different `totalTracks`, the one that differs from the file wins (the total if
+both do, and `trackNumber` is then in `notStored`), so a `readTags()` result with one field
+changed writes back as intended. Removing the number, as with `track: 0`, also removes a
+total that the file stores with it (MP3, MP4), unless the same update gives `totalTracks`. See
+[TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
 
 #### PictureType
 
@@ -2490,9 +2808,7 @@ interface TypedAudioFile<F extends FileType> extends Omit<
 > {
   getFormat(): F;
   audioProperties(): TypedAudioProperties<F> | undefined;
-  getProperty<K extends FormatPropertyKey<F>>(
-    key: K,
-  ): PropertyValue<K>[] | undefined;
+  getProperty<K extends FormatPropertyKey<F>>(key: K): string[] | undefined;
   setProperty<K extends FormatPropertyKey<F>>(
     key: K,
     value: PropertyValue<K>,
@@ -2525,21 +2841,83 @@ initialization throws rather than silently serving the other backend.
 
 #### TagLibErrorCode
 
-The `code` carried by every `TagLibError`, for programmatic error handling.
+The `code` of a `TagLibError`: what happened, named for what to do about it. Each code
+belongs to one `TagLibErrorCategory`. See
+[Error Handling](/concepts/error-handling) for what each one means.
 
 ```typescript
+type TagLibErrorCategory =
+  | "input" // skip or report this file
+  | "file" // check the path or permissions; reopen after another program's change
+  | "save" // the save was not completed; the code says whether anything was written
+  | "handle" // reopen the file
+  | "argument" // the calling code is wrong
+  | "runtime" // this environment cannot do it
+  | "internal"; // a defect in TagLib-Wasm: please report it
+
 type TagLibErrorCode =
-  | "INITIALIZATION"
-  | "INVALID_FORMAT"
-  | "UNSUPPORTED_FORMAT"
-  | "FILE_OPERATION"
-  | "METADATA"
-  | "MEMORY"
+  | "INVALID_FORMAT" // input
+  | "AMBIGUOUS_FORMAT"
+  | "PROPERTY_NOT_STORED"
+  | "UNSUPPORTED_OPERATION"
+  | "FILE_NOT_FOUND" // file
+  | "PERMISSION_DENIED"
+  | "PATH_OUTSIDE_SANDBOX"
+  | "FILE_CHANGED"
+  | "IO_FAILED"
+  | "SAVE_REFUSED" // save
+  | "SAVE_FAILED"
+  | "HANDLE_DISPOSED" // handle
+  | "HANDLE_INVALIDATED"
+  | "INVALID_ARGUMENT" // argument
+  | "INITIALIZATION" // runtime
   | "ENVIRONMENT"
-  | "WASM_MEMORY"
-  | "MODULE_LOAD"
-  | "WASI_HOST";
+  | "OUT_OF_MEMORY"
+  | "INTERNAL"; // internal
 ```
+
+#### isTagLibError()
+
+```typescript
+function isTagLibError<C extends TagLibErrorCode>(
+  error: unknown,
+  ...codes: C[]
+): error is TagLibErrorOf<C>;
+```
+
+Whether `error` is an error of TagLib-Wasm and, with codes given, has one of them. Every
+entry point exports it. Use it rather than `instanceof`, which does not recognize an
+error of another browser bundle, an iframe or a Worker.
+
+`TagLibErrorOf<C>` is a `TagLibError` with the code `C` and that code's `details`, as
+`TagLibErrorDetails` lists them:
+
+| Code                    | `details`                                                                                          |
+| ----------------------- | -------------------------------------------------------------------------------------------------- |
+| `INVALID_FORMAT`        | `bufferSize?`                                                                                      |
+| `PROPERTY_NOT_STORED`   | `keys`, `format`                                                                                   |
+| `UNSUPPORTED_OPERATION` | `format`, `supportedFormats`                                                                       |
+| `SAVE_REFUSED`          | `reason`, a `SaveRefusal`: `"partial-load"`, `"no-path"`, `"save-in-progress"`, `"unsafe-content"` |
+| `INVALID_ARGUMENT`      | `argument`, `received?`                                                                            |
+
+#### TagLibError
+
+```typescript
+class TagLibError extends Error {
+  readonly code: TagLibErrorCode;
+  readonly category: TagLibErrorCategory;
+  readonly details: Readonly<Record<string, unknown>>;
+  readonly path?: string; // of the file
+  readonly operation?: string;
+  // `message` and `cause` as on every Error
+  toJSON(): SerializedTagLibError;
+  static from(value: unknown): TagLibError;
+}
+```
+
+`postMessage()` and `structuredClone()` keep only the message of an error. To send one to
+another thread, post `error.toJSON()`, a `SerializedTagLibError`, and make it an error
+there with `TagLibError.from(data)`.
 
 #### TagName
 
@@ -2617,136 +2995,26 @@ Wrangler configuration.
 
 ## Error Handling
 
-### Error Types
-
-TagLib-Wasm provides specific error types for better error handling:
-
-#### TagLibInitializationError
-
-Thrown when the Wasm module fails to initialize.
+Every error is a [`TagLibError`](#tagliberror) with a [`code`](#tagliberrorcode). See
+[Error Handling](/concepts/error-handling) for each code and what to do about it.
 
 ```typescript
-import { TagLibInitializationError } from "taglib-wasm";
+import { isTagLibError } from "taglib-wasm";
 
 try {
-  const taglib = await TagLib.initialize();
+  using file = await taglib.open("song.mp3");
 } catch (error) {
-  if (error instanceof TagLibInitializationError) {
-    console.error("Failed to initialize TagLib:", error.message);
-  }
-}
-```
-
-#### UnsupportedFormatError
-
-Thrown by feature APIs that do not support the current format (for example
-`setBext()` on an MP3). Opening a file that cannot be parsed throws
-`InvalidFormatError` instead.
-
-```typescript
-import { UnsupportedFormatError } from "taglib-wasm";
-
-try {
-  file.setBextData(new Uint8Array());
-} catch (error) {
-  if (error instanceof UnsupportedFormatError) {
-    console.error("Format not supported:", error.format);
-  }
-}
-```
-
-#### InvalidFormatError
-
-Thrown when the file is corrupted or has an invalid format.
-
-```typescript
-import { InvalidFormatError } from "taglib-wasm";
-
-try {
-  using file = await taglib.open(corruptedBuffer);
-} catch (error) {
-  if (error instanceof InvalidFormatError) {
-    console.error("File is corrupted or invalid:", error.message);
-    console.error("Buffer size:", error.bufferSize);
-  }
-}
-```
-
-#### MetadataError
-
-Thrown when metadata operations fail.
-
-```typescript
-import { MetadataError } from "taglib-wasm";
-
-try {
-  const tag = file.tag();
-} catch (error) {
-  if (error instanceof MetadataError) {
-    console.error("Failed to read metadata:", error.message);
-  }
-}
-```
-
-#### FileOperationError
-
-Thrown when file system operations fail.
-
-```typescript
-import { FileOperationError } from "taglib-wasm";
-
-try {
-  await file.saveToFile("/readonly/path.mp3");
-} catch (error) {
-  if (error instanceof FileOperationError) {
-    console.error("File operation failed:", error.message);
-  }
-}
-```
-
-### Error Checking Utilities
-
-```typescript
-import {
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-} from "taglib-wasm";
-
-try {
-  // ... taglib operations
-} catch (error) {
-  if (isTagLibError(error)) {
-    console.error(`TagLib error [${error.code}]: ${error.message}`);
-    console.error("Details:", error.details);
+  if (isTagLibError(error, "INVALID_FORMAT", "FILE_NOT_FOUND")) {
+    console.error(`Skipped ${error.path}: ${error.code}`);
+  } else {
+    throw error;
   }
 }
 ```
 
 ### Best Practices
 
-1. **Always check file validity**:
-
-   ```typescript
-   using file = await taglib.open(buffer);
-   if (!file.isValid()) {
-     throw new Error("Invalid file");
-   }
-   ```
-
-2. **Handle save failures**:
-
-   ```typescript
-   if (!file.save()) {
-     console.error("Failed to save changes");
-   }
-   ```
-
-3. **Use `using` for automatic cleanup**:
+1. **Use `using` for automatic cleanup**:
 
    ```typescript
    using file = await taglib.open("song.mp3");
@@ -2754,7 +3022,7 @@ try {
    // file is automatically disposed when it goes out of scope
    ```
 
-4. **Wrap with try-catch for error reporting**:
+2. **Wrap with try-catch for error reporting**:
    ```typescript
    try {
      using file = await taglib.open("song.mp3");

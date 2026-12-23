@@ -7,7 +7,10 @@ import type { AudioFile, TagLib } from "../taglib.ts";
 import type { AudioDynamics } from "../folder-api/types.ts";
 import type { AudioFileInput, AudioProperties, ExtendedTag } from "../types.ts";
 import { isNamedAudioInput } from "../types/audio-formats.ts";
-import { InvalidFormatError } from "../errors.ts";
+import type { TagLibError } from "../errors/base.ts";
+import { unexpectedError } from "../errors/unexpected-error.ts";
+import { bindPath, bindPathSafely } from "../utils/file.ts";
+import { inGroups } from "../utils/groups.ts";
 import { readExtendedTag } from "../utils/tag-mapping.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
@@ -20,29 +23,29 @@ function fileNameFor(file: AudioFileInput, index: number): string {
   return `buffer-${index}`;
 }
 
+type BoundBatchFile = { readonly index: number; readonly fileName: string } & (
+  | { readonly file: AudioFileInput }
+  | { readonly error: TagLibError }
+);
+
 /** Open, validate, and process one file; the error item is the catch result. */
 async function processBatchFile<T>(
-  file: AudioFileInput,
-  index: number,
+  bound: BoundBatchFile,
   taglib: TagLib,
   processor: (audioFile: AudioFile) => T,
   continueOnError: boolean,
 ): Promise<BatchItem<T>> {
-  const fileName = fileNameFor(file, index);
+  const { fileName } = bound;
   try {
-    const audioFile = await taglib.open(file);
+    if ("error" in bound) throw bound.error;
+    const audioFile = await taglib.open(bound.file);
     try {
-      if (!audioFile.isValid()) {
-        throw new InvalidFormatError(
-          "File may be corrupted or in an unsupported format",
-        );
-      }
       return { status: "ok", path: fileName, data: processor(audioFile) };
     } finally {
       audioFile.dispose();
     }
   } catch (error) {
-    const err = error instanceof Error ? error : new Error(String(error));
+    const err = unexpectedError(error, "read");
     if (!continueOnError) throw err;
     return { status: "error", path: fileName, error: err };
   }
@@ -53,32 +56,36 @@ async function executeBatch<T>(
   options: BatchOptions,
   processor: (audioFile: AudioFile) => T,
 ): Promise<BatchResult<T>> {
-  if (files.length === 0) return { items: [], duration: 0 };
   const startTime = Date.now();
-  const {
-    concurrency = 4,
-    continueOnError = true,
-    onProgress,
-    signal,
-  } = options;
+  const { concurrency, continueOnError = true, onProgress, signal } = options;
   const items: BatchItem<T>[] = [];
+  // Bind every string path before initialization (the first await), keeping
+  // each file's original display spelling for results and progress. A binding
+  // failure becomes that input's error, never a whole-batch rejection.
+  const bound: BoundBatchFile[] = files.map((file, index) => {
+    const fileName = fileNameFor(file, index);
+    const binding = bindPathSafely(file);
+    return "error" in binding
+      ? { index, fileName, error: binding.error }
+      : { index, fileName, file: binding.bound };
+  });
+  const groups = inGroups(bound, concurrency);
+  if (files.length === 0) return { items: [], duration: 0 };
   const taglib = await getTagLib();
   let processed = 0;
-  const total = files.length;
+  const total = bound.length;
 
-  for (let i = 0; i < files.length; i += concurrency) {
+  for (const group of groups) {
     signal?.throwIfAborted();
-    const chunk = files.slice(i, i + concurrency);
     await Promise.all(
-      chunk.map(async (file, idx) => {
+      group.map(async (entry) => {
         const item = await processBatchFile(
-          file,
-          i + idx,
+          entry,
           taglib,
           processor,
           continueOnError,
         );
-        items[i + idx] = item;
+        items[entry.index] = item;
         processed++;
         onProgress?.(processed, total, item.path);
       }),
@@ -156,30 +163,16 @@ function extractDynamics(audioFile: AudioFile): AudioDynamics | undefined {
  * @param options - Read options; `includeProperties` (wire keys) surfaces raw
  *   values in `tags.extraProperties` (taglib-3s1f).
  * @returns The file's complete metadata.
- * @throws `InvalidFormatError` if the file is corrupted or in an unsupported format.
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readMetadata(
   file: AudioFileInput,
   options: { includeProperties?: string[] } = {},
 ): Promise<FileMetadata> {
+  const bound = bindPath(file);
   const taglib = await getTagLib();
-  const audioFile = await taglib.open(file);
+  const audioFile = await taglib.open(bound);
   try {
-    if (!audioFile.isValid()) {
-      let name: string;
-      if (typeof file === "string") {
-        name = file;
-      } else if (file instanceof File) {
-        name = file.name;
-      } else if (isNamedAudioInput(file)) {
-        name = file.name;
-      } else {
-        name = `buffer (${file.byteLength} bytes)`;
-      }
-      throw new InvalidFormatError(
-        `File may be corrupted or in an unsupported format. File: ${name}`,
-      );
-    }
     const dynamics = extractDynamics(audioFile);
     return {
       tags: readExtendedTag(audioFile, options.includeProperties),

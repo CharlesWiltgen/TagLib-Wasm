@@ -50,6 +50,7 @@ export default defineConfig({
             { text: "Introduction", link: "/guide/" },
             { text: "Installation", link: "/guide/installation" },
             { text: "Quick Start", link: "/guide/quick-start" },
+            { text: "Migrating to 3.0", link: "/guide/migrating-to-3" },
             { text: "Platform Guide", link: "/guide/platform-examples" },
             { text: "Deno Compile", link: "/guide/deno-compile" },
           ],
@@ -88,6 +89,11 @@ export default defineConfig({
             { text: "Memory Management", link: "/concepts/memory-management" },
             { text: "Performance", link: "/concepts/performance" },
             { text: "Error Handling", link: "/concepts/error-handling" },
+            {
+              text: "Files with Multiple Tags",
+              link: "/concepts/files-with-multiple-tags",
+            },
+            { text: "TagLib Foot-Guns", link: "/concepts/taglib-foot-guns" },
           ],
         },
         {
@@ -133,6 +139,11 @@ export default defineConfig({
             { text: "Memory Management", link: "/concepts/memory-management" },
             { text: "Performance", link: "/concepts/performance" },
             { text: "Error Handling", link: "/concepts/error-handling" },
+            {
+              text: "Files with Multiple Tags",
+              link: "/concepts/files-with-multiple-tags",
+            },
+            { text: "TagLib Foot-Guns", link: "/concepts/taglib-foot-guns" },
           ],
         },
       ],

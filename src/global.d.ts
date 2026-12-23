@@ -23,15 +23,28 @@ declare global {
       seek(offset: number, whence: SeekMode): Promise<number>;
       seekSync(offset: number, whence: SeekMode): number;
       truncateSync(len?: number): void;
+      sync?(): Promise<void>;
+      syncSync(): void;
       close(): Promise<void>;
       stat(): Promise<{ size: number }>;
+      statSync(): {
+        size: number;
+        nlink?: number | null;
+        mode?: number | null;
+        dev?: number | null;
+        ino?: number | null;
+        mtime?: Date | null;
+        mtimeMs?: number | null;
+      };
     };
     type OpenOptions = {
       read?: boolean;
       write?: boolean;
       create?: boolean;
+      createNew?: boolean;
       truncate?: boolean;
       append?: boolean;
+      mode?: number;
     };
   }
 
@@ -42,12 +55,18 @@ declare global {
     test(name: string, fn: () => void | Promise<void>): void;
     readFile(path: string | URL): Promise<Uint8Array>;
     readFileSync(path: string | URL): Uint8Array;
+    writeFileSync(path: string | URL, data: Uint8Array): void;
+    renameSync(oldPath: string | URL, newPath: string | URL): void;
+    removeSync(path: string | URL): void;
+    realPathSync(path: string | URL): string;
+    lstatSync(path: string | URL): { isSymlink: boolean };
     writeFile(path: string | URL, data: Uint8Array): Promise<void>;
     writeTextFile(path: string | URL, data: string): Promise<void>;
     remove(
       path: string | URL,
       options?: { recursive?: boolean },
     ): Promise<void>;
+    rename(oldPath: string | URL, newPath: string | URL): Promise<void>;
     mkdir(path: string | URL, options?: { recursive?: boolean }): Promise<void>;
     makeTempFile(options?: {
       dir?: string;
@@ -57,12 +76,16 @@ declare global {
     makeTempDir(options?: { dir?: string; prefix?: string }): Promise<string>;
     stat(path: string | URL): Promise<{
       size: number;
+      nlink?: number;
+      mode?: number;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;
     }>;
     statSync(path: string | URL): {
       size: number;
+      nlink?: number;
+      mode?: number;
       isFile: boolean;
       isDirectory: boolean;
       isSymlink: boolean;

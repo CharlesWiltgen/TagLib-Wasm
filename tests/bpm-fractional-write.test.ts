@@ -60,7 +60,7 @@ describe("typed fractional bpm write (taglib-ory8)", () => {
   for (const format of ["mp3", "m4a"] as const) {
     it(`canonicalizes 120.5 to integer BPM on both backends [${format}]`, async () => {
       const original = new Uint8Array(await readFile(FIXTURE_PATH[format]));
-      const modified = await applyTags(original, { bpm: 120.5 });
+      const modified = (await applyTags(original, { bpm: 120.5 })).bytes;
 
       for (const backend of BACKENDS) {
         expect(

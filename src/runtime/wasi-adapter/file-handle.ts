@@ -1,6 +1,7 @@
-/** WASI-based FileHandle implementation (taglib-1dfc split). */
+/** Live WASI FileHandle: one parsed TagLib file per handle. */
 
 import type {
+  HeldMetadata,
   FileHandle,
   RawChapter,
   RawEventTimingCodes,
@@ -9,31 +10,56 @@ import type {
   RawPicture,
   RawSynchronizedLyrics,
 } from "../../wasm.ts";
-import type { BasicTagData, RawMP4FreeformItem } from "../../types/tags.ts";
 import type {
-  EditedFieldValues,
-  MP4AtomEditWire,
-} from "../../types/mp4-atom-edits.ts";
+  PropertyInput,
+  PropertyWriteOptions,
+  RawMP4FreeformItem,
+} from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
+import type { FileIdentity } from "../../utils/file-identity.ts";
+import type { FileContent } from "../../utils/publish.ts";
 import type { WasiModule } from "./types.ts";
-import { WasiExecutionError } from "./types.ts";
+import { isTagLibError, taglibError } from "../../errors/base.ts";
+import { mayBeHalfDone } from "../native-error.ts";
 import {
-  createHandleState,
+  type HandleMutations,
+  refusableArgument,
+} from "../../taglib/partial-edits.ts";
+import {
   destroy,
+  ensureFresh,
   getBuffer,
+  getBufferSize as getBufferSizeState,
   type HandleState,
+  createHandleState,
+  invalidate,
+  markEdited,
+  invalidateHandle,
+  isMp4,
   isValid,
   loadBuffer,
+  loadPartial as loadPartialState,
   loadPath,
-  markDirty,
-  markFieldsEdited,
+  pathContent,
+  settleSource,
   save,
 } from "./handle-state.ts";
-import { isStructuredChannel } from "./tag-keys.ts";
 import * as audio from "./audio-properties.ts";
 import * as props from "./property-surface.ts";
-import * as mp4 from "./mp4-items.ts";
 import * as fields from "./structured-fields.ts";
+import * as mp4 from "./mp4-live-reads.ts";
+import { freeformAtomEdits } from "../../taglib/mp4-atom-writes.ts";
+import {
+  liveHolds,
+  applyLiveStructuredWrite,
+  readLiveId3v2Frames,
+  setLivePictures,
+  setLiveProperties,
+  stripLiveId3Tags,
+} from "./live-io.ts";
+import { runPropertyEdit, runTagRemoval } from "../../taglib/property-merge.ts";
+
+const encoder = new TextEncoder();
 
 export class WasiFileHandle implements FileHandle {
   private readonly state: HandleState;
@@ -43,21 +69,73 @@ export class WasiFileHandle implements FileHandle {
     this.state = createHandleState(wasiModule);
   }
 
+  private get live(): number {
+    return this.state.live;
+  }
+
+  private get data(): Record<string, unknown> {
+    return ensureFresh(this.state);
+  }
+
   private checkNotDestroyed(): void {
     if (this.destroyed) {
-      throw new WasiExecutionError("FileHandle has been destroyed");
+      throw taglibError("HANDLE_DISPOSED", "The file handle is destroyed", {});
     }
   }
 
-  loadFromBuffer(buffer: Uint8Array): boolean {
+  loadFromBuffer(buffer: Uint8Array, filenameHint?: string): boolean {
     this.checkNotDestroyed();
-    loadBuffer(this.state, buffer);
+    loadBuffer(this.state, buffer, filenameHint);
     return true;
   }
 
-  loadFromPath(path: string): boolean {
+  nativeClass(): unknown {
+    return this.live;
+  }
+
+  loadFromBufferLike(buffer: Uint8Array, nativeClass: unknown): boolean {
     this.checkNotDestroyed();
-    loadPath(this.state, path);
+    if (typeof nativeClass !== "number" || nativeClass === 0) return false;
+    loadBuffer(this.state, buffer, undefined, nativeClass);
+    return true;
+  }
+
+  loadPartialLike(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    nativeClass: unknown,
+  ): boolean {
+    this.checkNotDestroyed();
+    if (typeof nativeClass !== "number" || nativeClass === 0) return false;
+    loadPartialState(this.state, head, tail, totalSize, undefined, nativeClass);
+    return true;
+  }
+
+  loadFromPath(path: string, size?: number): boolean {
+    this.checkNotDestroyed();
+    loadPath(this.state, path, size);
+    return true;
+  }
+
+  pathContent(): FileContent | undefined {
+    this.checkNotDestroyed();
+    return pathContent(this.state);
+  }
+
+  settleSource(): void {
+    this.checkNotDestroyed();
+    settleSource(this.state);
+  }
+
+  loadPartial(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    filenameHint?: string,
+  ): boolean {
+    this.checkNotDestroyed();
+    loadPartialState(this.state, head, tail, totalSize, filenameHint);
     return true;
   }
 
@@ -66,9 +144,13 @@ export class WasiFileHandle implements FileHandle {
     return isValid(this.state);
   }
 
-  save(options?: SaveOptions): boolean {
+  save(options?: SaveOptions): void {
     this.checkNotDestroyed();
-    return save(this.state, options);
+    save(this.state, options);
+  }
+
+  isEdited(): boolean {
+    return this.state.edited;
   }
 
   getBuffer(): Uint8Array {
@@ -76,279 +158,323 @@ export class WasiFileHandle implements FileHandle {
     return getBuffer(this.state);
   }
 
-  getTagData(): BasicTagData {
+  getBufferSize(): number {
     this.checkNotDestroyed();
-    return mp4.getTagData(this.state);
-  }
-
-  setTagData(data: Partial<BasicTagData>): void {
-    this.checkNotDestroyed();
-    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
-      mp4.applyBasicWrite(this.state, data);
-      return;
-    }
-    this.state.tagData = props.setBasicTagData(this.state.tagData, data);
-  }
-
-  /** Whether a tracked channel changed; undefined for an untracked field. */
-  isFieldDirty(field: string): boolean | undefined {
-    this.checkNotDestroyed();
-    return isStructuredChannel(field) ? this.state.dirty.has(field) : undefined;
+    return getBufferSizeState(this.state);
   }
 
   getAudioProperties(): AudioProperties | null {
     this.checkNotDestroyed();
-    return audio.getAudioProperties(this.state.tagData);
+    return audio.getAudioProperties(this.data);
   }
 
   getFormat(): string {
     this.checkNotDestroyed();
-    return audio.getFormat(this.state.tagData, this.state.fileData);
+    return audio.getFormat(this.data);
   }
 
   isMP4(): boolean {
     this.checkNotDestroyed();
-    return audio.isMP4(this.state.tagData, this.state.fileData);
+    return isMp4(this.state);
+  }
+
+  /** Fresh native property map; never exposes the cached arrays. */
+  private nativeProperties(): Record<string, string[]> {
+    ensureFresh(this.state);
+    return this.state.rawProperties ?? {};
   }
 
   getProperties(): Record<string, string[]> {
     this.checkNotDestroyed();
-    return mp4.getProperties(this.state);
+    const native = this.nativeProperties();
+    const copy: Record<string, string[]> = {};
+    for (const [key, values] of Object.entries(native)) {
+      Object.defineProperty(copy, key, {
+        value: [...values],
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+    return copy;
   }
 
-  setProperties(properties: Record<string, string[]>): void {
+  setProperties(
+    properties: PropertyInput,
+    options?: PropertyWriteOptions,
+  ): string[] {
     this.checkNotDestroyed();
-    markFieldsEdited(this.state, Object.keys(properties));
-    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
-      mp4.applyProperties(this.state, properties);
-      return;
-    }
-    this.state.tagData = props.setProperties(this.state.tagData, properties);
+    // A failed apply can leave part of the edit applied, so the cached
+    // projection is dropped whether or not the write is accepted.
+    invalidate(this.state);
+    const { changed, notStored } = runPropertyEdit(
+      properties,
+      options,
+      () => this.getFormat(),
+      (patch) =>
+        this.edit(() => setLiveProperties(this.state.wasi, this.live, patch)),
+    );
+    if (changed) markEdited(this.state);
+    return notStored;
   }
 
   getProperty(key: string): string {
     this.checkNotDestroyed();
-    return mp4.getProperty(this.state, key);
+    return props.getProperty(this.data, key);
   }
 
-  setProperty(key: string, value: string): void {
+  setProperty(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    markFieldsEdited(this.state, [key]);
-    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
-      mp4.applyProperty(this.state, key, value);
-      return;
-    }
-    this.state.tagData = props.setProperty(this.state.tagData, key, value);
+    // A single-property write goes through the same native patch merge as a
+    // multi-property edit, so alias spellings are replaced/removed against the
+    // live File::properties() map rather than a projected cache.
+    this.setProperties({ [key]: value });
+    return true;
   }
 
   getMP4Item(key: string): string {
     this.checkNotDestroyed();
-    return mp4.getMP4Item(this.state, key);
+    return mp4.getMP4Item(this.data, key);
   }
 
-  setMP4Item(key: string, value: string): void {
+  setMP4Item(key: string, value: string): boolean {
     this.checkNotDestroyed();
-    mp4.setMP4Item(this.state, key, value);
+    return this.applyStructured("setMP4Item", {
+      _mp4AtomEdits: [[key, 1, value === "" ? [] : [encoder.encode(value)]]],
+    });
   }
 
-  hasMP4Item(key: string): boolean {
+  removeMP4Item(key: string): boolean {
     this.checkNotDestroyed();
-    return mp4.hasMP4Item(this.state, key);
-  }
-
-  getMp4ItemRemovals(): string[] | undefined {
-    this.checkNotDestroyed();
-    return mp4.getMp4ItemRemovals(this.state.tagData);
-  }
-
-  setMp4ItemRemovals(removals: string[]): void {
-    this.checkNotDestroyed();
-    this.state.tagData = mp4.setMp4ItemRemovals(this.state.tagData, removals);
-  }
-
-  getMp4ItemValues(): Record<string, string> | undefined {
-    this.checkNotDestroyed();
-    return mp4.getMp4ItemValues(this.state.tagData);
-  }
-
-  setMp4ItemValues(values: Record<string, string>): void {
-    this.checkNotDestroyed();
-    this.state.tagData = mp4.setMp4ItemValues(this.state.tagData, values);
-  }
-
-  removeMP4Item(key: string): void {
-    this.checkNotDestroyed();
-    mp4.removeMP4Item(this.state, key);
+    return this.applyStructured("removeMP4Item", {
+      _mp4AtomEdits: [[key, 1, []]],
+    });
   }
 
   getMP4FreeformItems(): RawMP4FreeformItem[] {
     this.checkNotDestroyed();
-    return mp4.getFreeformItems(this.state);
+    return mp4.freeformItems(this.data);
   }
 
-  setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): void {
+  setMP4FreeformItems(items: readonly RawMP4FreeformItem[]): boolean {
     this.checkNotDestroyed();
-    mp4.setFreeformItems(this.state, items);
-  }
-
-  getMp4AtomEdits(): MP4AtomEditWire[] {
-    this.checkNotDestroyed();
-    return mp4.getMp4AtomEdits(this.state);
-  }
-
-  setMp4AtomEdits(edits: readonly MP4AtomEditWire[]): void {
-    this.checkNotDestroyed();
-    mp4.setMp4AtomEdits(this.state, edits);
-  }
-
-  getEditedFields(): EditedFieldValues {
-    this.checkNotDestroyed();
-    return mp4.getEditedFields(this.state);
+    const edits = freeformAtomEdits(this.getMP4FreeformItems(), items);
+    if (edits.length === 0) return true;
+    // One native operation: the decoder reads the whole edit vector and
+    // replay validates every edit before applying any of them.
+    return this.applyStructured("setMP4FreeformItems", {
+      _mp4AtomEdits: edits.map((edit) => [
+        edit.atom,
+        edit.type,
+        edit.values.map((value) => new Uint8Array(value)),
+      ]),
+    });
   }
 
   getPictures(): RawPicture[] {
     this.checkNotDestroyed();
-    return fields.getPictures(this.state.tagData);
+    return fields.getPictures(this.data);
   }
 
-  setPictures(pictures: RawPicture[]): void {
+  setPictures(pictures: RawPicture[]): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setPictures(this.state.tagData, pictures);
-    markDirty(this.state, "pictures");
+    invalidate(this.state);
+    // The C++ tells whether the pictures changed (taglib-mfmy.80).
+    const changed = this.edit(() =>
+      setLivePictures(this.state.wasi, this.live, pictures),
+    );
+    if (changed) {
+      markEdited(this.state);
+    }
+    return true;
   }
 
-  addPicture(picture: RawPicture): void {
+  addPicture(picture: RawPicture): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.addPicture(this.state.tagData, picture);
-    markDirty(this.state, "pictures");
+    // Append through the native picture list, never getPictures() + replace:
+    // the JS projection omits FLAC/Xiph dimensions, depth and palette fields.
+    return this.applyStructured("addPicture", { _addPicture: picture });
   }
 
-  removePictures(): void {
+  replacePictureByType(picture: RawPicture): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.removePictures(this.state.tagData);
-    markDirty(this.state, "pictures");
+    // Targeted native replace keeps untouched entries (FLAC/Xiph dimensions,
+    // depth and palette fields) intact.
+    return this.applyStructured("replacePictureByType", {
+      _replacePictureByType: picture,
+    });
+  }
+
+  removePictures(): boolean {
+    this.checkNotDestroyed();
+    return this.setPictures([]);
   }
 
   getChapters(): RawChapter[] {
     this.checkNotDestroyed();
-    return fields.getChapters(this.state.tagData);
+    return fields.getChapters(this.data);
   }
 
-  setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void {
+  setChapters(chapters: RawChapter[], mp4ChapterStyle: string): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setChapters(
-      this.state.tagData,
+    return this.applyStructured("setChapters", {
       chapters,
-      mp4ChapterStyle,
-    );
-    markDirty(this.state, "chapters");
+      _mp4ChapterStyle: mp4ChapterStyle,
+    });
   }
 
   getSynchronizedLyrics(): RawSynchronizedLyrics[] {
     this.checkNotDestroyed();
-    return fields.getSynchronizedLyrics(this.state.tagData);
+    return fields.getSynchronizedLyrics(this.data);
   }
 
-  setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): void {
+  setSynchronizedLyrics(entries: RawSynchronizedLyrics[]): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setSynchronizedLyrics(
-      this.state.tagData,
-      entries,
-    );
-    markDirty(this.state, "synchronizedLyrics");
+    return this.applyStructured("setSynchronizedLyrics", {
+      synchronizedLyrics: entries,
+    });
   }
 
   getEventTimingCodes(): RawEventTimingCodes | undefined {
     this.checkNotDestroyed();
-    return fields.getEventTimingCodes(this.state.tagData);
+    return fields.getEventTimingCodes(this.data);
   }
 
-  setEventTimingCodes(codes: RawEventTimingCodes | null): void {
+  setEventTimingCodes(codes: RawEventTimingCodes | null): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setEventTimingCodes(this.state.tagData, codes);
-    markDirty(this.state, "eventTimingCodes");
+    return this.applyStructured("setEventTimingCodes", {
+      eventTimingCodes: codes,
+    });
   }
 
   getBextData(): Uint8Array | undefined {
     this.checkNotDestroyed();
-    return fields.getBextData(this.state.tagData);
+    return fields.getBextData(this.data);
   }
 
-  setBextData(data: Uint8Array | null): void {
+  setBextData(data: Uint8Array | null): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setBextData(this.state.tagData, data);
-    markDirty(this.state, "bextData");
+    return this.applyStructured("setBextData", { bextData: data });
   }
 
   getIxml(): string | undefined {
     this.checkNotDestroyed();
-    return fields.getIxml(this.state.tagData);
+    return fields.getIxml(this.data);
   }
 
-  setIxml(data: string | null): void {
+  setIxml(data: string | null): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setIxml(this.state.tagData, data);
-    markDirty(this.state, "ixml");
+    return this.applyStructured("setIxml", { ixml: data });
   }
 
   hasId3Tags(): { v1: boolean; v2: boolean } {
     this.checkNotDestroyed();
-    return fields.hasId3Tags(this.state.tagData);
+    return fields.hasId3Tags(this.data);
   }
 
-  stripId3Tags(opts: { v1: boolean; v2: boolean }): void {
+  holds(what: HeldMetadata): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.stripId3Tags(this.state.tagData, opts);
+    return liveHolds(this.state.wasi, this.live, what);
+  }
+
+  stripId3Tags(opts: { v1: boolean; v2: boolean }): boolean {
+    this.checkNotDestroyed();
+    const changed = runTagRemoval(
+      () => this.getFormat(),
+      () => this.edit(() => stripLiveId3Tags(this.state.wasi, this.live, opts)),
+    );
+    if (changed) markEdited(this.state);
+    return true;
   }
 
   getRatings(): { rating: number; email: string; counter: number }[] {
     this.checkNotDestroyed();
-    return mp4.getRatings(this.state);
+    return fields.getRatings(this.data);
   }
 
   setRatings(
     ratings: { rating: number; email?: string; counter?: number }[],
-  ): void {
+  ): boolean {
     this.checkNotDestroyed();
-    mp4.setRatings(this.state, ratings);
-    markDirty(this.state, "ratings");
+    const normalized = ratings.map((entry) => ({
+      rating: entry.rating,
+      email: entry.email ?? "",
+      counter: entry.counter ?? 0,
+    }));
+    return this.applyStructured("setRatings", { ratings: normalized });
   }
 
   getLyrics(): RawLyrics[] {
     this.checkNotDestroyed();
-    return mp4.getLyrics(this.state);
+    return fields.getLyrics(this.data);
   }
 
-  setLyrics(lyrics: RawLyrics[]): void {
+  setLyrics(lyrics: RawLyrics[]): boolean {
     this.checkNotDestroyed();
-    if (audio.isMP4(this.state.tagData, this.state.fileData)) {
-      mp4.applyLyrics(this.state, lyrics);
-      return;
-    }
-    this.state.tagData = fields.setLyrics(this.state.tagData, lyrics);
+    const mp4 = isMp4(this.state);
+    const texts = lyrics
+      .map((lyric) => lyric.text)
+      .filter((text) => !mp4 || text !== "");
+    this.setProperties({ LYRICS: texts });
+    return true;
   }
 
   getId3v2Frames(id: string): RawId3v2Frame[] {
     this.checkNotDestroyed();
-    return fields.getId3v2Frames(this.state, id);
+    return readLiveId3v2Frames(this.state.wasi, this.live, id);
   }
 
-  setId3v2Frames(id: string, data: Uint8Array[]): void {
+  setId3v2Frames(id: string, data: Uint8Array[]): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.setId3v2Frames(this.state.tagData, id, data);
+    const bodies = data.map((entry) => new Uint8Array(entry));
+    // Apply only this ID's mutation: replaying a map of pending IDs would
+    // re-apply an earlier removal after a later typed write, deleting the new
+    // value.
+    return this.applyStructured("setId3v2Frames", {
+      id3v2Frames: { [id]: bodies },
+    });
   }
 
-  removeId3v2Frames(id: string): void {
+  removeId3v2Frames(id: string): boolean {
     this.checkNotDestroyed();
-    this.state.tagData = fields.removeId3v2Frames(this.state.tagData, id);
+    return this.setId3v2Frames(id, []);
   }
 
-  getStagedId3v2Frames(): Record<string, Uint8Array[]> | undefined {
-    return fields.getStagedId3v2Frames(this.state.tagData);
+  invalidate(): void {
+    invalidateHandle(this.state);
   }
 
   destroy(): void {
     destroy(this.state);
     this.destroyed = true;
+  }
+
+  /** Run an edit of the live file. One that breaks off leaves it invalid. */
+  private edit<T>(run: () => T): T {
+    try {
+      return run();
+    } catch (error) {
+      if (isTagLibError(error) && mayBeHalfDone(error)) {
+        invalidateHandle(this.state);
+      }
+      throw error;
+    }
+  }
+
+  /** Apply a structured channel and invalidate the read cache. */
+  private applyStructured(
+    method: keyof HandleMutations,
+    data: Record<string, unknown>,
+  ): boolean {
+    this.edit(() =>
+      applyLiveStructuredWrite(
+        this.state.wasi,
+        this.live,
+        data,
+        refusableArgument(method),
+      ),
+    );
+    markEdited(this.state);
+    return true;
   }
 }

@@ -6,31 +6,31 @@ snapshots:
       style: primary
       start: 0
       end: 28
-  TagLib::FileRef ref(file.get());:
+  "TagLib::FileRef ref(file.get());":
     labels:
     - source: TagLib::FileRef ref(file.get());
       style: primary
       start: 0
       end: 32
-  auto *ref = new TagLib::FileRef(file.get());:
+  "auto *ref = new TagLib::FileRef(file.get());":
     labels:
     - source: new TagLib::FileRef(file.get())
       style: primary
       start: 12
       end: 43
-  auto ref = std::make_unique<FileRef>(file.get());:
+  "auto ref = std::make_unique<FileRef>(file.get());":
     labels:
     - source: std::make_unique<FileRef>(file.get())
       style: primary
       start: 11
       end: 48
-  fileRef = std::make_unique<TagLib::FileRef>(detected.get());:
+  "fileRef = std::make_unique<TagLib::FileRef>(detected.get());":
     labels:
     - source: std::make_unique<TagLib::FileRef>(detected.get())
       style: primary
       start: 10
       end: 59
-  fileRef = std::make_unique<TagLib::FileRef>(file.get());:
+  "fileRef = std::make_unique<TagLib::FileRef>(file.get());":
     labels:
     - source: std::make_unique<TagLib::FileRef>(file.get())
       style: primary

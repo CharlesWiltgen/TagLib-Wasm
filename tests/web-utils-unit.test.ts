@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import {
@@ -9,7 +10,9 @@ import {
   pictureToDataURL,
   setCoverArtFromCanvas,
 } from "../src/web-utils/index.ts";
+import { readPictures } from "../src/simple/index.ts";
 import type { Picture } from "../src/types.ts";
+import { FIXTURE_PATH } from "./shared-fixtures.ts";
 
 function makePicture(
   overrides: Partial<Picture> & { data: Uint8Array } = {
@@ -151,7 +154,7 @@ describe("dataURLToPicture", () => {
     expectThrows(
       () => dataURLToPicture("image/jpeg;base64,AA=="),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 
@@ -159,19 +162,23 @@ describe("dataURLToPicture", () => {
     expectThrows(
       () => dataURLToPicture("data:image/jpeg,AA=="),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 
   it("should throw on empty string", () => {
-    expectThrows(() => dataURLToPicture(""), Error, "Invalid data URL format");
+    expectThrows(
+      () => dataURLToPicture(""),
+      Error,
+      "It must be a base64 data URL",
+    );
   });
 
   it("should throw on plain text", () => {
     expectThrows(
       () => dataURLToPicture("not a data url at all"),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 
@@ -179,7 +186,7 @@ describe("dataURLToPicture", () => {
     expectThrows(
       () => dataURLToPicture("data:image/jpeg;base64,"),
       Error,
-      "Invalid data URL format",
+      "It must be a base64 data URL",
     );
   });
 });
@@ -293,25 +300,20 @@ describe("imageFileToPicture", () => {
   });
 });
 
-describe("canvasToPicture", () => {
-  function mockCanvas(blobData: Uint8Array | null): HTMLCanvasElement {
-    return {
-      toBlob(
-        callback: (blob: Blob | null) => void,
-        _format?: string,
-        _quality?: number,
-      ) {
-        if (blobData === null) {
-          callback(null);
-        } else {
-          callback(
-            new Blob([blobData.buffer as ArrayBuffer], { type: "image/jpeg" }),
-          );
-        }
-      },
-    } as unknown as HTMLCanvasElement;
-  }
+/** A canvas of a browser that can write only `formats`, and PNG in place of others. */
+function mockCanvas(
+  data: Uint8Array | null,
+  formats = ["image/jpeg", "image/png"],
+): HTMLCanvasElement {
+  return {
+    toBlob(done: (blob: Blob | null) => void, format: string) {
+      const type = formats.includes(format) ? format : "image/png";
+      done(data && new Blob([new Uint8Array(data)], { type }));
+    },
+  } as unknown as HTMLCanvasElement;
+}
 
+describe("canvasToPicture", () => {
   it("should convert canvas blob to Picture with defaults", async () => {
     const pixelData = new Uint8Array([0xff, 0x00, 0xff]);
     const canvas = mockCanvas(pixelData);
@@ -340,59 +342,52 @@ describe("canvasToPicture", () => {
     expect(result.description).toStrictEqual("Canvas art");
   });
 
+  it("names the format that the browser wrote", async () => {
+    const canvas = mockCanvas(new Uint8Array([0x89, 0x50]));
+    const picture = await canvasToPicture(canvas, { format: "image/webp" });
+    expect(picture.mimeType).toStrictEqual("image/png");
+  });
+
+  it("says that a canvas with an image of another site gives nothing", async () => {
+    const cause = new DOMException("tainted", "SecurityError");
+    const canvas = {
+      toBlob() {
+        throw cause;
+      },
+    } as unknown as HTMLCanvasElement;
+    const error = await expectRejects(
+      () => canvasToPicture(canvas),
+      "INVALID_ARGUMENT",
+    );
+    expect(error.cause).toBe(cause);
+  });
+
   it("should reject when canvas produces null blob", async () => {
     const canvas = mockCanvas(null);
 
     await expectRejects(
       () => canvasToPicture(canvas),
       Error,
-      "Failed to convert canvas to blob",
+      "could not make an image",
     );
   });
 });
 
 describe("setCoverArtFromCanvas", () => {
-  it("should call toDataURL with correct format and quality", async () => {
-    const calls: { format: string; quality: number }[] = [];
-    const canvas = {
-      toDataURL(format: string, quality: number): string {
-        calls.push({ format, quality });
-        return "data:image/jpeg;base64,AAEC";
+  it("puts the image of the canvas into the file", async () => {
+    const data = new Uint8Array([0x89, 0x50, 0x4e, 0x47]);
+    const audio = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    const bytes = await setCoverArtFromCanvas(audio, mockCanvas(data), {
+      format: "image/png",
+    });
+    expect(await readPictures(bytes)).toStrictEqual([
+      {
+        mimeType: "image/png",
+        data,
+        type: "FrontCover",
+        description: "Front Cover",
       },
-    } as unknown as HTMLCanvasElement;
-
-    try {
-      await setCoverArtFromCanvas(new Uint8Array([1]), canvas, {
-        format: "image/png",
-        quality: 0.8,
-      });
-    } catch {
-      // applyPictures will throw because TagLib is not initialized
-    }
-
-    expect(calls.length).toStrictEqual(1);
-    expect(calls[0].format).toStrictEqual("image/png");
-    expect(calls[0].quality).toStrictEqual(0.8);
-  });
-
-  it("should use default format and quality", async () => {
-    const calls: { format: string; quality: number }[] = [];
-    const canvas = {
-      toDataURL(format: string, quality: number): string {
-        calls.push({ format, quality });
-        return "data:image/jpeg;base64,AAEC";
-      },
-    } as unknown as HTMLCanvasElement;
-
-    try {
-      await setCoverArtFromCanvas(new Uint8Array([1]), canvas);
-    } catch {
-      // applyPictures will throw because TagLib is not initialized
-    }
-
-    expect(calls.length).toStrictEqual(1);
-    expect(calls[0].format).toStrictEqual("image/jpeg");
-    expect(calls[0].quality).toStrictEqual(0.92);
+    ]);
   });
 });
 

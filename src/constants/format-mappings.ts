@@ -50,6 +50,6 @@ export const FormatMappings = {
     mp4: "trkn",
     vorbis: "TRACKNUMBER",
     ape: "Track",
-    riff: "ITRK",
+    riff: "IPRT",
   },
 } as const;

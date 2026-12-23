@@ -79,6 +79,6 @@ Deno.test("prepareWasmForEmbedding rejects an unwritable output path", async () 
   // than swallow it.
   await assertRejects(
     () => prepareWasmForEmbedding("/invalid/path/taglib.wasm"),
-    "Failed to prepare WASM for embedding",
+    "Path: /invalid/path/taglib.wasm",
   );
 });

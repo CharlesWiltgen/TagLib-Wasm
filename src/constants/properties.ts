@@ -51,9 +51,10 @@ export type PropertyValue<K extends PropertyKey> =
         ? boolean
         : string;
 
-// Build bidirectional lookup maps from PROPERTIES
-const _toTagLib: Record<string, string> = {};
-const _fromTagLib: Record<string, string> = {};
+// Build bidirectional lookup maps from PROPERTIES. Null-prototype records keep
+// inherited Object keys ("constructor", "__proto__", ...) out of the tables.
+const _toTagLib = Object.create(null) as Record<string, string>;
+const _fromTagLib = Object.create(null) as Record<string, string>;
 for (const [camelKey, meta] of Object.entries(PROPERTIES)) {
   const wireKey = (meta as { key: string }).key;
   _toTagLib[camelKey] = wireKey;
@@ -93,25 +94,12 @@ const READ_ALIASES: Record<string, string> = {
   EXPLICIT: "ITUNESADVISORY",
 };
 
-// Spellings that name a field other than by its canonical wire key: the read
-// aliases above and, below, the read keys of mixed-case MP4 freeform atoms.
-const _aliasSpellings = new Set<string>();
-
 for (const [alias, canonical] of Object.entries(READ_ALIASES)) {
   // Never shadow a real wire key: the canonical map is built first.
-  if (_fromTagLib[alias] !== undefined) continue;
-  _fromTagLib[alias] = _fromTagLib[canonical];
-  _aliasSpellings.add(alias);
-}
-
-/**
- * Whether `key` is a non-canonical spelling of a known field (ORGANIZATION for
- * LABEL, "ACOUSTID ID" for ACOUSTID_ID): a file may hold it beside, or instead
- * of, the canonical key, and a save must keep it as written unless that field
- * is edited (decision taglib-ry0r).
- */
-export function isAliasSpelling(key: string): boolean {
-  return _aliasSpellings.has(key);
+  const camel = _fromTagLib[canonical];
+  if (_fromTagLib[alias] === undefined) _fromTagLib[alias] = camel;
+  const upperAlias = asciiUpper(alias);
+  if (_fromTagLib[upperAlias] === undefined) _fromTagLib[upperAlias] = camel;
 }
 
 /** Translate a camelCase property key to TagLib's ALL_CAPS wire key. Unknown keys pass through. */
@@ -119,17 +107,48 @@ export function toTagLibKey(key: string): string {
   return _toTagLib[key] ?? key;
 }
 
-// Wire key -> exact MP4 freeform atom name, for the properties whose atom is a
-// `----:com.apple.iTunes:*` freeform atom. TagLib's PropertyMap uppercases every
-// key, so writing one of these through the property surface produces
-// `REPLAYGAIN_TRACK_GAIN` where the ecosystem expects `replaygain_track_gain`.
-// The C++ layer repairs the casing but cannot invent the name of an atom that is
-// not yet on disk, so it is sent along on write (taglib-bnhl).
-//
-// Derived from the PROPERTIES table rather than hand-listed, so a new property
-// with a freeform atom mapping is covered automatically. Entries whose atom name
-// is already all-uppercase are omitted: nothing can be lost for those.
-const _mp4FreeformAtoms: Record<string, string> = {};
+/**
+ * Resolve any property spelling to its canonical TagLib wire key.
+ *
+ * Exact public camelCase keys win first, so the forward-only `year`/`track`
+ * aliases keep their mapping while raw `YEAR` is not folded into `DATE`.
+ * Otherwise the spelling is ASCII-uppercased before wire/alias lookup; unknown
+ * keys resolve to their ASCII-uppercased wire spelling.
+ */
+export function canonicalPropertyKey(key: string): string {
+  const publicWire = _toTagLib[key];
+  if (publicWire !== undefined) return publicWire;
+  const exactCamel = _fromTagLib[key];
+  if (exactCamel !== undefined) {
+    return _toTagLib[exactCamel] ?? asciiUpper(key);
+  }
+  const upper = asciiUpper(key);
+  const camel = _fromTagLib[upper];
+  if (camel !== undefined) return _toTagLib[camel] ?? upper;
+  return upper;
+}
+
+/** Case-folded field identity shared by reads, patches, and alias registration. */
+export function propertyKeyIdentity(key: string): string {
+  return asciiUpper(canonicalPropertyKey(key));
+}
+
+/** ASCII-only uppercase, matching TagLib::String::upper(). */
+export function asciiUpper(value: string): string {
+  let result = "";
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    result +=
+      code >= 97 && code <= 122 ? String.fromCharCode(code - 32) : value[i];
+  }
+  return result;
+}
+
+// Read-side aliases for mixed-case MP4 freeform atom names. TagLib's
+// PropertyMap uppercases the key it reports ("Acoustid Fingerprint" reads as
+// "ACOUSTID FINGERPRINT" / "ACOUSTID ID"), so without this alias the typed
+// properties would stop resolving. Only added when it does not shadow a real
+// wire key.
 for (const meta of Object.values(PROPERTIES)) {
   const { key, mappings } = meta as {
     key: string;
@@ -138,64 +157,93 @@ for (const meta of Object.values(PROPERTIES)) {
   const atom = mappings?.mp4;
   if (typeof atom !== "string" || !atom.startsWith("----:")) continue;
   const bare = atom.slice(atom.lastIndexOf(":") + 1);
-  if (bare === bare.toUpperCase()) continue;
-  _mp4FreeformAtoms[key] = atom;
-
-  // Writing the atom under its real name changes the key TagLib reports back:
-  // "Acoustid Fingerprint" reads as ACOUSTID FINGERPRINT (space), not our
-  // ACOUSTID_FINGERPRINT (underscore), so without this alias the typed property
-  // would stop resolving — correct on disk, invisible to us. Only added when it
-  // does not shadow a real wire key.
   const readKey = bare.toUpperCase();
   const camel = _fromTagLib[key];
   if (camel !== undefined && _fromTagLib[readKey] === undefined) {
     _fromTagLib[readKey] = camel;
-    _aliasSpellings.add(readKey);
   }
 }
 
-// Standard (non-freeform) MP4 atom name -> TagLib wire key, e.g.
-// "trkn" -> "TRACKNUMBER", "©nam" -> "TITLE". WASI routes MP4 items through the
-// PropertyMap, so without this a plain atom name has no wire key to resolve to
-// and the item operation silently targets nothing (taglib-0piv).
-const _mp4AtomToWireKey: Record<string, string> = {};
+// The exact MP4 freeform atom each wire key's new value takes. TagLib's
+// ItemFactory spells most of them itself; this table is the owner of the
+// spellings it does not know (Apple's iTunNORM, iTunSMPB), and the native
+// writer uses an existing atom's spelling first.
+const _mp4AtomByWireKey = Object.create(null) as Record<string, string>;
 for (const meta of Object.values(PROPERTIES)) {
   const { key, mappings } = meta as {
     key: string;
     mappings?: { mp4?: unknown };
   };
   const atom = mappings?.mp4;
-  if (typeof atom !== "string" || atom.startsWith("----:")) continue;
-  // First mapping wins: several properties can name the same atom (`date` and
-  // `year` both map to "©day"), and the canonical PropertyMap key is the one
-  // registered first in PROPERTIES.
-  _mp4AtomToWireKey[atom] ??= key;
-}
-
-/**
- * TagLib wire key for a standard MP4 atom name, or `undefined` for a freeform
- * atom or one we do not model.
- */
-export function mp4AtomWireKey(atom: string): string | undefined {
-  return _mp4AtomToWireKey[atom];
-}
-
-/**
- * Exact MP4 atom names for the given TagLib wire keys, for keys backed by a
- * mixed-case freeform atom. Empty when none apply, which is the common case.
- */
-export function mp4FreeformAtomNames(wireKeys: Iterable<string>): string[] {
-  const names: string[] = [];
-  for (const key of wireKeys) {
-    const atom = _mp4FreeformAtoms[key];
-    if (atom !== undefined) names.push(atom);
+  if (typeof atom === "string" && atom.startsWith("----:")) {
+    _mp4AtomByWireKey[key] = atom;
   }
-  return names;
+}
+
+/** The exact `----:mean:name` MP4 atom a new value of \`wireKey\` takes, if declared. */
+export function mp4FreeformAtomFor(wireKey: string): string | undefined {
+  return _mp4AtomByWireKey[wireKey];
 }
 
 /** Translate a TagLib ALL_CAPS wire key to a camelCase property key. Unknown keys pass through. */
 export function fromTagLibKey(key: string): string {
-  return _fromTagLib[key] ?? key;
+  const exact = _fromTagLib[key];
+  if (exact !== undefined) return exact;
+  return _fromTagLib[asciiUpper(key)] ?? key;
+}
+
+const _spellingsByIdentity = Object.create(null) as Record<string, string[]>;
+function registerSpelling(spelling: string): void {
+  const identity = propertyKeyIdentity(spelling);
+  // Native PropertyMap keys are ASCII-uppercased. Keep only a spelling whose
+  // own uppercased form resolves to the same identity, so a removal entry can
+  // never hit an unrelated native field (for example YEAR when editing DATE).
+  const wire = asciiUpper(spelling);
+  if (propertyKeyIdentity(wire) !== identity) return;
+  const list = (_spellingsByIdentity[identity] ??= []);
+  if (!list.includes(wire)) list.push(wire);
+}
+for (const spelling of Object.keys(_fromTagLib)) registerSpelling(spelling);
+for (const [camel, wire] of Object.entries(_toTagLib)) {
+  registerSpelling(camel);
+  registerSpelling(wire);
+}
+
+/** Safe ASCII-uppercased native spellings that resolve to the same field as key. */
+export function propertyKeyAliases(key: string): string[] {
+  return [...(_spellingsByIdentity[propertyKeyIdentity(key)] ?? [])];
+}
+
+/**
+ * Every field with more than one native spelling, each list starting with the
+ * canonical wire key ({@link propertySpellingRank} order). A loaded module is
+ * given it (src/runtime/property-spellings.ts), so that the native layer finds
+ * a field under any of its spellings when it compares a file's tags and when it
+ * edits them.
+ */
+export const PROPERTY_SPELLINGS: Readonly<Record<string, readonly string[]>> =
+  Object.freeze(
+    Object.fromEntries(
+      Object.entries(_spellingsByIdentity)
+        .filter(([, spellings]) => spellings.length > 1)
+        .map(([identity, spellings]) => [
+          identity,
+          Object.freeze([...spellings]),
+        ]),
+    ),
+  );
+
+/**
+ * Deterministic rank of one spelling within a property field: the canonical
+ * wire spelling ranks first, then the declared READ_ALIASES order. Unknown
+ * keys rank last so a known identity always wins.
+ */
+export function propertySpellingRank(
+  identity: string,
+  spelling: string,
+): number {
+  const index = propertyKeyAliases(identity).indexOf(asciiUpper(spelling));
+  return index === -1 ? Number.MAX_SAFE_INTEGER : index;
 }
 
 /** Remap all keys of an object from TagLib ALL_CAPS to camelCase. */
@@ -203,17 +251,19 @@ export function remapKeysFromTagLib<V>(
   obj: Record<string, V>,
 ): Record<string, V> {
   const result: Record<string, V> = {};
+  const ranks = Object.create(null) as Record<string, number>;
   for (const [key, value] of Object.entries(obj)) {
-    // Canonical spelling wins over an alias when both are present. The WASI
-    // read sends a known field under its camelCase name, so either form counts.
-    const canonical = READ_ALIASES[key];
-    if (
-      canonical !== undefined &&
-      (canonical in obj || fromTagLibKey(canonical) in obj)
-    ) {
-      continue;
+    const outKey = fromTagLibKey(key);
+    const rank = propertySpellingRank(outKey, key);
+    if (!Object.hasOwn(result, outKey) || rank < ranks[outKey]) {
+      Object.defineProperty(result, outKey, {
+        value,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+      ranks[outKey] = rank;
     }
-    result[fromTagLibKey(key)] = value;
   }
   return result;
 }

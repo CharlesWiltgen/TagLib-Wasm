@@ -1,4 +1,7 @@
+import { startupError } from "../errors/unexpected-error.ts";
+import type { TagLibModule } from "../wasm.ts";
 import type { LoadTagLibOptions } from "./loader-types.ts";
+import { withPropertySpellings } from "./property-spellings.ts";
 
 /** Wasm source fields shared by LoadTagLibOptions and UnifiedLoaderOptions. */
 type EmscriptenSourceOptions = Pick<
@@ -24,10 +27,11 @@ type EmscriptenSourceOptions = Pick<
 export function configureEmscriptenModule(
   options: EmscriptenSourceOptions | undefined,
   defaultWasmUrl: () => URL,
+  onFailure: (error: unknown) => void,
 ): Record<string, unknown> {
   const moduleConfig: Record<string, unknown> = {};
   if (options?.wasmModule) {
-    configureInstantiateWasm(moduleConfig, options.wasmModule);
+    configureInstantiateWasm(moduleConfig, options.wasmModule, onFailure);
     return moduleConfig;
   }
   if (options?.wasmBinary) {
@@ -55,6 +59,7 @@ export function configureEmscriptenModule(
 function configureInstantiateWasm(
   moduleConfig: Record<string, unknown>,
   wasmModule: WebAssembly.Module,
+  onFailure: (error: unknown) => void,
 ): void {
   moduleConfig.instantiateWasm = (
     imports: WebAssembly.Imports,
@@ -63,9 +68,37 @@ function configureInstantiateWasm(
       module: WebAssembly.Module,
     ) => void,
   ): Record<string, never> => {
-    void WebAssembly.instantiate(wasmModule, imports).then((instance) => {
-      success(instance, wasmModule);
-    });
+    // The glue throws in `success` when the module is not this library's.
+    WebAssembly.instantiate(wasmModule, imports)
+      .then((instance) => success(instance, wasmModule))
+      .catch(onFailure);
     return {};
   };
+}
+
+/** What `build/taglib-wrapper.js` exports: the factory of the Emscripten module. */
+export type EmscriptenFactory = (config?: object) => Promise<unknown>;
+
+/**
+ * Start the Emscripten module of `loadFactory` from the selected Wasm source. A failure of
+ * any part is an INITIALIZATION error with its cause.
+ *
+ * @internal
+ */
+export async function startEmscripten(
+  loadFactory: () => Promise<EmscriptenFactory>,
+  options: EmscriptenSourceOptions | undefined,
+  defaultWasmUrl: () => URL,
+): Promise<TagLibModule> {
+  try {
+    const create = await loadFactory();
+    // The glue never settles when an `instantiateWasm` hook fails.
+    const module = await new Promise<unknown>((resolve, reject) => {
+      const config = configureEmscriptenModule(options, defaultWasmUrl, reject);
+      create(config).then(resolve, reject);
+    });
+    return withPropertySpellings(module as TagLibModule);
+  } catch (error) {
+    throw startupError(error);
+  }
 }

@@ -38,7 +38,7 @@ export interface AlbumGroupingResult {
     albums: AlbumGroup[];
     errors: Array<{
         path: string;
-        error: Error;
+        error: TagLibError;
     }>;
     singles: AudioFileMetadata[];
     unmatched: AudioFileMetadata[];
@@ -56,16 +56,21 @@ export type AlbumGroupKey = string & {
 };
 
 // @public
+export interface AppliedTags extends TagWriteResult {
+    bytes: Uint8Array;
+}
+
+// @public
 export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array>;
 
 // @public
 export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array>;
 
 // @public
-export function applyTags(file: AudioFileInput, tags: Partial<TagInput>): Promise<Uint8Array>;
+export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<AppliedTags>;
 
 // @public
-export function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
+export function applyTagsToFile(file: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
 
 // @public
 export type AudioCodec = "AAC" | "ALAC" | "AC-3" | "E-AC-3" | "DTS" | "MP3" | "FLAC" | "Vorbis" | "Opus" | "Speex" | "PCM" | "IEEEFloat" | "G.711" | "AIFF" | "WAV" | "WMA" | "WMALossless" | "APE" | "DSD" | "WavPack" | "MPC" | "TTA" | "Shorten" | "MOD" | "S3M" | "IT" | "XM" | "unknown";
@@ -97,7 +102,7 @@ export interface AudioFile {
     getMP4FreeformItems(): MP4FreeformItem[];
     getMP4Item(key: string): string | undefined;
     getPictures(): Picture[];
-    getProperty<K extends PropertyKey_2>(key: K): PropertyValue<K>[] | undefined;
+    getProperty<K extends PropertyKey_2>(key: K): string[] | undefined;
     getProperty(key: string): string[] | undefined;
     getRating(): NormalizedRating | undefined;
     getRatings(): Rating[];
@@ -115,7 +120,7 @@ export interface AudioFile {
     removeMP4Item(key: string): void;
     removePictures(): void;
     removeProperty(key: string): void;
-    save(options?: SaveOptions): boolean;
+    save(options?: SaveOptions): true;
     saveToFile(path?: string, options?: SaveOptions): Promise<void>;
     setBext(bext: BroadcastAudioExtension): void;
     setBextData(data: Uint8Array | null): void;
@@ -127,7 +132,7 @@ export interface AudioFile {
     setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
     setMP4Item(key: string, value: string): void;
     setPictures(pictures: Picture[]): void;
-    setProperties(properties: PropertyMap): void;
+    setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[];
     setProperty<K extends PropertyKey_2>(key: K, value: PropertyValue<K>): void;
     setProperty(key: string, value: string): void;
     setRating(rating: number, email?: string): void;
@@ -146,13 +151,14 @@ export interface AudioFile {
 // @internal
 export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     // Warning: (ae-forgotten-export) The symbol "WasmFileHandle" needs to be exported by the entry point index.d.ts
-    constructor(module: TagLibModule, fileHandle: WasmFileHandle, sourcePath?: string, originalSource?: string | Uint8Array | ArrayBuffer | File, isPartiallyLoaded?: boolean, partialLoadOptions?: OpenOptions);
+    // Warning: (ae-forgotten-export) The symbol "Backing" needs to be exported by the entry point index.d.ts
+    constructor(module: TagLibModule, fileHandle: WasmFileHandle, sourcePath?: string, originalSource?: string | Uint8Array | ArrayBuffer | File, backing?: Backing);
     // (undocumented)
     getFileBuffer(): Uint8Array;
     // (undocumented)
     mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
     // (undocumented)
-    save(options?: SaveOptions): boolean;
+    save(options?: SaveOptions): true;
     // (undocumented)
     saveToFile(path?: string, options?: SaveOptions): Promise<void>;
 }
@@ -192,34 +198,32 @@ export interface AudioProperties {
 }
 
 // @public
-export type BatchItem<T> = {
+export type BatchItem<T, E extends Error = TagLibError> = {
     status: "ok";
     path: string;
     data: T;
 } | {
     status: "error";
     path: string;
-    error: Error;
+    error: E;
 };
 
 // @public
 export interface BatchOptions {
-    // (undocumented)
     concurrency?: number;
     // (undocumented)
     continueOnError?: boolean;
     includeProperties?: string[];
-    // (undocumented)
     onProgress?: (processed: number, total: number, currentFile: string) => void;
     signal?: AbortSignal;
 }
 
 // @public
-export interface BatchResult<T> {
+export interface BatchResult<T, E extends Error = TagLibError> {
     // (undocumented)
     duration: number;
     // (undocumented)
-    items: BatchItem<T>[];
+    items: BatchItem<T, E>[];
 }
 
 // @public
@@ -291,7 +295,7 @@ export type ContainerFormat = "MP3" | "ADTS" | "MP4" | "FLAC" | "OGG" | "WAV" | 
 // @public
 export function copyCoverArt(sourcePath: string, targetPath: string, options?: {
     copyAll?: boolean;
-}): Promise<void>;
+}): Promise<number>;
 
 // @public
 export function createPictureDownloadURL(picture: Picture, filename?: string): string;
@@ -344,17 +348,6 @@ export interface DuplicateGroup {
 function encodeBext(b: BroadcastAudioExtension): Uint8Array;
 
 // @public
-export class EnvironmentError extends TagLibError {
-    constructor(environment: string, reason: string, requiredFeature?: string | undefined);
-    // (undocumented)
-    readonly environment: string;
-    // (undocumented)
-    readonly reason: string;
-    // (undocumented)
-    readonly requiredFeature?: string | undefined;
-}
-
-// @public
 export type EtcoEventType = "padding" | "endOfInitialSilence" | "introStart" | "mainPartStart" | "outroStart" | "outroEnd" | "verseStart" | "refrainStart" | "interludeStart" | "themeStart" | "variationStart" | "keyChange" | "timeChange" | "momentaryUnwantedNoise" | "sustainedNoise" | "sustainedNoiseEnd" | "introEnd" | "mainPartEnd" | "verseEnd" | "refrainEnd" | "themeEnd" | "profanity" | "profanityEnd" | "audioEnd" | "audioFileEnds";
 
 // @public
@@ -375,16 +368,28 @@ export function exportAllPictures(audioPath: string, outputDir: string, options?
 }): Promise<string[]>;
 
 // @public
-export function exportCoverArt(audioPath: string, imagePath: string): Promise<void>;
+export function exportCoverArt(audioPath: string, imagePath: string): Promise<ExportedPicture | undefined>;
+
+// @public
+export interface ExportedPicture {
+    // (undocumented)
+    mimeType: string;
+    path: string;
+    size: number;
+    // (undocumented)
+    type: PictureType;
+}
 
 // @public
 export function exportFolderMetadata(folderPath: string, outputPath: string, options?: FolderScanOptions): Promise<void>;
 
 // @public
-export function exportPictureByType(audioPath: string, imagePath: string, type: PictureType): Promise<void>;
+export function exportPictureByType(audioPath: string, imagePath: string, type: PictureType): Promise<ExportedPicture | undefined>;
 
+// Warning: (ae-forgotten-export) The symbol "OtherTextField" needs to be exported by the entry point index.d.ts
+//
 // @public
-export interface ExtendedTag extends Tag {
+export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField, string[]>>> {
     readonly acoustidFingerprint?: string[];
     readonly acoustidId?: string[];
     readonly advisory?: "explicit" | "clean" | "unspecified";
@@ -407,7 +412,6 @@ export interface ExtendedTag extends Tag {
     readonly discNumber?: number;
     readonly encodedBy?: string[];
     readonly extraProperties?: Record<string, string[]>;
-    id3v2Frames?: Record<string, Uint8Array[]>;
     readonly isrc?: string[];
     readonly itunesAdvisory?: string[];
     readonly ixml?: string;
@@ -466,15 +470,6 @@ export interface FileMetadata {
 }
 
 // @public
-export class FileOperationError extends TagLibError {
-    constructor(operation: "read" | "write" | "save" | "stat", message: string, path?: string | undefined, details?: Record<string, unknown>);
-    // (undocumented)
-    readonly operation: "read" | "write" | "save" | "stat";
-    // (undocumented)
-    readonly path?: string | undefined;
-}
-
-// @public
 export type FileType = "MP3" | "AAC" | "MP4" | "FLAC" | "OGG" | "OPUS" | "WAV" | "AIFF" | "ASF" | "APE" | "DSF" | "DSDIFF" | "WV" | "MPC" | "TTA" | "SHN" | "MOD" | "S3M" | "IT" | "XM" | "OggFLAC" | "SPEEX" | "MATROSKA" | "unknown";
 
 // @public
@@ -497,7 +492,7 @@ export type FolderScanItem = ({
 } & AudioFileMetadata) | {
     status: "error";
     path: string;
-    error: Error;
+    error: TagLibError;
 };
 
 // @public
@@ -567,7 +562,7 @@ export const FormatMappings: {
         readonly mp4: "trkn";
         readonly vorbis: "TRACKNUMBER";
         readonly ape: "Track";
-        readonly riff: "ITRK";
+        readonly riff: "IPRT";
     };
 };
 
@@ -634,38 +629,13 @@ export function importPictureWithType(audioPath: string, imagePath: string, type
 export function initializeForDenoCompile(embeddedWasmPath?: string): Promise<TagLib>;
 
 // @public
-export class InvalidFormatError extends TagLibError {
-    constructor(message: string, bufferSize?: number | undefined, details?: Record<string, unknown>);
-    // (undocumented)
-    readonly bufferSize?: number | undefined;
-}
-
-// @public
 export function isDenoCompiled(): boolean;
-
-// @public (undocumented)
-export function isEnvironmentError(error: unknown): error is EnvironmentError;
-
-// @public (undocumented)
-export function isFileOperationError(error: unknown): error is FileOperationError;
-
-// @public (undocumented)
-export function isInvalidFormatError(error: unknown): error is InvalidFormatError;
-
-// @public (undocumented)
-export function isMemoryError(error: unknown): error is MemoryError;
-
-// @public (undocumented)
-export function isMetadataError(error: unknown): error is MetadataError;
 
 // @public (undocumented)
 export function isNamedAudioInput(input: AudioFileInput): input is NamedAudioInput;
 
-// @public (undocumented)
-export function isTagLibError(error: unknown): error is TagLibError;
-
-// @public (undocumented)
-export function isUnsupportedFormatError(error: unknown): error is UnsupportedFormatError;
+// @public
+export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error: unknown, ...codes: C[]): error is TagLibErrorOf<C>;
 
 // @public
 export function isValidAudioFile(file: AudioFileInput): Promise<boolean>;
@@ -719,7 +689,7 @@ export interface LoadTagLibOptions {
     wasmUrl?: string;
 }
 
-// @public (undocumented)
+// @public
 export type MediaChecksum = {
     source: "audio-payload" | "file";
     algorithm: "sha256";
@@ -736,20 +706,6 @@ export type MediaChecksum = {
 export interface MediaChecksumOptions {
     // (undocumented)
     basis?: "encoded" | "pcm";
-}
-
-// @public
-export class MemoryError extends TagLibError {
-    constructor(message: string, details?: Record<string, unknown>);
-}
-
-// @public
-export class MetadataError extends TagLibError {
-    constructor(operation: "read" | "write", message: string, field?: string | undefined, details?: Record<string, unknown>);
-    // (undocumented)
-    readonly field?: string | undefined;
-    // (undocumented)
-    readonly operation: "read" | "write";
 }
 
 // @public
@@ -776,11 +732,11 @@ export interface MpegAudioProperties {
 
 // @public
 export interface MutableTag {
-    readonly album: string | undefined;
-    readonly artist: string | undefined;
-    readonly comment: string | undefined;
+    readonly album: string;
+    readonly artist: string;
+    readonly comment: string;
     readonly date: string | undefined;
-    readonly genre: string | undefined;
+    readonly genre: string;
     setAlbum(value: string): MutableTag;
     setArtist(value: string): MutableTag;
     setComment(value: string): MutableTag;
@@ -789,9 +745,9 @@ export interface MutableTag {
     setTitle(value: string): MutableTag;
     setTrack(value: number, total?: number): MutableTag;
     setYear(value: number): MutableTag;
-    readonly title: string | undefined;
-    readonly track: number | undefined;
-    readonly year: number | undefined;
+    readonly title: string;
+    readonly track: number;
+    readonly year: number;
 }
 
 // @public
@@ -849,6 +805,13 @@ export function prepareWasmForEmbedding(outputPath?: string): Promise<void>;
 export const PROPERTIES: typeof BASIC_PROPERTIES & typeof GENERAL_EXTENDED_PROPERTIES & typeof SPECIALIZED_PROPERTIES & typeof ADDITIONAL_PROPERTIES;
 
 // @public
+export type PropertyInput = {
+    readonly [K in PropertyKey_2]?: string | readonly string[];
+} & {
+    readonly [key: string]: string | readonly string[] | undefined;
+};
+
+// @public
 type PropertyKey_2 = keyof typeof PROPERTIES;
 export { PropertyKey_2 as PropertyKey }
 
@@ -880,6 +843,11 @@ export function propertyValue(props: PropertyMap, key: string): string | undefin
 
 // @public
 export function propertyValues(props: PropertyMap, key: string): string[];
+
+// @public
+export interface PropertyWriteOptions {
+    strict?: boolean;
+}
 
 // @public
 export interface Rating {
@@ -960,6 +928,17 @@ export interface SaveOptions {
 export function savePictureToFile(picture: Picture, imagePath: string): Promise<void>;
 
 // @public
+export type SaveRefusal =
+/** The file was opened in part; use `saveToFile()`. */
+"partial-load"
+/** The file was opened from data or a name, so there is no path to save to. */
+| "no-path"
+/** A `saveToFile()` of this file is not finished. */
+| "save-in-progress"
+/** A save would lose or damage something, or the new content cannot be made. */
+| "unsafe-content";
+
+// @public
 export function scanFolder(folderPath: string, options?: FolderScanOptions): Promise<FolderScanResult>;
 
 // @public
@@ -967,6 +946,28 @@ export function scanForAlbums(folderPath: string, options?: ScanForAlbumsOptions
 
 // @public (undocumented)
 export type ScanForAlbumsOptions = FolderScanOptions & GroupAlbumsOptions;
+
+// @public
+export interface SerializedTagLibError {
+    // (undocumented)
+    readonly category: TagLibErrorCategory;
+    // (undocumented)
+    readonly cause?: unknown;
+    // (undocumented)
+    readonly code: string;
+    // (undocumented)
+    readonly details: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly name: "TagLibError";
+    // (undocumented)
+    readonly operation?: string;
+    // (undocumented)
+    readonly path?: string;
+    // (undocumented)
+    readonly stack?: string;
+}
 
 // @public (undocumented)
 export function setBufferMode(enabled: boolean): void;
@@ -1023,7 +1024,7 @@ export interface Tag {
 export type TagFormat = "ID3v2" | "MP4" | "Vorbis" | "WAV";
 
 // @public
-export interface TagInput {
+export interface TagInput extends Readonly<Partial<Record<OtherTextField, string | string[]>>> {
     // (undocumented)
     readonly acoustidFingerprint?: string | string[];
     // (undocumented)
@@ -1036,8 +1037,6 @@ export interface TagInput {
     readonly albumArtistSort?: string | string[];
     // (undocumented)
     readonly albumSort?: string | string[];
-    // (undocumented)
-    readonly appleGaplessInfo?: string | string[];
     // (undocumented)
     readonly appleSoundCheck?: string | string[];
     readonly artist?: string | string[];
@@ -1068,6 +1067,7 @@ export interface TagInput {
     readonly label?: string | string[];
     // (undocumented)
     readonly lyricist?: string | string[];
+    readonly lyrics?: string | string[] | UnsyncedLyrics[];
     // (undocumented)
     readonly musicbrainzArtistId?: string | string[];
     // (undocumented)
@@ -1116,32 +1116,96 @@ export interface TagInput {
 // @public
 export class TagLib {
     constructor(module: WasmModule);
-    copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>): Promise<void>;
+    copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
     edit(input: string, fn: (file: AudioFile) => void | Promise<void>): Promise<void>;
     // (undocumented)
     edit(input: Uint8Array | ArrayBuffer | File | NamedAudioInput, fn: (file: AudioFile) => void | Promise<void>): Promise<Uint8Array>;
     static initialize(options?: LoadTagLibOptions): Promise<TagLib>;
     open(input: AudioFileInput, options?: OpenOptions): Promise<AudioFile>;
-    updateFile(path: string, tags: Partial<TagInput>): Promise<void>;
+    updateFile(path: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
     version(): string;
 }
 
 // @public
 export class TagLibError extends Error {
-    constructor(code: TagLibErrorCode, message: string, details?: Record<string, unknown> | undefined);
-    // (undocumented)
+    // Warning: (ae-forgotten-export) The symbol "ErrorFields" needs to be exported by the entry point index.d.ts
+    //
+    // @internal
+    constructor(
+    code: TagLibErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
+    readonly category: TagLibErrorCategory;
     readonly code: TagLibErrorCode;
+    readonly details: Readonly<Record<string, unknown>>;
+    static from(value: unknown): TagLibError;
+    readonly operation?: string;
+    readonly path?: string;
+    toJSON(): SerializedTagLibError;
+}
+
+// @public
+export type TagLibErrorCategory =
+/** Skip or report this file. */
+"input"
+/** Check the path or the permissions; reopen after another program's change. */
+| "file"
+/** The save was not completed; the code says whether anything was written. */
+| "save"
+/** Reopen the file. */
+| "handle"
+/** The calling code is wrong. */
+| "argument"
+/** This environment cannot do it. */
+| "runtime"
+/** A defect in TagLib-Wasm: please report it. */
+| "internal";
+
+// @public
+export type TagLibErrorCode = keyof TagLibErrorDetails;
+
+// @public
+export interface TagLibErrorDetails {
+    // Warning: (ae-forgotten-export) The symbol "NoDetails" needs to be exported by the entry point index.d.ts
+    AMBIGUOUS_FORMAT: NoDetails;
+    ENVIRONMENT: NoDetails;
+    FILE_CHANGED: NoDetails;
     // (undocumented)
-    readonly details?: Record<string, unknown> | undefined;
+    FILE_NOT_FOUND: NoDetails;
+    HANDLE_DISPOSED: NoDetails;
+    HANDLE_INVALIDATED: NoDetails;
+    INITIALIZATION: NoDetails;
+    INTERNAL: NoDetails;
+    // (undocumented)
+    INVALID_ARGUMENT: {
+        readonly argument: string;
+        readonly received?: string;
+    };
+    INVALID_FORMAT: {
+        readonly bufferSize?: number;
+    };
+    IO_FAILED: NoDetails;
+    // (undocumented)
+    OUT_OF_MEMORY: NoDetails;
+    PATH_OUTSIDE_SANDBOX: NoDetails;
+    PERMISSION_DENIED: NoDetails;
+    PROPERTY_NOT_STORED: {
+        readonly keys: readonly string[];
+        readonly format: string;
+    };
+    SAVE_FAILED: NoDetails;
+    SAVE_REFUSED: {
+        readonly reason: SaveRefusal;
+    };
+    UNSUPPORTED_OPERATION: {
+        readonly format: string;
+        readonly supportedFormats: readonly string[];
+    };
 }
 
 // @public
-export type TagLibErrorCode = "INITIALIZATION" | "INVALID_FORMAT" | "UNSUPPORTED_FORMAT" | "FILE_OPERATION" | "METADATA" | "MEMORY" | "ENVIRONMENT" | "WASM_MEMORY" | "MODULE_LOAD" | "WASI_HOST";
-
-// @public
-export class TagLibInitializationError extends TagLibError {
-    constructor(message: string, details?: Record<string, unknown>);
-}
+export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown ? TagLibError & {
+    readonly code: C;
+    readonly details: TagLibErrorDetails[C];
+} : never;
 
 // Warning: (ae-forgotten-export) The symbol "EmscriptenModule" needs to be exported by the entry point index.d.ts
 // Warning: (ae-internal-missing-underscore) The name "TagLibModule" should be prefixed with an underscore because the declaration is marked as @internal
@@ -1153,8 +1217,16 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
     FileHandle: new () => FileHandle;
     getVersion?(): string;
     isWasi?: boolean;
-    loadAudioPath?(wasiPath: string, displayPath: string): Promise<WasmFileHandle>;
+    // Warning: (ae-forgotten-export) The symbol "FileIdentity" needs to be exported by the entry point index.d.ts
+    // Warning: (ae-forgotten-export) The symbol "AudioPathOpenResult" needs to be exported by the entry point index.d.ts
+    loadAudioPath?(wasiPath: string, displayPath: string, expectedIdentity?: FileIdentity): Promise<AudioPathOpenResult>;
+    setPropertySpellings?(table: Uint8Array): boolean;
     version?(): string;
+}
+
+// @public
+export interface TagWriteResult {
+    notStored: string[];
 }
 
 // @public
@@ -1164,7 +1236,7 @@ export interface TypedAudioFile<F extends FileType> extends Omit<AudioFile, "get
     // (undocumented)
     getFormat(): F;
     // (undocumented)
-    getProperty<K extends FormatPropertyKey<F>>(key: K): PropertyValue<K>[] | undefined;
+    getProperty<K extends FormatPropertyKey<F>>(key: K): string[] | undefined;
     // (undocumented)
     removeProperty<K extends FormatPropertyKey<F>>(key: K): void;
     // (undocumented)
@@ -1182,15 +1254,6 @@ export type TypedAudioProperties<F extends FileType> = F extends "MP3" | "AAC" ?
 } : F extends "APE" | "WV" | "TTA" | "MPC" | "SHN" ? AudioProperties & {
     readonly formatVersion: number;
 } : AudioProperties;
-
-// @public
-export class UnsupportedFormatError extends TagLibError {
-    constructor(format: string, supportedFormats?: readonly string[], details?: Record<string, unknown>);
-    // (undocumented)
-    readonly format: string;
-    // (undocumented)
-    readonly supportedFormats: readonly string[];
-}
 
 // @public
 export interface UnsyncedLyrics {

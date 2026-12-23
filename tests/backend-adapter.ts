@@ -15,7 +15,6 @@ import type {
   MediaChecksum,
   MediaChecksumOptions,
 } from "../src/taglib/audio-file-checksum.ts";
-import { getPlatformIO } from "../src/runtime/platform-io.ts";
 import type { Format } from "./shared-fixtures.ts";
 import { fileExists, FIXTURE_PATH } from "./shared-fixtures.ts";
 
@@ -97,18 +96,23 @@ class AudioFileBackendAdapter implements BackendAdapter {
 
   constructor(readonly kind: "wasi" | "emscripten") {}
 
-  async #open(buffer: Uint8Array): Promise<AudioFile> {
+  async #open(buffer: Uint8Array, ext?: string): Promise<AudioFile> {
     if (this.#taglib === null) {
       throw new Error(`${this.kind} backend adapter is not initialized`);
     }
-    return await this.#taglib.open(buffer);
+    const input =
+      ext === undefined || ext === ""
+        ? buffer
+        : { name: `buffer.${ext}`, data: buffer };
+    return await this.#taglib.open(input);
   }
 
   async #withFile<T>(
     buffer: Uint8Array,
+    ext: string | undefined,
     fn: (file: AudioFile) => T,
   ): Promise<T> {
-    const file = await this.#open(buffer);
+    const file = await this.#open(buffer, ext);
     try {
       return fn(file);
     } finally {
@@ -125,8 +129,8 @@ class AudioFileBackendAdapter implements BackendAdapter {
     this.#taglib = null;
   }
 
-  readTags(buffer: Uint8Array, _ext: string): Promise<BasicTags> {
-    return this.#withFile(buffer, (file) => {
+  readTags(buffer: Uint8Array, ext: string): Promise<BasicTags> {
+    return this.#withFile(buffer, ext, (file) => {
       const tag = file.tag();
       return {
         title: tag.title ?? "",
@@ -151,9 +155,9 @@ class AudioFileBackendAdapter implements BackendAdapter {
 
   readExtendedAudioProperties(
     buffer: Uint8Array,
-    _ext: string,
+    ext: string,
   ): Promise<ExtendedAudioProps> {
-    return this.#withFile(buffer, (file) => {
+    return this.#withFile(buffer, ext, (file) => {
       const props = file.audioProperties();
       return {
         duration: props?.duration ?? 0,
@@ -171,9 +175,9 @@ class AudioFileBackendAdapter implements BackendAdapter {
 
   readProperties(
     buffer: Uint8Array,
-    _ext: string,
+    ext: string,
   ): Promise<Record<string, string[]>> {
-    return this.#withFile(buffer, (file) => {
+    return this.#withFile(buffer, ext, (file) => {
       const result: Record<string, string[]> = {};
       for (const [key, values] of Object.entries(file.properties())) {
         if (values !== undefined) result[key] = values;
@@ -182,24 +186,24 @@ class AudioFileBackendAdapter implements BackendAdapter {
     });
   }
 
-  readFormat(buffer: Uint8Array, _ext: string): Promise<string> {
-    return this.#withFile(buffer, (file) => file.getFormat());
+  readFormat(buffer: Uint8Array, ext: string): Promise<string> {
+    return this.#withFile(buffer, ext, (file) => file.getFormat());
   }
 
-  readPictureCount(buffer: Uint8Array, _ext: string): Promise<number> {
-    return this.#withFile(buffer, (file) => file.getPictures().length);
+  readPictureCount(buffer: Uint8Array, ext: string): Promise<number> {
+    return this.#withFile(buffer, ext, (file) => file.getPictures().length);
   }
 
-  readRatingCount(buffer: Uint8Array, _ext: string): Promise<number> {
-    return this.#withFile(buffer, (file) => file.getRatings().length);
+  readRatingCount(buffer: Uint8Array, ext: string): Promise<number> {
+    return this.#withFile(buffer, ext, (file) => file.getRatings().length);
   }
 
   writeTags(
     buffer: Uint8Array,
     tags: Partial<BasicTags>,
-    _ext: string,
+    ext: string,
   ): Promise<Uint8Array | null> {
-    return this.#withFile(buffer, (file) => {
+    return this.#withFile(buffer, ext, (file) => {
       const tag = file.tag();
       if (tags.title !== undefined) tag.setTitle(tags.title);
       if (tags.artist !== undefined) tag.setArtist(tags.artist);
@@ -223,12 +227,10 @@ class AudioFileBackendAdapter implements BackendAdapter {
     // The checksum is pure JS over the bytes, so there is no backend behaviour
     // here to differ on. The backend-specific part — a handle that holds no
     // bytes at all (WASI path mode) versus one holding the file — is covered by
-    // the AudioFile surface group in tests/media-checksum.test.ts. The buffer
-    // is the whole file, so `partiallyLoaded: false` is a fact, not a guess.
+    // the AudioFile surface group in tests/media-checksum.test.ts.
     return await mediaChecksum(
-      { bytes: buffer, partiallyLoaded: false },
+      { whole: () => buffer, start: () => buffer },
       ext,
-      getPlatformIO,
       options,
     );
   }

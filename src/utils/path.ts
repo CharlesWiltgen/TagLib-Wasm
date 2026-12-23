@@ -1,7 +1,85 @@
 /**
  * Cross-platform path utilities that work in Deno, Node, Bun, and browsers
  * without depending on @std/path or node:path.
+ *
+ * This module is the single home for platform-aware path grammar: separator
+ * detection, splitting, joining, basename, and host-path conversion. POSIX
+ * treats `\` as a filename byte; Windows accepts both separators and drive
+ * prefixes. Binding a relative spelling to an absolute path lives in
+ * `utils/file.ts`, which uses these helpers.
  */
+
+/** The platform-dependent path context; injectable so Windows shapes are testable. */
+export type PathPlatform = {
+  readonly windows: boolean;
+  readonly cwd?: string;
+};
+
+/** Whether the host path grammar is Windows (drive letters, backslashes). */
+export function isWindowsPlatform(): boolean {
+  const g = globalThis as {
+    Deno?: { build?: { os?: string } };
+    process?: { platform?: string };
+  };
+  if (g.Deno !== undefined) return g.Deno.build?.os === "windows";
+  return g.process?.platform === "win32";
+}
+
+function windowsOf(platform?: PathPlatform): boolean {
+  return platform?.windows ?? isWindowsPlatform();
+}
+
+/** The last index of a separator in host grammar (POSIX: `/` only). */
+function lastSeparatorIndex(path: string, windows: boolean): number {
+  if (!windows) return path.lastIndexOf("/");
+  return Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+}
+
+/**
+ * Split a host path into its parent directory and leaf name using the host's
+ * separators. `parent` is "" when the path has no directory component,
+ * "/" or "C:\" at a root, and otherwise the directory spelling without its
+ * trailing separator.
+ */
+export function splitHostPath(
+  path: string,
+  platform?: PathPlatform,
+): { readonly parent: string; readonly leaf: string } {
+  const windows = windowsOf(platform);
+  const slash = lastSeparatorIndex(path, windows);
+  if (slash < 0) return { parent: "", leaf: path };
+  if (slash === 0) return { parent: path.slice(0, 1), leaf: path.slice(1) };
+  let parent = path.slice(0, slash);
+  if (windows && /^[A-Za-z]:$/.test(parent)) parent = path.slice(0, slash + 1);
+  return { parent, leaf: path.slice(slash + 1) };
+}
+
+/**
+ * Join a parent directory (which may be "", "." or a root ending in a
+ * separator) with one leaf using the host's separator style. On POSIX a
+ * parent ending in `\` is still a directory NAME, so a `/` is added.
+ */
+export function joinHostPath(
+  parent: string,
+  leaf: string,
+  platform?: PathPlatform,
+): string {
+  if (leaf === "") return parent;
+  if (parent === "") return leaf;
+  const windows = windowsOf(platform);
+  if (windows) {
+    if (parent.endsWith("\\") || parent.endsWith("/"))
+      return `${parent}${leaf}`;
+    const separator = parent.includes("\\")
+      ? "\\"
+      : parent.includes("/")
+        ? "/"
+        : "\\";
+    return `${parent}${separator}${leaf}`;
+  }
+  if (parent.endsWith("/")) return `${parent}${leaf}`;
+  return `${parent}/${leaf}`;
+}
 
 /**
  * Convert a file:// URL to an OS filesystem path.
@@ -14,15 +92,42 @@ export function fileUrlToPath(url: URL): string {
   return p;
 }
 
-/** Extract the filename from a path (handles both / and \ separators). */
-export function basename(path: string): string {
-  const i = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+/** Extract the filename from a path using the host's separators. */
+export function basename(path: string, platform?: PathPlatform): string {
+  const i = lastSeparatorIndex(path, windowsOf(platform));
   return i === -1 ? path : path.slice(i + 1);
 }
 
-/** Join path segments with the OS-appropriate separator. */
+/**
+ * Join a caller-visible display path with a "/" (the spelling the public API
+ * has always returned). The host grammar decides only whether the parent
+ * already ends in a separator: on POSIX a trailing "\" is a filename byte.
+ */
+export function joinDisplayPath(
+  parent: string,
+  leaf: string,
+  platform?: PathPlatform,
+): string {
+  if (parent === "") return leaf;
+  const endsWithSeparator =
+    parent.endsWith("/") || (windowsOf(platform) && parent.endsWith("\\"));
+  return endsWithSeparator ? `${parent}${leaf}` : `${parent}/${leaf}`;
+}
+
+/** Join path segments with the host-appropriate separator. */
 export function joinPath(...segments: string[]): string {
-  return segments.filter(Boolean).join("/").replaceAll(/\/+/g, "/");
+  const parts = segments.filter(Boolean);
+  if (!windowsOf()) return parts.join("/").replaceAll(/\/+/g, "/");
+  let out = "";
+  for (const part of parts) {
+    const normalized = part.replaceAll("/", "\\");
+    if (out === "") {
+      out = normalized;
+      continue;
+    }
+    out = joinHostPath(out, normalized.replace(/^[\\/]+/, ""));
+  }
+  return out;
 }
 
 /**

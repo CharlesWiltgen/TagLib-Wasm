@@ -9,8 +9,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import type { PropertyMap } from "../src/types.ts";
-import { FileOperationError } from "../src/errors.ts";
-import { expectRejects } from "./_assert-helpers.ts";
+import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 
@@ -78,7 +77,7 @@ describe("AudioFile parity: saveToFile", () => {
     }
   });
 
-  it("throws FileOperationError when no path is available on both backends", async () => {
+  it("throws a coded error when no path is available on both backends", async () => {
     const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
 
     for (const backend of BACKENDS) {
@@ -87,8 +86,8 @@ describe("AudioFile parity: saveToFile", () => {
       try {
         await expectRejects(
           () => file.saveToFile(),
-          FileOperationError,
-          "No file path available",
+          "SAVE_REFUSED",
+          "needs a path",
         );
       } finally {
         file.dispose();
@@ -133,7 +132,8 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
 
   // A WASI path-mode save-as rebuilds the file on a fresh handle that still
   // holds the removed key; the rebuild has to remove it, not merge around it.
-  // Not a basic field: those reach the rebuild through setTagData instead.
+  // Not a basic field; the tag() setters are property edits too, so they reach
+  // the rebuild the same way.
   it("a save-as to another path carries a removal on both backends", async () => {
     const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     for (const backend of BACKENDS) {
@@ -161,6 +161,51 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
         copyright,
         `${backend}: the removed copyright came back`,
       ).toBeUndefined();
+    }
+  });
+
+  // A string was spread into its letters: ["N", "e", "w"] (taglib-mfmy.51).
+  it("setProperties takes a string as one value, and refuses what is no text, on both backends", async () => {
+    const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const before = await propertiesAfterSave(taglib, fixture, () => {});
+      const edited = await propertiesAfterSave(taglib, fixture, (file) =>
+        file.setProperties({ title: "New", artist: ["A", "B"], album: "" }),
+      );
+      const { album: _removed, ...rest } = before;
+      expect(edited, backend).toStrictEqual({
+        ...rest,
+        title: ["New"],
+        artist: ["A", "B"],
+      });
+
+      const file = await taglib.open(fixture.slice());
+      try {
+        for (const value of [5, null, true, { 0: "x" }, [5], ["a", null]]) {
+          expectThrows(
+            () =>
+              file.setProperties({
+                artist: "Kept back",
+                title: value,
+              } as unknown as PropertyMap),
+            "INVALID_ARGUMENT",
+            '"title"',
+          );
+        }
+        for (const map of ["title", null, ["title"], 5]) {
+          expectThrows(
+            () => file.setProperties(map as unknown as PropertyMap),
+            "INVALID_ARGUMENT",
+            "property map",
+          );
+        }
+        expect(file.properties(), `${backend}: nothing applied`).toStrictEqual(
+          before,
+        );
+      } finally {
+        file.dispose();
+      }
     }
   });
 
@@ -225,6 +270,31 @@ describe("AudioFile parity: setProperties merges a partial map", () => {
 // reads the FIRST value on both backends (taglib-6ubi.14): Emscripten used
 // Tag::title(), whose upstream join made [T1, T2] read as "T1 / T2", so the
 // scalar read and every write-back built on it diverged from WASI.
+// The text setters are typed as strings, but plain JavaScript can pass
+// anything: String(undefined) would store the title "undefined".
+describe("AudioFile parity: tag() text setters take strings only", () => {
+  it("rejects a non-string value without writing on both backends", async () => {
+    const fixture = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const file = await taglib.open(fixture.slice());
+      try {
+        const before = file.tag().title;
+        for (const value of [undefined, null, 123, ["a", "b"]]) {
+          expectThrows(
+            () => file.tag().setTitle(value as unknown as string),
+            "INVALID_ARGUMENT",
+            "must be a string",
+          );
+        }
+        expect(file.tag().title, `${backend}: title unchanged`).toBe(before);
+      } finally {
+        file.dispose();
+      }
+    }
+  });
+});
+
 describe("AudioFile parity: tag() on multi-value fields", () => {
   const multiTitle = async (taglib: TagLib): Promise<Uint8Array> => {
     const source = new Uint8Array(await readFile(FIXTURE_PATH.flac));
@@ -258,7 +328,9 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
     }
   };
 
-  it("reads the first value of a multi-value field on both backends", async () => {
+  // Plan slice 2f: tag() reads TagLib's joined value, and writing back the
+  // current joined value is an echo, a no-op that keeps every value.
+  it("reads a multi-value field as TagLib's joined scalar on both backends", async () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await multiTitle(taglib);
@@ -268,45 +340,41 @@ describe("AudioFile parity: tag() on multi-value fields", () => {
           file.properties().title,
           `${backend}: property map`,
         ).toStrictEqual(["T1", "T2"]);
-        expect(
-          file.tag().title,
-          `${backend}: tag() must read first`,
-        ).toStrictEqual("T1");
+        expect(file.tag().title, `${backend}: tag()`).toStrictEqual("T1 / T2");
       } finally {
         file.dispose();
       }
     }
   });
 
-  it("agrees on what writing a multi-value field does on both backends", async () => {
+  it("writing back the joined scalar keeps every value on both backends", async () => {
     for (const backend of BACKENDS) {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const bytes = await multiTitle(taglib);
+      expect(
+        await titleAfterSave(taglib, bytes, (file) =>
+          file.tag().setTitle(file.tag().title ?? ""),
+        ),
+        `${backend}: the echo collapsed the field`,
+      ).toStrictEqual(["T1", "T2"]);
+    }
+  });
 
-      // Writing back the scalar read is an echo: the hidden second value
-      // survives. Before the fix Emscripten read "T1 / T2", so "T1" was not
-      // recognized as the echo and collapsed the field.
+  it("a different scalar or a property write replaces the field on both backends", async () => {
+    for (const backend of BACKENDS) {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const bytes = await multiTitle(taglib);
       expect(
         await titleAfterSave(taglib, bytes, (file) =>
           file.tag().setTitle("T1"),
         ),
-        `${backend}: first-value write must not collapse`,
-      ).toStrictEqual(["T1", "T2"]);
-
-      // A literal joined string is a real write on both backends.
-      expect(
-        await titleAfterSave(taglib, bytes, (file) =>
-          file.tag().setTitle("T1 / T2"),
-        ),
-        `${backend}: literal write`,
-      ).toStrictEqual(["T1 / T2"]);
-
-      // The property map is the deliberate collapse: a one-element list.
+        `${backend}: scalar write`,
+      ).toStrictEqual(["T1"]);
       expect(
         await titleAfterSave(taglib, bytes, (file) =>
           file.setProperties({ title: ["T1"] }),
         ),
-        `${backend}: property-map collapse`,
+        `${backend}: property-map write`,
       ).toStrictEqual(["T1"]);
     }
   });

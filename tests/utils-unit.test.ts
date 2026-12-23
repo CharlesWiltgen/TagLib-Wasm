@@ -6,7 +6,7 @@ import { expectRejects } from "./_assert-helpers.ts";
 import {
   getFileSize,
   readFileData,
-  readPartialFileData,
+  readPartialFileAcquisition,
 } from "../src/utils/file.ts";
 import { writeFileData } from "../src/utils/write.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -38,7 +38,7 @@ describe("readFileData", () => {
     expect(result).toStrictEqual(new Uint8Array([10, 20, 30, 40]));
   });
 
-  it("should throw FileOperationError for non-existent path", async () => {
+  it("should throw a coded error for non-existent path", async () => {
     await expectRejects(
       () => readFileData("/nonexistent/path/file.mp3"),
       Error,
@@ -64,17 +64,22 @@ describe("getFileSize", () => {
   });
 });
 
-describe("readPartialFileData", () => {
+describe("readPartialFileAcquisition", () => {
   it("should read header and footer sections", async () => {
     const fullData = await readFileData(MP3_PATH);
     const headerSize = 1024;
     const footerSize = 512;
 
-    const partial = await readPartialFileData(MP3_PATH, headerSize, footerSize);
+    const partial = await readPartialFileAcquisition(
+      MP3_PATH,
+      headerSize,
+      footerSize,
+    );
 
     if (fullData.length > headerSize + footerSize) {
-      expect(partial.length).toStrictEqual(headerSize + footerSize);
-      expect(partial.slice(0, headerSize)).toStrictEqual(
+      expect(partial.data.length).toStrictEqual(headerSize + footerSize);
+      expect(partial.fileSize).toStrictEqual(fullData.length);
+      expect(partial.data.slice(0, headerSize)).toStrictEqual(
         fullData.slice(0, headerSize),
       );
     }
@@ -85,13 +90,14 @@ describe("readPartialFileData", () => {
     const smallData = new Uint8Array([1, 2, 3, 4, 5]);
     await writeFile(smallPath, smallData);
 
-    const partial = await readPartialFileData(smallPath, 1024, 1024);
-    expect(partial.length).toStrictEqual(smallData.length);
+    const partial = await readPartialFileAcquisition(smallPath, 1024, 1024);
+    expect(partial.fileSize).toStrictEqual(smallData.length);
+    expect(partial.data.length).toStrictEqual(smallData.length);
   });
 
   it("should throw for non-existent file", async () => {
     await expectRejects(
-      () => readPartialFileData("/nonexistent/file.mp3", 1024, 512),
+      () => readPartialFileAcquisition("/nonexistent/file.mp3", 1024, 512),
       Error,
     );
   });

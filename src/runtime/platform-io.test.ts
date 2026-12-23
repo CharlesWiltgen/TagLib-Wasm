@@ -48,7 +48,7 @@ describe("getPlatformIO", () => {
   });
 
   describe("readFile", () => {
-    it("should read a file and return Uint8Array", async () => {
+    it("should read a file and return its bytes and descriptor identity", async () => {
       const tmpFile = await createTempFile();
       try {
         const data = new TextEncoder().encode("hello platform-io");
@@ -56,7 +56,8 @@ describe("getPlatformIO", () => {
 
         const io = getPlatformIO();
         const result = await io.readFile(tmpFile);
-        expect(result).toEqual(data);
+        expect(result.data).toEqual(data);
+        expect(result.identity?.size).toBe(data.length);
       } finally {
         await rm(tmpFile, { force: true });
       }
@@ -141,9 +142,10 @@ describe("getPlatformIO", () => {
         const io = getPlatformIO();
         expect(io.readPartial).toBeDefined();
         const result = await io.readPartial!(tmpFile, 10, 10);
-        expect(result.length).toBe(20);
-        expect(result.slice(0, 10)).toEqual(data.slice(0, 10));
-        expect(result.slice(10)).toEqual(data.slice(90));
+        expect(result.fileSize).toBe(100);
+        expect(result.data.length).toBe(20);
+        expect(result.data.slice(0, 10)).toEqual(data.slice(0, 10));
+        expect(result.data.slice(10)).toEqual(data.slice(90));
       } finally {
         await rm(tmpFile, { force: true });
       }
@@ -158,8 +160,9 @@ describe("getPlatformIO", () => {
 
         const io = getPlatformIO();
         const result = await io.readPartial!(tmpFile, 10, 10);
-        expect(result.length).toBe(15);
-        expect(result).toEqual(data);
+        expect(result.fileSize).toBe(15);
+        expect(result.data.length).toBe(15);
+        expect(result.data).toEqual(data);
       } finally {
         await rm(tmpFile, { force: true });
       }
@@ -177,15 +180,17 @@ describe("getPlatformIO", () => {
     it("should override the singleton with a mock", async () => {
       const mockData = new Uint8Array([1, 2, 3]);
       _setPlatformIOForTesting({
-        readFile: async () => mockData,
+        readFile: async () => ({ data: mockData, identity: undefined }),
         writeFile: async () => {},
         stat: async () => ({ size: 99 }),
         async *readDir() {},
+        rename: async () => {},
+        unlink: async () => {},
       });
 
       const io = getPlatformIO();
       const result = await io.readFile("anything");
-      expect(result).toBe(mockData);
+      expect(result.data).toBe(mockData);
       expect((await io.stat("anything")).size).toBe(99);
     });
   });

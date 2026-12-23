@@ -1,4 +1,5 @@
 #include <emscripten/bind.h>
+#include <emscripten/em_js.h>
 #include <emscripten/val.h>
 #include <cctype>
 #include <cmath>
@@ -63,404 +64,124 @@
 #include <mp4chapter.h>
 #include <xiphcomment.h>
 #include "../src/capi/formats/taglib_lame.h"
-#include "../src/capi/taglib_mp4_atoms.h"
-#include "../src/capi/taglib_mp4_properties.h"
 #include "../src/capi/taglib_mp4_freeform.h"
 #include "../src/capi/taglib_mp4_items.h"
-#include "../src/capi/taglib_id3_duplicate.h"
-#include "../src/capi/taglib_read_fallbacks.h"
-#include "../src/capi/taglib_intpair.h"
-#include "../src/capi/taglib_asf_multi_value.h"
-#include "../src/capi/taglib_asf_properties.h"
-#include "../src/capi/taglib_mp4_advisory.h"
-#include "../src/capi/taglib_mp4_genre.h"
+#include "../src/capi/taglib_chapter_edit.h"
+#include "../src/capi/taglib_rating_core.h"
+#include "../src/capi/taglib_holds.h"
+#include "../src/capi/taglib_live_save.h"
+#include "../src/capi/taglib_id3v2_frames.h"
+#include "../src/capi/taglib_id3v2_tags.h"
+#include "../src/capi/taglib_property_patch.h"
+#include "../src/capi/taglib_property_patch_decode.h"
+#include "../src/capi/taglib_property_read.h"
+#include "../src/capi/taglib_audio_props.h"
+#include "../src/capi/taglib_mp4_ilst.h"
 #include "../src/capi/taglib_pictures_support.h"
+#include "../src/capi/taglib_file_type.h"
+#include "../src/capi/taglib_select.h"
 #include "../src/capi/core/vector_stream.h"
 #include <memory>
-#include <string>
+#include <span>
 #include <set>
+#include <string>
 #include <vector>
 
 using namespace emscripten;
 using taglib_wasm::VectorStream;
+using taglib_wasm::WindowStream;
 
 // Forward declarations
-class TagWrapper;
+class FileHandle;
 class AudioPropertiesWrapper;
 
-// Wrapper classes for Tag and AudioProperties that ensure proper lifetime management
-class TagWrapper {
-private:
-    TagLib::Tag* tag;
-    
-public:
-    TagWrapper() : tag(nullptr) {}
-    TagWrapper(TagLib::Tag* t) : tag(t) {}
-    
-    std::string title() const {
-        return tag ? tag->title().toCString(true) : "";
-    }
-    
-    std::string artist() const {
-        return tag ? tag->artist().toCString(true) : "";
-    }
-    
-    std::string album() const {
-        return tag ? tag->album().toCString(true) : "";
-    }
-    
-    std::string comment() const {
-        return tag ? tag->comment().toCString(true) : "";
-    }
-    
-    std::string genre() const {
-        return tag ? tag->genre().toCString(true) : "";
-    }
-    
-    unsigned int year() const {
-        if (!tag) return 0;
-        unsigned int y = tag->year();
-        if (y != 0) return y;
-        TagLib::PropertyMap props = tag->properties();
-        // Raw ASF attributes (e.g. a lowercase "date" attribute) must be
-        // visible here too — the WASI mirror reads the merged map, so
-        // without this the two backends disagree on year (taglib-984r).
-        taglib_wasm::merge_asf_unsupported_properties_into(
-            dynamic_cast<TagLib::ASF::Tag*>(tag), props);
-        auto it = props.find("DATE");
-        if (it != props.end() && !it->second.isEmpty()) {
-            y = it->second.front().toInt();
-        }
-        return y;
-    }
-    
-    unsigned int track() const {
-        return tag ? tag->track() : 0;
-    }
-    
-    void setTitle(const std::string& value) {
-        if (tag) tag->setTitle(TagLib::String(value, TagLib::String::UTF8));
-    }
-    
-    void setArtist(const std::string& value) {
-        if (tag) tag->setArtist(TagLib::String(value, TagLib::String::UTF8));
-    }
-    
-    void setAlbum(const std::string& value) {
-        if (tag) tag->setAlbum(TagLib::String(value, TagLib::String::UTF8));
-    }
-    
-    void setComment(const std::string& value) {
-        if (tag) tag->setComment(TagLib::String(value, TagLib::String::UTF8));
-    }
-    
-    void setGenre(const std::string& value) {
-        if (tag) tag->setGenre(TagLib::String(value, TagLib::String::UTF8));
-    }
-    
-    void setYear(unsigned int value) {
-        if (tag) tag->setYear(value);
-    }
-    
-    void setTrack(unsigned int value) {
-        if (tag) tag->setTrack(value);
-    }
-};
+EM_JS_DEPS(taglib_error, "$UTF8ToString");
 
+// A failure leaves as a JavaScript error with its tl_error_code, which the adapter
+// turns into the public error (src/runtime/native-error.ts), as the WASI adapter does
+// with a returned code. Never throw it inside a C++ try block.
+EM_JS(void, throw_native_error, (int code, const char* message), {
+  const error = new Error(UTF8ToString(message));
+  error.nativeCode = code;
+  throw error;
+});
+
+[[noreturn]] static void fail(tl_error_code code, const char* message = "") {
+    throw_native_error(code, message);
+    __builtin_unreachable();
+}
+
+/**
+ * Run one load; `load` tells whether a valid file came of it. A selection tie is its
+ * own failure, whatever the load.
+ */
+template <typename Load>
+static bool load_or_fail(Load&& load) {
+    taglib_wasm::reset_selection_ambiguity();
+    tl_error_code code = TL_ERROR_NOT_AUDIO;
+    try {
+        if (load()) return true;
+    } catch (const std::exception& error) {
+        code = taglib_wasm::exception_code(error, TL_ERROR_NOT_AUDIO);
+    }
+    const char* tie = taglib_wasm::last_selection_ambiguity();
+    if (tie[0] != '\0') fail(TL_ERROR_AMBIGUOUS_FORMAT, tie);
+    fail(code);
+}
+
+/** Run an edit that gives its code, or throws. */
+template <typename Edit>
+static void edit_or_fail(Edit&& edit) {
+    tl_error_code code = TL_SUCCESS;
+    try {
+        code = edit();
+    } catch (const std::exception& error) {
+        code = taglib_wasm::exception_code(error, TL_ERROR_INTERNAL);
+    }
+    if (code != TL_SUCCESS) fail(code);
+}
+
+// Wrapper class for AudioProperties that ensures proper lifetime management
 class AudioPropertiesWrapper {
 private:
-    TagLib::AudioProperties* props;
-    TagLib::File* file;
-    
+    AudioPropertiesData data;
+
 public:
-    AudioPropertiesWrapper() : props(nullptr), file(nullptr) {}
-    AudioPropertiesWrapper(TagLib::AudioProperties* p, TagLib::File* f) : props(p), file(f) {}
-    
-    int lengthInSeconds() const {
-        return props ? props->lengthInSeconds() : 0;
-    }
-    
-    int lengthInMilliseconds() const {
-        return props ? props->lengthInMilliseconds() : 0;
-    }
-    
-    int bitrate() const {
-        return props ? props->bitrate() : 0;
-    }
-    
-    int sampleRate() const {
-        return props ? props->sampleRate() : 0;
-    }
-    
-    int channels() const {
-        return props ? props->channels() : 0;
-    }
+    AudioPropertiesWrapper() = default;
+    AudioPropertiesWrapper(TagLib::AudioProperties* p, TagLib::File* f)
+        : data(read_audio_properties(f, p)) {}
 
-    // OpusHead output gain in dB (Opus only; 0.0 for any other format).
-    // TagLib exposes the raw Q7.8 fixed-point value; dB = raw / 256.0.
-    double outputGainDb() const {
-        if (auto* opusProps = dynamic_cast<TagLib::Ogg::Opus::Properties*>(props)) {
-            return static_cast<double>(opusProps->outputGain()) / 256.0;
-        }
-        return 0.0;
-    }
+    int lengthInSeconds() const { return data.lengthInSeconds; }
 
-    int bitsPerSample() const {
-        if (!props) return 0;
-        
-        // MP4/M4A files
-        if (TagLib::MP4::Properties* mp4Props = dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            return mp4Props->bitsPerSample();
-        }
-        // FLAC files
-        else if (TagLib::FLAC::Properties* flacProps = dynamic_cast<TagLib::FLAC::Properties*>(props)) {
-            return flacProps->bitsPerSample();
-        }
-        // WAV files
-        else if (TagLib::RIFF::WAV::Properties* wavProps = dynamic_cast<TagLib::RIFF::WAV::Properties*>(props)) {
-            return wavProps->bitsPerSample();
-        }
-        // AIFF files
-        else if (TagLib::RIFF::AIFF::Properties* aiffProps = dynamic_cast<TagLib::RIFF::AIFF::Properties*>(props)) {
-            return aiffProps->bitsPerSample();
-        }
-        // WavPack files
-        else if (TagLib::WavPack::Properties* wvProps = dynamic_cast<TagLib::WavPack::Properties*>(props)) {
-            return wvProps->bitsPerSample();
-        }
-        // TrueAudio files
-        else if (TagLib::TrueAudio::Properties* ttaProps = dynamic_cast<TagLib::TrueAudio::Properties*>(props)) {
-            return ttaProps->bitsPerSample();
-        }
-        // ASF/WMA files
-        else if (TagLib::ASF::Properties* asfProps = dynamic_cast<TagLib::ASF::Properties*>(props)) {
-            return asfProps->bitsPerSample();
-        }
-        // Matroska files
-        else if (TagLib::Matroska::Properties* mkProps = dynamic_cast<TagLib::Matroska::Properties*>(props)) {
-            return mkProps->bitsPerSample();
-        }
+    int lengthInMilliseconds() const { return data.lengthInMilliseconds; }
 
-        return 0;
-    }
-    
-    std::string codec() const {
-        if (!props || !file) return "unknown";
-        
-        // MP4/M4A files
-        if (TagLib::MP4::Properties* mp4Props = dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            // TagLib 2.3.2 detects AC-3/E-AC-3/FLAC/DTS/Opus sample entries in
-            // MP4 (previously all non-ALAC tracks read as AAC). Twin of the
-            // switch in src/capi/taglib_audio_props.cpp — keep in sync.
-            switch (mp4Props->codec()) {
-                case TagLib::MP4::Properties::AAC:
-                    return "AAC";
-                case TagLib::MP4::Properties::ALAC:
-                    return "ALAC";
-                case TagLib::MP4::Properties::AC3:
-                    return "AC-3";
-                case TagLib::MP4::Properties::EAC3:
-                    return "E-AC-3";
-                case TagLib::MP4::Properties::FLAC:
-                    return "FLAC";
-                case TagLib::MP4::Properties::DTS:
-                    return "DTS";
-                case TagLib::MP4::Properties::Opus:
-                    return "Opus";
-                default:
-                    return "unknown";
-            }
-        }
-        // MP3 files. ADTS (raw .aac) is parsed by MPEG::File too, so the codec
-        // comes from the stream header, not the file class (taglib-v4n).
-        else if (dynamic_cast<TagLib::MPEG::File*>(file)) {
-            if (TagLib::MPEG::Properties* mpegProps =
-                    dynamic_cast<TagLib::MPEG::Properties*>(props)) {
-                if (mpegProps->isADTS()) return "AAC";
-            }
-            return "MP3";
-        }
-        // FLAC files
-        else if (dynamic_cast<TagLib::FLAC::File*>(file)) {
-            return "FLAC";
-        }
-        // OGG Vorbis files
-        else if (dynamic_cast<TagLib::Ogg::Vorbis::File*>(file)) {
-            return "Vorbis";
-        }
-        // OGG Opus files
-        else if (dynamic_cast<TagLib::Ogg::Opus::File*>(file)) {
-            return "Opus";
-        }
-        // OGG FLAC / Speex: twin of the WASI shim's Ogg branches
-        // (src/capi/taglib_audio_props.cpp) — keep both backends in sync.
-        else if (dynamic_cast<TagLib::Ogg::FLAC::File*>(file)) {
-            return "FLAC";
-        }
-        else if (dynamic_cast<TagLib::Ogg::Speex::File*>(file)) {
-            return "Speex";
-        }
-        // WAV files
-        else if (TagLib::RIFF::WAV::File* wavFile = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
-            // WAV can contain various codecs, but we'll report PCM for uncompressed
-            if (TagLib::RIFF::WAV::Properties* wavProps = dynamic_cast<TagLib::RIFF::WAV::Properties*>(props)) {
-                unsigned int format = wavProps->format();
-                if (format == 1) return "PCM";
-                else if (format == 3) return "IEEEFloat";
-                else return "WAV";
-            }
-            return "WAV";
-        }
-        // AIFF files
-        else if (dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
-            // AIFF-C's COMM chunk names the codec in a 4CC; a plain AIFF
-            // (empty type) or NONE/sowt AIFF-C is PCM, fl32/fl64 are IEEE
-            // float, ulaw/alaw are G.711 (lossy). Mirror the WAV rule and
-            // src/capi/taglib_audio_props.cpp (keep both in sync).
-            std::string type;
-            if (TagLib::RIFF::AIFF::Properties* aiffProps = dynamic_cast<TagLib::RIFF::AIFF::Properties*>(props)) {
-                const TagLib::ByteVector typeBytes = aiffProps->compressionType();
-                if (!typeBytes.isEmpty()) {
-                    type.assign(typeBytes.data(), typeBytes.size());
-                }
-                for (char& c : type) {
-                    c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
-                }
-            }
-            if (type.empty() || type == "NONE" || type == "SOWT") return "PCM";
-            if (type == "FL32" || type == "FL64") return "IEEEFloat";
-            if (type == "ULAW" || type == "ALAW") return "G.711";
-            return "AIFF";
-        }
-        // WavPack files
-        else if (dynamic_cast<TagLib::WavPack::File*>(file)) {
-            return "WavPack";
-        }
-        // TrueAudio files
-        else if (dynamic_cast<TagLib::TrueAudio::File*>(file)) {
-            return "TTA";
-        }
-        // ASF/WMA files
-        else if (dynamic_cast<TagLib::ASF::File*>(file)) {
-            return "WMA";
-        }
-        // Matroska files - report codec name from container
-        else if (auto* mkFile = dynamic_cast<TagLib::Matroska::File*>(file)) {
-            auto* mkProps = dynamic_cast<TagLib::Matroska::Properties*>(mkFile->audioProperties());
-            if (mkProps) {
-                TagLib::String cn = mkProps->codecName();
-                if (!cn.isEmpty()) {
-                    std::string name = cn.to8Bit(true);
-                    if (name.find("OPUS") != std::string::npos) return "Opus";
-                    if (name.find("VORBIS") != std::string::npos) return "Vorbis";
-                    if (name.find("FLAC") != std::string::npos) return "FLAC";
-                    if (name.find("PCM") != std::string::npos) return "PCM";
-                    if (name.find("TRUEHD") != std::string::npos) return "TrueHD";
-                    if (name.find("AAC") != std::string::npos) return "AAC";
-                    if (name.find("MPEG") != std::string::npos) return "MP3";
-                }
-            }
-            return "unknown";
-        }
+    int bitrate() const { return data.bitrate; }
 
-        return "unknown";
-    }
+    int sampleRate() const { return data.sampleRate; }
 
-    // Raw MP4 sample-entry four-CC (e.g. "mp4a", "alac", "ec-3", "fLaC").
-    // Empty on every other container; twin of the WASI shim's codecId.
-    std::string codecId() const {
-        if (!props) return "";
-        if (TagLib::MP4::Properties* mp4Props =
-                dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            return mp4Props->codecId().to8Bit(true);
-        }
-        return "";
-    }
-    
-    bool isLossless() const {
-        std::string codecName = codec();
-        
-        // Lossless codecs
-        if (codecName == "ALAC" ||      // Apple Lossless
-            codecName == "FLAC" ||      // Free Lossless Audio Codec
-            codecName == "PCM" ||       // Uncompressed PCM (WAV/AIFF)
-            codecName == "IEEEFloat" || // Uncompressed floating point
-            codecName == "WavPack" ||   // WavPack lossless
-            codecName == "TTA") {       // TrueAudio lossless
-            return true;
-        }
-        
-        // Lossy codecs
-        if (codecName == "AAC" ||       // Advanced Audio Coding
-            codecName == "MP3" ||       // MPEG Layer 3
-            codecName == "Vorbis" ||    // Ogg Vorbis
-            codecName == "Opus") {      // Opus
-            return false;
-        }
-        
-        // Unknown codec - assume lossy
-        return false;
-    }
-    
-    int mpegVersion() const {
-        if (!props) return 0;
-        if (auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props)) {
-            return mpegProps->version() == TagLib::MPEG::Header::Version1 ? 1 : 2;
-        }
-        return 0;
-    }
+    int channels() const { return data.channels; }
 
-    int mpegLayer() const {
-        if (!props) return 0;
-        if (auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props)) {
-            return mpegProps->layer();
-        }
-        return 0;
-    }
+    double outputGainDb() const { return data.outputGainDb; }
+
+    int bitsPerSample() const { return data.bitsPerSample; }
+
+    std::string codec() const { return data.codec; }
+
+    std::string codecId() const { return data.codecId; }
+
+    bool isLossless() const { return data.isLossless; }
+
+    double mpegVersion() const { return data.mpegVersion; }
+
+    int mpegLayer() const { return data.mpegLayer; }
 
     std::string bitrateMode() const {
-        if (!props || !file) return "";
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(file);
-        auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props);
-        if (!mpegFile || !mpegProps) return "";
-
-        long firstFrame = mpegFile->firstFrameOffset();
-        if (firstFrame < 0) return "";
-
-        mpegFile->seek(firstFrame);
-        TagLib::ByteVector frameBytes = mpegFile->readBlock(taglib_wasm::kRequiredFirstFrameBytes);
-        int rawVersion = static_cast<int>(mpegProps->version());
-        int rawChannelMode = static_cast<int>(mpegProps->channelMode());
-        auto lame = taglib_wasm::parseLameInfo(
-            reinterpret_cast<const unsigned char*>(frameBytes.data()),
-            static_cast<size_t>(frameBytes.size()),
-            rawVersion, rawChannelMode);
-        if (lame.valid && lame.mode != taglib_wasm::BitrateMode::Unknown) {
-            const char* str = taglib_wasm::modeString(lame.mode);
-            return str ? std::string(str) : std::string();
-        }
-        return "";
+        return data.bitrateMode ? data.bitrateMode : "";
     }
 
-    // Xing/Info/VBRI header + LAME extension, or undefined for non-MPEG.
     val mpeg() const {
-        if (!props || !file) return val::undefined();
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(file);
-        auto* mpegProps = dynamic_cast<TagLib::MPEG::Properties*>(props);
-        if (!mpegFile || !mpegProps) return val::undefined();
-
-        long firstFrame = mpegFile->firstFrameOffset();
-        if (firstFrame < 0) return val::undefined();
-        mpegFile->seek(firstFrame);
-        TagLib::ByteVector frameBytes =
-            mpegFile->readBlock(taglib_wasm::kRequiredFirstFrameBytes);
-        auto info = taglib_wasm::parseLameInfo(
-            reinterpret_cast<const unsigned char*>(frameBytes.data()),
-            static_cast<size_t>(frameBytes.size()),
-            static_cast<int>(mpegProps->version()),
-            static_cast<int>(mpegProps->channelMode()));
+        const taglib_wasm::LameInfo& info = data.mpegInfo;
         if (!info.valid) return val::undefined();
-
         val obj = val::object();
         obj.set("header", std::string(info.header ? info.header : "unknown"));
         if (info.hasTotalFrames)
@@ -470,7 +191,6 @@ public:
         obj.set("tocPresent", info.tocPresent);
         if (info.hasVbrScale)
             obj.set("vbrScale", static_cast<unsigned>(info.vbrScale));
-
         if (info.lame.valid) {
             val lame = val::object();
             lame.set("encoder", std::string(info.lame.encoder));
@@ -511,82 +231,11 @@ public:
         return obj;
     }
 
-    bool isEncrypted() const {
-        if (!props) return false;
-        if (auto* mp4Props = dynamic_cast<TagLib::MP4::Properties*>(props)) {
-            return mp4Props->isEncrypted();
-        }
-        if (auto* asfProps = dynamic_cast<TagLib::ASF::Properties*>(props)) {
-            return asfProps->isEncrypted();
-        }
-        return false;
-    }
+    bool isEncrypted() const { return data.isEncrypted; }
 
-    int formatVersion() const {
-        if (!props) return 0;
-        if (auto* apeProps = dynamic_cast<TagLib::APE::Properties*>(props)) {
-            return apeProps->version();
-        }
-        if (auto* wvProps = dynamic_cast<TagLib::WavPack::Properties*>(props)) {
-            return wvProps->version();
-        }
-        if (auto* ttaProps = dynamic_cast<TagLib::TrueAudio::Properties*>(props)) {
-            return ttaProps->ttaVersion();
-        }
-        if (auto* mpcProps = dynamic_cast<TagLib::MPC::Properties*>(props)) {
-            return mpcProps->mpcVersion();
-        }
-        if (auto* shnProps = dynamic_cast<TagLib::Shorten::Properties*>(props)) {
-            return shnProps->shortenVersion();
-        }
-        return 0;
-    }
+    int formatVersion() const { return data.version; }
 
-    std::string containerFormat() const {
-        if (!file) return "unknown";
-        
-        // Detect container format based on file type
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(file)) {
-            // ADTS (raw .aac) rides in MPEG::File but is its own container.
-            if (TagLib::MPEG::Properties* mpegProps =
-                    dynamic_cast<TagLib::MPEG::Properties*>(mpegFile->audioProperties())) {
-                if (mpegProps->isADTS()) return "ADTS";
-            }
-            return "MP3";
-        }
-        else if (dynamic_cast<TagLib::MP4::File*>(file)) {
-            return "MP4"; // Includes .m4a files (ISO Base Media File Format)
-        }
-        else if (dynamic_cast<TagLib::FLAC::File*>(file)) {
-            return "FLAC";
-        }
-        else if (dynamic_cast<TagLib::Ogg::Vorbis::File*>(file) ||
-                 dynamic_cast<TagLib::Ogg::Opus::File*>(file) ||
-                 dynamic_cast<TagLib::Ogg::FLAC::File*>(file) ||
-                 dynamic_cast<TagLib::Ogg::Speex::File*>(file)) {
-            return "OGG";
-        }
-        else if (dynamic_cast<TagLib::RIFF::WAV::File*>(file)) {
-            return "WAV";
-        }
-        else if (dynamic_cast<TagLib::RIFF::AIFF::File*>(file)) {
-            return "AIFF";
-        }
-        else if (dynamic_cast<TagLib::WavPack::File*>(file)) {
-            return "WavPack";
-        }
-        else if (dynamic_cast<TagLib::TrueAudio::File*>(file)) {
-            return "TTA";
-        }
-        else if (dynamic_cast<TagLib::ASF::File*>(file)) {
-            return "ASF";
-        }
-        else if (dynamic_cast<TagLib::Matroska::File*>(file)) {
-            return "Matroska";
-        }
-
-        return "unknown";
-    }
+    std::string containerFormat() const { return data.container; }
 };
 
 // Picture wrapper class for managing album art/cover images
@@ -603,20 +252,6 @@ public:
         : mimeType(mime), data(imgData), type(picType), description(desc) {}
 };
 
-// taglib-b67: MPEG::File::save()'s default Duplicate mode synchronizes
-// ID3v1<->ID3v2 through TagLib::Tag's typed getters/setters (title(),
-// artist(), ...), not through raw frame bytes. Each of these getters reads
-// exactly one ID3v2 frame ID (see id3v2tag.cpp title()/artist()/album()/
-// comment()/genre()/year()/track()). If a raw UnknownFrame is written to one
-// of these IDs, the typed getter can't decode it and reads back "" — and if
-// the paired ID3v1 field is also empty, the sync calls setTitle("") (etc.),
-// which ID3v2::Tag::setTextFrame() treats as "delete this frame" instead of
-// leaving the raw bytes alone. A raw write to any OTHER frame ID (PRIV,
-// RGAD, SYTC, ...) is invisible to Tag's typed interface and can never
-// trigger this, so only these IDs need the DoNotDuplicate escape hatch.
-static const std::set<std::string> ID3V1_MAPPED_FRAME_IDS = {
-    "TIT2", "TPE1", "TALB", "COMM", "TCON", "TDRC", "TRCK",
-};
 
 // Typed MP4 freeform values cross Embind as raw bytes (taglib-gja).
 static val mp4_freeform_bytes_to_val(const std::string& bytes) {
@@ -635,51 +270,22 @@ static std::string mp4_freeform_val_to_bytes(const val& value) {
                        bytes.size());
 }
 
-// Test-only (ADR-010 decision 7): expose TagLib's full atom -> property map so
-// the TypeScript ownership table can be validated against TagLib in both
-// directions. Emits a JSON object; an atom name is four byte codes, so a
-// non-ASCII byte is emitted as \u00XX (Latin-1 semantics) and JSON.parse gives
-// back the same character.
-class MP4PropertyMapProbe : public TagLib::MP4::ItemFactory {
-public:
-    std::string propertyMapJson() const {
-        std::string json = "{";
-        bool first = true;
-        for (const auto& [name, property] : namePropertyMap()) {
-            if (!first) json += ',';
-            first = false;
-            json += jsonString(std::string(name.data(), name.size()));
-            json += ':';
-            json += jsonString(property.to8Bit(true));
-        }
-        json += '}';
-        return json;
-    }
-
-private:
-    static std::string jsonString(const std::string& bytes) {
-        std::string out = "\"";
-        for (const unsigned char c : bytes) {
-            if (c == '"' || c == '\\') {
-                out += '\\';
-                out += static_cast<char>(c);
-            } else if (c < 0x20 || c >= 0x7f) {
-                char escaped[7];
-                std::snprintf(escaped, sizeof escaped, "\\u%04x", c);
-                out += escaped;
-            } else {
-                out += static_cast<char>(c);
-            }
-        }
-        out += '"';
-        return out;
-    }
-};
+/** Bulk-copy a JS Uint8Array into an owned std::vector<char>. */
+static std::vector<char> copyJsBytes(const val& jsBuffer) {
+    const unsigned int length = jsBuffer["length"].as<unsigned int>();
+    std::vector<char> buf(length, '\0');
+    if (length == 0) return buf;
+    val memoryView = val(emscripten::typed_memory_view(
+        length, reinterpret_cast<uint8_t*>(buf.data())));
+    memoryView.call<void>("set", jsBuffer);
+    return buf;
+}
 
 // Helper class to manage stream lifetime
 class FileHandle {
 private:
     std::unique_ptr<VectorStream> stream;
+    std::unique_ptr<WindowStream> window;
     // taglib-f5hp: fileRef is the SOLE owner of the TagLib::File. There is
     // deliberately no `std::unique_ptr<TagLib::File> file` member beside it:
     // TagLib::FileRef(File*) takes ownership (fileref.h:208-212) and its private
@@ -687,244 +293,208 @@ private:
     // File on teardown. That corrupted the allocator, which aborts as a Wasm
     // `unreachable` -- uncatchable, and deferred all the way to dispose().
     std::unique_ptr<TagLib::FileRef> fileRef;
-    // taglib-b67: frame IDs (from ID3V1_MAPPED_FRAME_IDS) currently holding a
-    // raw-written (UnknownFrame) value on this handle. Non-empty => save()
-    // must skip MPEG::File's default Duplicate sync (see comment above) to
-    // avoid it clobbering these frames; cleared per-ID once no raw frame
-    // remains under that ID, so unrelated raw writes (PRIV, RGAD, ...) and
-    // fully-removed raw writes don't disable normal ID3v1/ID3v2 sync.
-    std::set<std::string> rawMappedFrameIds;
+    // A partial handle's bytes are the head+tail image, never the file.
+    bool partial = false;
+    // Whether the last setPictures() changed anything.
+    bool lastWriteChanged_ = false;
+    // Filename hint for selection (taglib_select.h); a reparse or settle keeps
+    // the established class instead of selecting again.
+    std::string nameHint;
+    // The native class established at open; a save reparses with this parser.
+    tl_format format = TL_FORMAT_AUTO;
+
+
+    /** Reject every later verb once a failed save dropped the parsed file. */
+    void requireValid() const {
+        if (!isValid()) fail(TL_ERROR_DEAD_HANDLE);
+    }
+
+    /**
+     * Parse `s` and adopt the result through the one shared native selection
+     * routine (taglib_select.h).
+     */
+    bool attach(TagLib::IOStream* s) {
+        taglib_wasm::SelectedFile selected = taglib_wasm::select_file(
+            s, nameHint.empty() ? nullptr : nameHint.c_str());
+        format = selected.format;
+        fileRef = std::move(selected.ref);
+        return isValid();
+    }
 
 public:
     FileHandle() = default;
-    
+
+    bool loadFromBufferNamed(const val& jsBuffer,
+                             const std::string& pathHint) {
+        nameHint = pathHint;
+        return loadFromBuffer(jsBuffer);
+    }
+
     bool loadFromBuffer(const val& jsBuffer) {
-        try {
-            unsigned int length = jsBuffer["length"].as<unsigned int>();
-            if (length == 0) return false;
+        // A plain buffer load is never a partial image; a settle after a
+        // partial save uses this route when the windows no longer fit.
+        partial = false;
+        return load_or_fail([&] {
+            std::vector<char> buf = copyJsBytes(jsBuffer);
+            if (buf.empty()) return false;
 
-            // Allocate a temporary buffer and bulk-copy JS data via
-            // typed_memory_view, then move it into VectorStream.
-            std::vector<char> buf(length, '\0');
-            val memoryView = val(emscripten::typed_memory_view(
-                length, reinterpret_cast<uint8_t*>(buf.data())));
-            memoryView.call<void>("set", jsBuffer);
-
-            // Sniffed while `buf` still owns its bytes: VectorStream takes
-            // ownership of the storage below, and the tracker signatures need
-            // most of the file (S3M's "SCRM" sits at 44, MOD's tag at 1080), so
-            // a fixed 12-byte header is not enough to see them.
-            const std::string format = detectFormat(buf.data(), buf.size());
-
+            fileRef.reset();
+            stream.reset();
+            window.reset();
             stream = std::make_unique<VectorStream>(std::move(buf));
             stream->seek(0, TagLib::IOStream::Beginning);
-            
-            // Try to create FileRef first
-            fileRef = std::make_unique<TagLib::FileRef>(stream.get());
+            return attach(stream.get());
+        });
+    }
 
-            if (!fileRef->isNull() && fileRef->file() && fileRef->file()->isValid()) {
-                // MP4 genre precedence: the string ©gen beats a preceding gnre
-                // (taglib-lna2). The in-memory tag is this backend's write
-                // model, so resolving it at load fixes tag().genre,
-                // properties(), getMP4Item("©gen") and save() at once.
-                taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-                return true;
+    /**
+     * Load complete bytes with `like`'s established native class instead of
+     * running selection: a partial save's replay keeps the class its window
+     * chose (slice 1b).
+     */
+    bool loadFromBufferLike(const val& jsBuffer, const FileHandle& like) {
+        partial = false;
+        // `like` may be this handle (a settle): read its class first.
+        const tl_format established = like.format;
+        if (established == TL_FORMAT_AUTO) fail(TL_ERROR_DEAD_HANDLE);
+        return load_or_fail([&] {
+            std::vector<char> buf = copyJsBytes(jsBuffer);
+            if (buf.empty()) return false;
+            if (&like != this) nameHint = like.nameHint;
+            fileRef.reset();
+            stream.reset();
+            window.reset();
+            stream = std::make_unique<VectorStream>(std::move(buf));
+            fileRef = taglib_wasm::reselect_file(stream.get(), established);
+            format = established;
+            return isValid();
+        });
+    }
+
+    /**
+     * Load a partial handle: the caller's header and footer windows plus the
+     * real file length. Used for reads only; a partial save re-reads the
+     * complete source and replays the recorded edits on a fresh full handle.
+     */
+    bool loadPartialNamed(const val& jsHead, const val& jsTail,
+                          double totalSize, const std::string& pathHint) {
+        nameHint = pathHint;
+        return loadPartial(jsHead, jsTail, totalSize);
+    }
+
+    bool loadPartial(const val& jsHead, const val& jsTail,
+                     double totalSize) {
+        partial = false;
+        return load_or_fail([&] {
+            std::vector<char> head = copyJsBytes(jsHead);
+            std::vector<char> tail = copyJsBytes(jsTail);
+            if (head.empty() || !(totalSize > 0) ||
+                totalSize < static_cast<double>(head.size() + tail.size())) {
+                return false;
             }
-            
-            // If FileRef failed, try specific file types based on format detection.
-            // Owned locally only until FileRef takes over below — see the
-            // taglib-f5hp note on the member declarations.
-            //
-            // The tracker modules are reachable ONLY here: this stream has no
-            // name, so FileRef's extension route cannot fire, and upstream
-            // FileRef::detectByContent has no TAGLIB_WITH_MOD branch (nor does
-            // Mod/S3M/IT/XM expose isSupported()), so content detection can
-            // never resolve them (taglib-uat8). Twin of the WASI shim, which
-            // sniffs and constructs them in src/capi/taglib_boundary.c and
-            // src/capi/taglib_shim_common.cpp.
-            stream->seek(0, TagLib::IOStream::Beginning);
-            std::unique_ptr<TagLib::File> detected;
-
-            if (format == "mp3") {
-                detected.reset(new TagLib::MPEG::File(stream.get()));
-            } else if (format == "flac") {
-                detected.reset(new TagLib::FLAC::File(stream.get()));
-            } else if (format == "ogg") {
-                detected.reset(new TagLib::Ogg::Vorbis::File(stream.get()));
-            } else if (format == "mp4") {
-                detected.reset(new TagLib::MP4::File(stream.get()));
-            } else if (format == "wav") {
-                detected.reset(new TagLib::RIFF::WAV::File(stream.get()));
-            } else if (format == "aiff") {
-                detected.reset(new TagLib::RIFF::AIFF::File(stream.get()));
-            } else if (format == "matroska") {
-                detected.reset(new TagLib::Matroska::File(stream.get()));
-            } else if (format == "mod") {
-                detected.reset(new TagLib::Mod::File(stream.get()));
-            } else if (format == "s3m") {
-                detected.reset(new TagLib::S3M::File(stream.get()));
-            } else if (format == "it") {
-                detected.reset(new TagLib::IT::File(stream.get()));
-            } else if (format == "xm") {
-                detected.reset(new TagLib::XM::File(stream.get()));
-            }
-
-            if (detected && detected->isValid()) {
-                // release(), not get(): FileRef deletes what it is handed, so
-                // letting `detected` keep ownership too would free it twice.
-                fileRef = std::make_unique<TagLib::FileRef>(detected.release());
-                taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
-                return !fileRef->isNull();
-            }
-
-            return false;
-        } catch (...) {
-            return false;
-        }
+            auto windowStream = std::make_unique<WindowStream>(
+                std::move(head), std::move(tail),
+                static_cast<TagLib::offset_t>(totalSize));
+            fileRef.reset();
+            stream.reset();
+            window.reset();
+            window = std::move(windowStream);
+            const bool loaded = attach(window.get());
+            partial = loaded;
+            return loaded;
+        });
     }
     
+    /** loadPartial with `like`'s established native class (a settle). */
+    bool loadPartialLike(const val& jsHead, const val& jsTail,
+                         double totalSize, const FileHandle& like) {
+        partial = false;
+        const tl_format established = like.format;
+        if (established == TL_FORMAT_AUTO) fail(TL_ERROR_DEAD_HANDLE);
+        return load_or_fail([&] {
+            std::vector<char> head = copyJsBytes(jsHead);
+            std::vector<char> tail = copyJsBytes(jsTail);
+            if (head.empty() || !(totalSize > 0) ||
+                totalSize < static_cast<double>(head.size() + tail.size())) {
+                return false;
+            }
+            auto windowStream = std::make_unique<WindowStream>(
+                std::move(head), std::move(tail),
+                static_cast<TagLib::offset_t>(totalSize));
+            fileRef.reset();
+            stream.reset();
+            window.reset();
+            window = std::move(windowStream);
+            fileRef = taglib_wasm::reselect_file(window.get(), established);
+            format = established;
+            partial = isValid();
+            return partial;
+        });
+    }
+
     bool isValid() const {
-        return fileRef && !fileRef->isNull();
+        return fileRef && !fileRef->isNull() && fileRef->file() &&
+               fileRef->file()->isValid();
     }
     
-    // A save settles the handle into the bytes just written.
-    // - MP4 (taglib-acyi): TagLib's tag keeps an atom tree whose `ilst` node
-    //   length is never updated (saveExisting resizes only the ilst's parents),
-    //   so a second save on the same object recomputes a wrong delta, appends a
-    //   `free` padding atom and leaves the moov unparseable.
-    // - MPEG (taglib-6ubi.9): a raw ID3v2 frame write stores an UnknownFrame,
-    //   and the typed reader (complexProperties("PICTURE")) cannot see an APIC
-    //   written that way. addPicture() after a save therefore rebuilt the
-    //   picture list without the raw picture and its replace-all write erased
-    //   it.
-    // Re-parsing the written bytes gives the same state a fresh open gets — the
-    // per-save snapshot model the WASI backend follows. Other formats save
-    // cleanly more than once (measured over every fixture) and have no raw
-    // APIC path, so they are not reparsed.
-    void reloadAfterSave() {
-        if (!fileRef || !fileRef->file() || !stream) return;
-        const bool isMp4 =
-            dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
-        if (!isMp4 &&
-            dynamic_cast<TagLib::MPEG::File*>(fileRef->file()) == nullptr) {
-            return;
-        }
-        // Parse a fresh stream over exactly the bytes just saved. The direct
-        // constructor (not FileRef) is the path that parses: FileRef's content
-        // detection leaves the stream positioned after its probes, and both
-        // formats read from the current position — the load path below falls
-        // back to this same construction for the same reason.
-        std::vector<char> bytes(
-            reinterpret_cast<const char*>(stream->bufData()),
-            reinterpret_cast<const char*>(stream->bufData()) + stream->bufSize());
-        auto fresh = std::make_unique<VectorStream>(std::move(bytes));
-        fresh->seek(0, TagLib::IOStream::Beginning);
-        std::unique_ptr<TagLib::File> reparsed(
-            isMp4 ? static_cast<TagLib::File*>(
-                        new TagLib::MP4::File(fresh.get()))
-                  : static_cast<TagLib::File*>(
-                        new TagLib::MPEG::File(fresh.get())));
-        if (!reparsed->isValid() || !reparsed->tag()) return;
-        auto rebuilt = std::make_unique<TagLib::FileRef>(reparsed.release());
-        if (rebuilt->isNull()) return;
-        // Replace the file first (the old stream is still alive for its
-        // destructor), then the stream it referenced.
-        fileRef = std::move(rebuilt);
-        stream = std::move(fresh);
-        taglib_wasm::resolve_mp4_genre_precedence(fileRef->file());
+    // A save settles the handle into the rendered bytes, for every format.
+    // Re-parsing gives the value a fresh open would read: MP4's atom tree and
+    // MPEG's raw-frame/ID3v1 state are coherent again, and formats whose save
+    // truncates or normalizes a value (e.g. MOD's 20-byte title) report the
+    // rendered representation instead of the pre-save in-memory tag. This is
+    // the same per-save settlement the WASI backend performs.
+    bool reloadAfterSave() {
+        if (!stream) return false;
+        // Reparse the rendered bytes through the same stream in place with the
+        // established native class: an edit cannot change the owning parser.
+        stream->seek(0, TagLib::IOStream::Beginning);
+        fileRef = taglib_wasm::reselect_file(stream.get(), format);
+        return isValid();
     }
 
-    bool save() { return save_with_id3_options(4, 0, false); }
-
-    bool saveWithId3Options(int version, int id3v1Mode) {
-        return save_with_id3_options(version, id3v1Mode, true);
+    /**
+     * Settlement for a failed save. TagLib may have written part of the file
+     * before returning false — MP4 stores tag data before chapters, so a
+     * failed chapter write leaves a mutated file behind a stale ilst tree.
+     * The parsed object is therefore never provably current: drop it and the
+     * stream, making every later verb fail instead of replaying stale state.
+     */
+    void invalidate() {
+        fileRef.reset();
+        stream.reset();
+        window.reset();
+        partial = false;
+        nameHint.clear();
+        format = TL_FORMAT_AUTO;
     }
 
-    bool save_with_id3_options(int version, int id3v1Mode, bool explicitOptions) {
-        if (!fileRef) return false;
-        bool saved = false;
-        {
-            // ASF multi-value attributes are rotated by TagLib's render+parse
-            // (ECDO/MLO split); right-rotate before render, restore after save
-            // (taglib-ilrg). Inert for every other format. Twin of
-            // save_preserving_id3() in src/capi/taglib_write.cpp.
-            // Scoped so the guard destructs BEFORE reloadAfterSave() frees the
-            // file it holds (taglib-acyi).
-            taglib_wasm::ASFMultiValueRotationGuard asfGuard(fileRef->file());
-            auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-            if (!mpegFile) {
-                // Save options are MP3-only; every other format keeps its path.
-                saved = fileRef->save();
-            } else if (explicitOptions) {
-                const auto id3Version = version == 3 ? TagLib::ID3v2::v3
-                                                     : TagLib::ID3v2::v4;
-                switch (id3v1Mode) {
-                    case 2:  // remove: strip ID3v1, then write ID3v2 only
-                        mpegFile->strip(TagLib::MPEG::File::ID3v1);
-                        saved = mpegFile->save(
-                            TagLib::MPEG::File::ID3v2,
-                            TagLib::File::StripNone, id3Version,
-                            TagLib::File::DoNotDuplicate);
-                        break;
-                    case 1:  // keep: write ID3v2 only, leave ID3v1/APE alone
-                        saved = mpegFile->save(
-                            TagLib::MPEG::File::ID3v2,
-                            TagLib::File::StripNone, id3Version,
-                            TagLib::File::DoNotDuplicate);
-                        break;
-                    case 0:
-                    default:  // write: sync ID3v1 from ID3v2
-                        if (!rawMappedFrameIds.empty()) {  // taglib-b67
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::DoNotDuplicate);
-                        } else if (taglib_wasm::id3_duplicate_would_destroy(
-                                       mpegFile)) {
-                            // taglib-9m0w: run the sync losslessly.
-                            taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::DoNotDuplicate);
-                        } else {
-                            saved = mpegFile->save(
-                                TagLib::MPEG::File::AllTags,
-                                TagLib::File::StripOthers, id3Version,
-                                TagLib::File::Duplicate);
-                        }
-                        break;
-                }
-            } else {
-                // Two separate reasons to suppress MPEG::File's default
-                // Duplicate sync, handled in this order because they are not
-                // interchangeable — see save_preserving_id3() in
-                // src/capi/taglib_write.cpp, the WASI twin.
-                bool skipTagLibDuplicate = !rawMappedFrameIds.empty(); // taglib-b67
-                if (!skipTagLibDuplicate &&
-                    taglib_wasm::id3_duplicate_would_destroy(mpegFile)) {
-                    // taglib-9m0w: run the sync losslessly rather than skip it.
-                    taglib_wasm::duplicate_id3_tags_losslessly(mpegFile);
-                    skipTagLibDuplicate = true;
-                }
-                saved = skipTagLibDuplicate
-                            ? mpegFile->save(TagLib::MPEG::File::AllTags,
-                                             TagLib::File::StripOthers,
-                                             TagLib::ID3v2::v4,
-                                             TagLib::File::DoNotDuplicate)
-                            : fileRef->save();
-            }
+    void saveWithId3Options(int version, int id3v1Mode) {
+        requireValid();
+        // A partial handle holds only its windows: the JS layer cannot save it
+        // natively and replays recorded edits on a fresh full handle instead.
+        if (partial || !stream) fail(TL_ERROR_SAVE_FAILED);
+        taglib_live::SaveOptions options;
+        options.id3v2Version = version;
+        options.id3v1Mode = id3v1Mode;
+        taglib_live::LiveSaveOutcome outcome;
+        tl_error_code failure = TL_ERROR_SAVE_FAILED;
+        try {
+            outcome = taglib_live::save_live_file(
+                fileRef, options, [this]() { return reloadAfterSave(); });
+        } catch (const std::exception& error) {
+            failure = taglib_wasm::exception_code(error, TL_ERROR_SAVE_FAILED);
         }
-        if (saved) reloadAfterSave();
-        return saved;
+        if (outcome.status == taglib_live::LiveSaveStatus::Saved) return;
+        if (outcome.status == taglib_live::LiveSaveStatus::Refused) {
+            fail(TL_ERROR_SAVE_REFUSED, outcome.message.c_str());
+        }
+        invalidate();
+        fail(failure);
     }
     
-    TagWrapper getTag() {
-        TagLib::Tag* t = fileRef ? fileRef->tag() : nullptr;
-        return TagWrapper(t);
-    }
     
     AudioPropertiesWrapper getAudioProperties() {
+        requireValid();
         TagLib::AudioProperties* p = fileRef ? fileRef->audioProperties() : nullptr;
         TagLib::File* f = fileRef ? fileRef->file() : nullptr;
         return AudioPropertiesWrapper(p, f);
@@ -935,317 +505,85 @@ public:
     }
     
     std::string getFormat() const {
-        if (!fileRef || !fileRef->file()) return "unknown";
-        
-        TagLib::File* f = fileRef->file();
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            // ADTS (raw .aac) shares MPEG::File; report the stream identity,
-            // matching the WASI adapter's container-derived format (taglib-v4n).
-            if (TagLib::MPEG::Properties* mpegProps =
-                    dynamic_cast<TagLib::MPEG::Properties*>(mpegFile->audioProperties())) {
-                if (mpegProps->isADTS()) return "AAC";
-            }
-            return "MP3";
-        }
-        if (dynamic_cast<TagLib::MP4::File*>(f)) return "MP4";
-        if (dynamic_cast<TagLib::FLAC::File*>(f)) return "FLAC";
-        if (dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) return "OGG";
-        if (dynamic_cast<TagLib::Ogg::Opus::File*>(f)) return "OPUS";
-        // FLAC-in-Ogg and Speex carry their own declared FileType members
-        // (taglib-f6a3); Ogg Vorbis alone stays "OGG". Twin of the WASI
-        // adapter's codec-derived mapping (audio-properties.ts).
-        if (dynamic_cast<TagLib::Ogg::FLAC::File*>(f)) return "OggFLAC";
-        if (dynamic_cast<TagLib::Ogg::Speex::File*>(f)) return "SPEEX";
-        if (dynamic_cast<TagLib::RIFF::WAV::File*>(f)) return "WAV";
-        if (dynamic_cast<TagLib::RIFF::AIFF::File*>(f)) return "AIFF";
-        if (dynamic_cast<TagLib::WavPack::File*>(f)) return "WV";
-        if (dynamic_cast<TagLib::TrueAudio::File*>(f)) return "TTA";
-        if (dynamic_cast<TagLib::ASF::File*>(f)) return "ASF";
-        // Twin of the WASI adapter's CONTAINER_TO_FORMAT table
-        // (src/runtime/wasi-adapter/audio-properties.ts) — every container the
-        // snapshot can name resolves to the same declared FileType on either
-        // backend, "Shorten" -> "SHN" included (taglib-uat8).
-        if (dynamic_cast<TagLib::APE::File*>(f)) return "APE";
-        if (dynamic_cast<TagLib::DSF::File*>(f)) return "DSF";
-        if (dynamic_cast<TagLib::DSDIFF::File*>(f)) return "DSDIFF";
-        if (dynamic_cast<TagLib::MPC::File*>(f)) return "MPC";
-        if (dynamic_cast<TagLib::Shorten::File*>(f)) return "SHN";
-        if (dynamic_cast<TagLib::Mod::File*>(f)) return "MOD";
-        if (dynamic_cast<TagLib::S3M::File*>(f)) return "S3M";
-        if (dynamic_cast<TagLib::IT::File*>(f)) return "IT";
-        if (dynamic_cast<TagLib::XM::File*>(f)) return "XM";
-        if (dynamic_cast<TagLib::Matroska::File*>(f)) return "MATROSKA";
-
-        return "unknown";
+        requireValid();
+        return taglib_wasm::native_file_type(fileRef->file());
     }
     
     val getProperties() const {
+        requireValid();
         val obj = val::object();
         
         if (fileRef && fileRef->file()) {
-            TagLib::PropertyMap properties = fileRef->file()->properties();
-            // See merge_id3v1_only_properties(): TagUnion reports ID3v2 alone,
-            // so an ID3v1-only value would otherwise be invisible (taglib-nft5).
-            // Secondary tags (APEv2, RIFF INFO, a Matroska segment title) have
-            // the same problem and are filled first for the union's priority
-            // order (taglib-fs46).
-            taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
-            taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
-            taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
-            // MP4 content advisory: the rtng item is invisible to the
-            // property map; surface it under ITUNESADVISORY (taglib-an30).
-            taglib_wasm::merge_mp4_rtng_advisory(fileRef->file(), properties);
-            
+            const TagLib::PropertyMap properties =
+                taglib_wasm::read_properties(fileRef->file());
             for (const auto& prop : properties) {
                 val array = val::array();
                 for (const auto& value : prop.second) {
-                    array.call<void>("push", std::string(value.toCString(true)));
+                    array.call<void>("push", value.to8Bit(true));
                 }
-                obj.set(std::string(prop.first.toCString(true)), array);
+                obj.set(prop.first.to8Bit(true), array);
             }
         }
         
         return obj;
     }
     
-    void setProperties(const val& properties) {
-        if (!fileRef || !fileRef->file()) return;
-
-        // MP4 saves are a delta: only the written fields may be applied.
-        // TagLib's setProperties() is replace-style and re-encodes untouched
-        // atoms, so route MP4 through the same applier as WASI.
-        if (dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr) {
-            applyMP4PropertyFields(properties);
-            return;
-        }
-        
-        TagLib::PropertyMap propMap;
-        
-        // Iterate over JavaScript object properties
-        val keys = val::global("Object").call<val>("keys", properties);
-        int length = keys["length"].as<int>();
-        
-        // Exact atom names JS is creating this save (taglib-bnhl). Reserved key,
-        // never a property: a brand-new atom's casing cannot be captured from
-        // the file, so the caller supplies it.
-        std::vector<std::string> mp4Names;
-
-        for (int i = 0; i < length; i++) {
-            std::string key = keys[i].as<std::string>();
-            val values = properties[key];
-
-            if (key == "_mp4ItemNames") {
-                if (values.isArray()) {
-                    int n = values["length"].as<int>();
-                    for (int j = 0; j < n; j++) {
-                        mp4Names.push_back(values[j].as<std::string>());
-                    }
-                }
-                continue;
-            }
-
-            if (values.isArray()) {
-                TagLib::StringList stringList;
-                int valueCount = values["length"].as<int>();
-                
-                for (int j = 0; j < valueCount; j++) {
-                    stringList.append(TagLib::String(values[j].as<std::string>(), TagLib::String::UTF8));
-                }
-                
-                propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
-            }
-        }
-
-        // Fold a caller's separate TRACKTOTAL/DISCTOTAL into the number field
-        // for formats that store the pair in one atom/frame (MP4 trkn/disk,
-        // ID3v2 TRCK/TPOS). The WASI shim does the same before its write;
-        // without it TagLib stores the total in a non-standard freeform atom /
-        // TXXX frame that ordinary players do not read.
-        if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            taglib_wasm::merge_intpair_properties(propMap);
-        }
-
-        // Snapshot the real freeform atom names off the file BEFORE the
-        // PropertyMap write mangles their casing, add the ones JS is creating,
-        // and repair afterwards (taglib-bnhl).
-        auto captured = capture_mp4_freeform_names(fileRef->file());
-        for (auto& n : mp4Names) captured.push_back(std::move(n));
-        // The map carries ID3v1's merged comment (taglib-nft5), which must not
-        // materialise as a second COMM frame (taglib-o3sl). Unlike the WASI
-        // shim there are no typed mirrors after this write, so the withdrawal
-        // can follow it directly.
-        const auto commentGuard =
-            taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
-        // A hidden numeric TCON projects GENRE as [""]; writing the map back
-        // must not clear ID3v1's genre byte (taglib-nvn5).
-        const auto genreGuard =
-            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
-        // MP4 content advisory: apply to the native rtng item and hand
-        // setProperties the effective map (taglib-an30).
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(fileRef->file(), propMap);
-        // Capture AFTER normalize: an advisory clear removes its freeform atom
-        // directly, and that removal must not be undone by the restore.
-        auto freeformItems =
-            taglib_wasm::capture_mp4_freeform_items(fileRef->file());
-        const TagLib::PropertyMap ignored = fileRef->file()->setProperties(effective);
-        taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
-        restore_mp4_freeform_names(fileRef->file(), captured);
-        taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
+    /**
+     * Apply a property patch: the MessagePack bytes src/msgpack/encoder.ts
+     * produces, run by the code both bindings share
+     * (src/capi/taglib_property_patch_decode.h), and give its outcome in the same
+     * form. Fails when the patch is malformed (nothing applied) or an exception
+     * stops the apply (part of the edit may be applied), as
+     * tl_live_set_properties does.
+     */
+    val setProperties(const val& patchBytes) {
+        requireValid();
+        return encodedOutcome([&](uint8_t** out, size_t* size) {
+            const std::vector<char> bytes = copyJsBytes(patchBytes);
+            return taglib_wasm::run_property_patch(
+                fileRef->file(), reinterpret_cast<const uint8_t*>(bytes.data()),
+                bytes.size(), out, size);
+        });
     }
-    
-    // Apply exactly the named property fields to an MP4 tag (taglib-6ubi.22).
-    // The wrapper sends only the fields the caller wrote; untouched atoms
-    // must never be re-encoded by a replace-style PropertyMap write.
-    bool applyMP4PropertyFields(const val& properties) {
-        if (!fileRef || !fileRef->file()) return false;
-        auto* mp4 = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4 || !mp4->tag()) return false;
 
-        TagLib::PropertyMap propMap;
-        std::vector<std::string> names;
-        val keys = val::global("Object").call<val>("keys", properties);
-        const int length = keys["length"].as<int>();
-        for (int i = 0; i < length; i++) {
-            std::string key = keys[i].as<std::string>();
-            val values = properties[key];
-            if (key == "_mp4ItemNames") {
-                if (values.isArray()) {
-                    const int n = values["length"].as<int>();
-                    for (int j = 0; j < n; j++) {
-                        names.push_back(values[j].as<std::string>());
-                    }
-                }
-                continue;
-            }
-            if (!values.isArray()) continue;
-            TagLib::StringList stringList;
-            const int valueCount = values["length"].as<int>();
-            for (int j = 0; j < valueCount; j++) {
-                stringList.append(TagLib::String(
-                    values[j].as<std::string>(), TagLib::String::UTF8));
-            }
-            // An empty list is an explicit clear and must reach the applier.
-            propMap[TagLib::String(key, TagLib::String::UTF8)] = stringList;
+    /** The bytes that \a edit gives; it fails with a code, or throws. */
+    template <typename Edit>
+    static val encodedOutcome(Edit&& edit) {
+        uint8_t* out = nullptr;
+        size_t size = 0;
+        tl_error_code code = TL_SUCCESS;
+        try {
+            code = edit(&out, &size);
+        } catch (const std::exception& error) {
+            code = taglib_wasm::exception_code(error, TL_ERROR_INTERNAL);
         }
-        taglib_wasm::apply_mp4_written_properties(
-            fileRef->file(), propMap, names);
-        return true;
+        if (code != TL_SUCCESS) fail(code, "the edit was refused");
+        const std::unique_ptr<uint8_t, decltype(&std::free)> owned(out, &std::free);
+        return val(emscripten::typed_memory_view(size, owned.get()))
+            .call<val>("slice");
     }
+
+    bool lastWriteChanged() const { return lastWriteChanged_; }
 
     std::string getProperty(const std::string& key) const {
-        if (!fileRef || !fileRef->file()) return "";
-        
-        TagLib::PropertyMap properties = fileRef->file()->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
-        taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
-        taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
-        taglib_wasm::merge_mp4_rtng_advisory(fileRef->file(), properties);
+        requireValid();
+        const TagLib::PropertyMap properties =
+            taglib_wasm::read_properties(fileRef->file());
         TagLib::String tagKey(key, TagLib::String::UTF8);
-        
         if (properties.contains(tagKey) && !properties[tagKey].isEmpty()) {
-            return std::string(properties[tagKey].front().toCString(true));
+            return properties[tagKey].front().to8Bit(true);
         }
-        
         return "";
     }
-    
-    // tag().setComment() as WASI's save performs it (taglib_write.cpp
-    // apply_propmap): the PropertyMap carries COMMENT, which is the bare COMM
-    // frame only, then the typed setComment mirror runs, and the ID3v1-merge
-    // guard runs LAST. The order is load-bearing: with no bare frame,
-    // ID3v2::Tag::setComment overwrites a described frame such as iTunNORM
-    // (id3v2tag.cpp:265), and setComment("") deletes every COMM frame, so the
-    // mirror only ever sees a non-empty value with a bare frame to land in.
-    void writeComment(const std::string& value) {
-        if (!fileRef || !fileRef->file()) return;
-        TagLib::File* file = fileRef->file();
-        TagLib::PropertyMap properties = file->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(file, properties);
-        taglib_wasm::merge_id3v1_only_properties(file, properties);
-        taglib_wasm::merge_asf_unsupported_properties(file, properties);
-        const TagLib::String text(value, TagLib::String::UTF8);
-        if (text.isEmpty()) {
-            properties.erase("COMMENT");
-        } else {
-            properties["COMMENT"] = TagLib::StringList(text);
-        }
-        auto captured = capture_mp4_freeform_names(file);
-        const auto commentGuard = taglib_wasm::capture_id3v2_comment_guard(file);
-        // writeComment re-sends the whole map, so a hidden TCON's empty GENRE
-        // would clear ID3v1's genre byte too (taglib-nvn5).
-        const auto genreGuard = taglib_wasm::capture_id3v1_genre_guard(file);
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(file, properties);
-        auto freeformItems = taglib_wasm::capture_mp4_freeform_items(file);
-        const TagLib::PropertyMap ignored = file->setProperties(effective);
-        taglib_wasm::apply_asf_properties(file, effective, ignored);
-        restore_mp4_freeform_names(file, captured);
-        taglib_wasm::restore_mp4_freeform_items(file, freeformItems, effective);
-        if (!text.isEmpty() && file->tag() &&
-            !taglib_wasm::has_xiph_comment(file)) {
-            file->tag()->setComment(text);
-        }
-        taglib_wasm::apply_id3v2_comment_guard(file, commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(file, genreGuard, effective);
-    }
 
-    void setProperty(const std::string& key, const std::string& value) {
-        if (!fileRef || !fileRef->file()) return;
-        
-        // Merge before the read-modify-write: without it this rewrites the map
-        // WITHOUT any ID3v1-only value, and setProperties then drops it
-        // (taglib-nft5). Every C++ site that round-trips the map needs this.
-        TagLib::PropertyMap properties = fileRef->file()->properties();
-        taglib_wasm::merge_secondary_tag_fallbacks(fileRef->file(), properties);
-        taglib_wasm::merge_id3v1_only_properties(fileRef->file(), properties);
-        taglib_wasm::merge_asf_unsupported_properties(fileRef->file(), properties);
-        TagLib::StringList values;
-        values.append(TagLib::String(value, TagLib::String::UTF8));
-        properties[TagLib::String(key, TagLib::String::UTF8)] = values;
-
-        // Same fold as setProperties: a single TRACKTOTAL/DISCTOTAL write must
-        // land inside trkn/disk (or TRCK/TPOS), not in a separate freeform
-        // atom/frame.
-        if (taglib_wasm::uses_intpair_format(fileRef->file())) {
-            taglib_wasm::merge_intpair_properties(properties);
-        }
-
-        // See setProperties: capture before, restore after (taglib-bnhl), and
-        // withdraw the merged-comment frame the write materialises (taglib-o3sl).
-        auto captured = capture_mp4_freeform_names(fileRef->file());
-        const auto commentGuard =
-            taglib_wasm::capture_id3v2_comment_guard(fileRef->file());
-        // A hidden numeric TCON projects GENRE as [""]; writing the map back
-        // must not clear ID3v1's genre byte (taglib-nvn5).
-        const auto genreGuard =
-            taglib_wasm::capture_id3v1_genre_guard(fileRef->file());
-        const TagLib::PropertyMap effective =
-            taglib_wasm::normalize_advisory_write(fileRef->file(), properties);
-        auto freeformItems =
-            taglib_wasm::capture_mp4_freeform_items(fileRef->file());
-        // ASF: untranslated keys (merged above) return as ignoredProps and
-        // must be written as real attributes, exactly like setProperties —
-        // without this, setProperty on a WMA silently drops them (review
-        // taglib-984r).
-        const TagLib::PropertyMap ignored =
-            fileRef->file()->setProperties(effective);
-        taglib_wasm::apply_asf_properties(fileRef->file(), effective, ignored);
-        restore_mp4_freeform_names(fileRef->file(), captured);
-        taglib_wasm::restore_mp4_freeform_items(fileRef->file(), freeformItems, effective);
-        taglib_wasm::apply_id3v2_comment_guard(fileRef->file(), commentGuard);
-        taglib_wasm::apply_id3v1_genre_guard(fileRef->file(), genreGuard, effective);
-    }
-    
     // MP4-specific methods
     bool isMP4() const {
-        return fileRef && dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
+        requireValid();
+        return dynamic_cast<TagLib::MP4::File*>(fileRef->file()) != nullptr;
     }
     
     std::string getMP4Item(const std::string& key) const {
-        if (!fileRef || !fileRef->file()) return "";
+        requireValid();
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
         if (!mp4File || !mp4File->tag()) return "";
@@ -1254,43 +592,21 @@ public:
         TagLib::String tagKey(key, TagLib::String::UTF8);
         
         if (tag->contains(tagKey)) {
-            TagLib::MP4::Item item = tag->item(tagKey);
+            const TagLib::MP4::Item item = tag->item(tagKey);
             if (item.isValid()) {
-                // A 4CC TagLib maps to a property renders through the
-                // factory: UInt, LongLong, IntPair and Bool take the property
-                // form ("3", "1"/"0", "n/t"), which the raw type switch below
-                // cannot express. Freeform keys keep their own read path.
-                auto const* factory = TagLib::MP4::ItemFactory::instance();
-                const TagLib::ByteVector rawName =
-                    tagKey.data(TagLib::String::Latin1);
-                if (key.compare(0, 5, "----:") != 0 &&
-                    !factory->propertyKeyForName(rawName).isEmpty()) {
-                    const auto parsed =
-                        factory->itemToProperty(rawName, item);
-                    return parsed.second.isEmpty()
-                               ? std::string()
-                               : parsed.second.front().to8Bit(true);
-                }
-                if (item.type() == TagLib::MP4::Item::Type::Int) {
-                    return std::to_string(item.toInt());
-                } else if (item.type() == TagLib::MP4::Item::Type::StringList && !item.toStringList().isEmpty()) {
-                    return std::string(item.toStringList().front().toCString(true));
-                } else if (item.type() == TagLib::MP4::Item::Type::Bool) {
-                    return item.toBool() ? "true" : "false";
-                } else if (item.type() == TagLib::MP4::Item::Type::Byte) {
-                    return std::to_string(item.toByte());
-                }
+                return taglib_wasm::mp4_item_string(
+                    TagLib::MP4::ItemFactory::instance(), tagKey, item);
             }
         }
         
         return "";
     }
-    
+
     bool setMP4Item(const std::string& key, const std::string& value) {
-        if (!fileRef || !fileRef->file()) return false;
+        requireValid();
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return false;
+        if (!mp4File || !mp4File->tag()) fail(TL_ERROR_WRONG_FORMAT);
 
         // One primitive for both item setters (ADR-010 decision 3). An empty
         // value is the documented clear; a mapped 4CC takes the item its atom
@@ -1303,63 +619,66 @@ public:
             edit.values.emplace_back(value.data(),
                                      static_cast<unsigned int>(value.size()));
         }
-        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+        if (!taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit)) {
+            fail(TL_ERROR_INVALID_VALUE);
+        }
+        return true;
     }
     
     bool removeMP4Item(const std::string& key) {
-        if (!fileRef || !fileRef->file()) return false;
+        requireValid();
         
         TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return false;
+        if (!mp4File || !mp4File->tag()) fail(TL_ERROR_WRONG_FORMAT);
 
         taglib_wasm::MP4AtomEdit edit;
         edit.key = key;
-        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
-    }
-
-    // Exact atom existence, for a standard `getMP4Item` that must not answer
-    // from a freeform twin feeding the same property slot.
-    bool hasMP4Item(const std::string& key) const {
-        if (!fileRef || !fileRef->file()) return false;
-        auto const* mp4File =
-            dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        return mp4File && mp4File->tag() &&
-               mp4File->tag()->contains(
-                   TagLib::String(key, TagLib::String::UTF8));
-    }
-
-    // One atom edit from JS (Task 4 replays the log through this). The values
-    // are raw bytes; the wrapper checks the boolean (ADR-010 decision 3).
-    bool applyMP4AtomEdit(const std::string& key, int type, const val& values) {
-        if (!fileRef || !fileRef->file()) return false;
-        auto* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
-        if (!mp4File || !mp4File->tag()) return false;
-
-        taglib_wasm::MP4AtomEdit edit;
-        edit.key = key;
-        edit.type = type;
-        // A malformed payload is an error, never an empty-value removal.
-        if (!values.isArray()) return false;
-        const int count = values["length"].as<int>();
-        for (int i = 0; i < count; i++) {
-            const std::string bytes = mp4_freeform_val_to_bytes(values[i]);
-            edit.values.emplace_back(
-                bytes.data(), static_cast<unsigned int>(bytes.size()));
+        if (!taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit)) {
+            fail(TL_ERROR_INVALID_VALUE);
         }
-        return taglib_wasm::apply_mp4_atom_edit(mp4File->tag(), edit);
+        return true;
     }
 
-    // Test-only: TagLib's full atom -> property map as JSON (Task 2 validates
-    // the TypeScript ownership table against it, both directions).
-    std::string getMP4AtomPropertyMap() const {
-        return MP4PropertyMapProbe().propertyMapJson();
+    // A vector of exact atom edits applied atomically: every edit is validated
+    // before any is applied (ADR-010 decision 4). A rejected vector leaves the
+    // item map unchanged.
+    bool applyMP4AtomEdits(const val& edits) {
+        requireValid();
+        auto* mp4File = dynamic_cast<TagLib::MP4::File*>(fileRef->file());
+        if (!mp4File || !mp4File->tag()) fail(TL_ERROR_WRONG_FORMAT);
+        if (!edits.isArray()) fail(TL_ERROR_INTERNAL, "no list of atom edits");
+        const int count = edits["length"].as<int>();
+        std::vector<taglib_wasm::MP4AtomEdit> list;
+        list.reserve(static_cast<size_t>(count));
+        for (int i = 0; i < count; i++) {
+            val entry = edits[i];
+            if (!entry.isArray() || entry["length"].as<int>() != 3 ||
+                !entry[2].isArray()) {
+                fail(TL_ERROR_INTERNAL, "malformed atom edit");
+            }
+            val values = entry[2];
+            taglib_wasm::MP4AtomEdit edit;
+            edit.key = entry[0].as<std::string>();
+            edit.type = entry[1].as<int>();
+            const int valueCount = values["length"].as<int>();
+            for (int j = 0; j < valueCount; j++) {
+                const std::string bytes = mp4_freeform_val_to_bytes(values[j]);
+                edit.values.emplace_back(
+                    bytes.data(), static_cast<unsigned int>(bytes.size()));
+            }
+            list.push_back(std::move(edit));
+        }
+        if (!taglib_wasm::replay_mp4_atom_edits(fileRef->file(), list)) {
+            fail(TL_ERROR_INVALID_VALUE);
+        }
+        return true;
     }
 
     // Typed freeform atoms (taglib-gja): values are raw bytes on the boundary;
     // the adapter converts them to/from string/number/Uint8Array by type.
     val getMP4FreeformItems() const {
+        requireValid();
         val items = val::array();
-        if (!fileRef || !fileRef->file()) return items;
         const auto entries =
             taglib_wasm::collect_mp4_freeform_entries(fileRef->file());
         int index = 0;
@@ -1375,83 +694,6 @@ public:
     }
     
 private:
-    // Signature sniffing over the caller's raw buffer. Takes a view rather than
-    // a std::string so the deep signatures cost no copy — the tracker tags sit
-    // at offset 44 (S3M) and 1080 (MOD), well past a 12-byte header read.
-    std::string detectFormat(const char* d, size_t size) const {
-        if (size < 12) return "unknown";
-        
-        // MP3 - Look for ID3 header or MPEG sync
-        if (size >= 3 && (memcmp(d, "ID3", 3) == 0 || 
-            (size >= 2 && (unsigned char)d[0] == 0xFF && ((unsigned char)d[1] & 0xE0) == 0xE0))) {
-            return "mp3";
-        }
-        
-        // MP4/M4A - Look for ftyp box
-        if (size >= 12 && memcmp(d + 4, "ftyp", 4) == 0) {
-            return "mp4";
-        }
-        
-        // FLAC - Look for fLaC signature
-        if (size >= 4 && memcmp(d, "fLaC", 4) == 0) {
-            return "flac";
-        }
-        
-        // OGG - Look for OggS signature
-        if (size >= 4 && memcmp(d, "OggS", 4) == 0) {
-            return "ogg";
-        }
-        
-        // WAV - Look for RIFF header
-        if (size >= 12 && memcmp(d, "RIFF", 4) == 0 && memcmp(d + 8, "WAVE", 4) == 0) {
-            return "wav";
-        }
-        
-        // AIFF - Look for FORM header
-        if (size >= 12 && memcmp(d, "FORM", 4) == 0 && memcmp(d + 8, "AIFF", 4) == 0) {
-            return "aiff";
-        }
-
-        // Matroska/WebM - EBML signature
-        if (size >= 4 && (unsigned char)d[0] == 0x1A && (unsigned char)d[1] == 0x45 &&
-            (unsigned char)d[2] == 0xDF && (unsigned char)d[3] == 0xA3) {
-            return "matroska";
-        }
-
-        // Tracker modules. Byte-for-byte the same signatures the WASI shim's
-        // sniffer uses (src/capi/taglib_boundary.c, detect_format_at) so both
-        // backends accept the same files; order matters only for MOD, whose
-        // 1080-byte offset is the deepest check (taglib-uat8).
-
-        // IT (Impulse Tracker): "IMPM"
-        if (size >= 4 && memcmp(d, "IMPM", 4) == 0) {
-            return "it";
-        }
-
-        // XM (Extended Module): "Extended Module: " header
-        if (size >= 17 && memcmp(d, "Extended Module:", 16) == 0) {
-            return "xm";
-        }
-
-        // S3M (Scream Tracker 3): "SCRM" at offset 44
-        if (size >= 48 && memcmp(d + 44, "SCRM", 4) == 0) {
-            return "s3m";
-        }
-
-        // MOD (ProTracker): channel tag at offset 1080
-        if (size >= 1084) {
-            const char* sig = d + 1080;
-            if (memcmp(sig, "M.K.", 4) == 0 || memcmp(sig, "M!K!", 4) == 0 ||
-                memcmp(sig, "FLT4", 4) == 0 || memcmp(sig, "FLT8", 4) == 0 ||
-                memcmp(sig, "4CHN", 4) == 0 || memcmp(sig, "6CHN", 4) == 0 ||
-                memcmp(sig, "8CHN", 4) == 0) {
-                return "mod";
-            }
-        }
-
-        return "unknown";
-    }
-
     // Convert a TagLib::ByteVector to a JavaScript Uint8Array using a single
     // native bulk copy via typed_memory_view instead of a byte-by-byte loop.
     // typed_memory_view(n, ptr) creates a Uint8Array view backed by WASM memory;
@@ -1477,6 +719,9 @@ private:
 public:
     // Get the current file buffer after modifications
     val getBuffer() const {
+        requireValid();
+        // A partial handle's bytes are the head+tail image, not the file.
+        if (partial) return val::global("Uint8Array").new_(0);
         if (stream && stream->bufSize() > 0) {
             size_t sz = stream->bufSize();
 
@@ -1488,140 +733,127 @@ public:
 
         return val::global("Uint8Array").new_(0);
     }
+
+    /** Native size query for save(): no whole-buffer extraction to inspect. */
+    unsigned int getBufferSize() const {
+        if (partial) return 0;
+        return stream != nullptr
+                   ? static_cast<unsigned int>(stream->bufSize())
+                   : 0;
+    }
     
     // Get all pictures from the audio file. TagLib's generic PICTURE complex
     // property is implemented by every tag type that stores pictures, so the
     // file class is not part of the decision here.
     val getPictures() const {
+        requireValid();
         val pictures = val::array();
-        if (!fileRef || !fileRef->file()) return pictures;
 
         TagLib::File* f = fileRef->file();
-        const bool isMp4 = dynamic_cast<TagLib::MP4::File*>(f) != nullptr;
-
-        for (const auto& picture : f->complexProperties("PICTURE")) {
-            auto data = picture.find("data");
-            if (data == picture.end()) continue;
-
+        for (const auto& picture : taglib_wasm::shown_pictures(f)) {
             val pictureObj = val::object();
-
-            auto mimeType = picture.find("mimeType");
-            pictureObj.set("mimeType",
-                mimeType != picture.end()
-                    ? std::string(mimeType->second.toString().toCString(true))
-                    : std::string("application/octet-stream"));
-
-            // An MP4 covr atom carries no per-picture type; covr is album art
-            // by definition, so it reads back as Front Cover (3), the same
-            // normalization the WASI backend applies.
-            auto type = picture.find("pictureType");
-            pictureObj.set("type",
-                type != picture.end()
-                    ? TagLib::Utils::pictureTypeFromString(
-                          type->second.toString())
-                    : (isMp4 ? 3 : 0));
-
-            auto description = picture.find("description");
-            pictureObj.set("description",
-                description != picture.end()
-                    ? std::string(
-                          description->second.toString().toCString(true))
-                    : std::string(""));
-
-            pictureObj.set("data",
-                byteVectorToUint8Array(data->second.toByteVector()));
+            pictureObj.set("mimeType", picture.mimeType.to8Bit(true));
+            pictureObj.set("type", picture.type);
+            pictureObj.set("description", picture.description.to8Bit(true));
+            pictureObj.set("data", byteVectorToUint8Array(picture.data));
             pictures.call<void>("push", pictureObj);
         }
 
         return pictures;
     }
 
+    static TagLib::VariantMap pictureEntryFromVal(const val& picture) {
+        TagLib::VariantMap entry;
+        entry["data"] = uint8ArrayToByteVector(picture["data"]);
+        entry["mimeType"] = TagLib::String(
+            picture["mimeType"].as<std::string>(), TagLib::String::UTF8);
+        entry["description"] = TagLib::String(
+            picture["description"].as<std::string>(), TagLib::String::UTF8);
+        entry["pictureType"] = TagLib::Utils::pictureTypeToString(
+            picture["type"].as<int>());
+        return entry;
+    }
+
     // Set pictures in the audio file (replace all existing). TagLib's generic
     // setter removes the format's existing pictures and writes the new list.
     // The public surface rejects formats with no picture-capable tag before
-    // this call (UnsupportedFormatError), so the boundary does not report it.
-    void setPictures(const val& pictures) {
-        if (!fileRef || !fileRef->file() || !pictures.isArray()) return;
+    // this call, so TL_ERROR_WRONG_FORMAT is our own mistake.
+    bool setPictures(const val& pictures) {
+        requireValid();
+        lastWriteChanged_ = false;
+        if (!pictures.isArray()) fail(TL_ERROR_INTERNAL, "no picture list");
 
-        TagLib::List<TagLib::VariantMap> entries;
-        const int length = pictures["length"].as<int>();
-
-        for (int i = 0; i < length; i++) {
-            val picture = pictures[i];
-            TagLib::VariantMap entry;
-            entry["data"] = uint8ArrayToByteVector(picture["data"]);
-            entry["mimeType"] = taglib_wasm::normalize_picture_mime(
-                TagLib::String(picture["mimeType"].as<std::string>(),
-                               TagLib::String::UTF8));
-            entry["description"] = TagLib::String(
-                picture["description"].as<std::string>(), TagLib::String::UTF8);
-            entry["pictureType"] = TagLib::Utils::pictureTypeToString(
-                picture["type"].as<int>());
-            entries.append(entry);
-        }
-
-        taglib_wasm::set_pictures(fileRef->file(), entries);
+        edit_or_fail([&] {
+            TagLib::List<TagLib::VariantMap> entries;
+            const int length = pictures["length"].as<int>();
+            for (int i = 0; i < length; i++) {
+                entries.append(pictureEntryFromVal(pictures[i]));
+            }
+            return taglib_wasm::set_pictures(fileRef->file(), entries, &lastWriteChanged_)
+                       ? TL_SUCCESS
+                       : TL_ERROR_WRONG_FORMAT;
+        });
+        return true;
     }
 
-    // Add a single picture to the audio file
-    void addPicture(const val& picture) {
-        if (!fileRef || !fileRef->file()) return;
+    // Append one picture through the native picture collection, preserving
+    // every field of the pictures already stored (FLAC dimensions/palette etc).
+    bool addPicture(const val& picture) {
+        requireValid();
+        edit_or_fail([&] {
+            taglib_wasm::add_picture(fileRef->file(), pictureEntryFromVal(picture));
+            return TL_SUCCESS;
+        });
+        return true;
+    }
 
-        // Get existing pictures
-        val existingPictures = getPictures();
-
-        // Add the new picture
-        existingPictures.call<void>("push", picture);
-
-        // Set all pictures
-        setPictures(existingPictures);
+    // Replace every picture of the requested type through the native picture
+    // collection, leaving untouched picture entries intact.
+    bool replacePictureByType(const val& picture) {
+        requireValid();
+        edit_or_fail([&] {
+            return taglib_wasm::replace_picture_by_type(fileRef->file(),
+                                                        pictureEntryFromVal(picture))
+                       ? TL_SUCCESS
+                       : TL_ERROR_WRONG_FORMAT;
+        });
+        return true;
     }
 
     // Remove all pictures from the audio file. An empty list has nothing to
     // store, so the public surface permits it on every format.
-    void removePictures() {
+    bool removePictures() {
         val emptyArray = val::array();
-        setPictures(emptyArray);
+        return setPictures(emptyArray);
     }
 
     // Get all chapters from the audio file (ID3v2 CHAP / MP4 QuickTime > Nero).
     // Returns array of {startTimeMs, endTimeMs?, title?, id?, source}.
     val getChapters() const {
+        requireValid();
         val chapters = val::array();
-        if (!fileRef || !fileRef->file()) return chapters;
         TagLib::File* f = fileRef->file();
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) return chapters;
-            TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
-            for (const auto& frame : tag->frameList("CHAP")) {
-                auto* chap = dynamic_cast<TagLib::ID3v2::ChapterFrame*>(frame);
-                if (!chap) continue;
+            for (const auto& chapter : taglib_wasm::shown_id3v2_chapters(mpegFile)) {
                 val obj = val::object();
-                obj.set("id", std::string(chap->elementID().data(),
-                                          chap->elementID().size()));
-                obj.set("startTimeMs", static_cast<double>(chap->startTime()));
-                obj.set("endTimeMs", static_cast<double>(chap->endTime()));
+                obj.set("id", *chapter.id);
+                obj.set("startTimeMs", static_cast<double>(chapter.startTimeMs));
+                obj.set("endTimeMs", static_cast<double>(chapter.endTimeMs));
                 obj.set("source", std::string("id3"));
-                auto embedded = chap->embeddedFrameList("TIT2");
-                if (!embedded.isEmpty()) {
-                    if (auto* tit2 = dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(
-                            embedded.front()))
-                        obj.set("title", std::string(tit2->toString().toCString(true)));
-                }
+                if (!chapter.title.isEmpty())
+                    obj.set("title", chapter.title.to8Bit(true));
                 chapters.call<void>("push", obj);
             }
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            TagLib::MP4::ChapterList list = mp4File->qtChapters();
-            const char* source = "quicktime";
-            if (list.isEmpty()) { list = mp4File->neroChapters(); source = "nero"; }
-            for (const auto& ch : list) {
+            const auto shown = taglib_wasm::shown_mp4_chapters(mp4File);
+            for (const auto& ch : shown.list) {
                 val obj = val::object();
                 long long st = ch.startTime();
                 obj.set("startTimeMs", static_cast<double>(st < 0 ? 0 : st));
-                obj.set("source", std::string(source));
+                obj.set("source", std::string(shown.source));
                 if (!ch.title().isEmpty())
-                    obj.set("title", std::string(ch.title().toCString(true)));
+                    obj.set("title", ch.title().to8Bit(true));
                 chapters.call<void>("push", obj);
             }
         }
@@ -1629,85 +861,71 @@ public:
     }
 
     // Replace all chapters. mp4Style is "quicktime" (default) | "nero" | "both".
-    void setChapters(const val& chapters, const std::string& mp4Style) {
-        if (!fileRef || !fileRef->file() || !chapters.isArray()) return;
+    bool setChapters(const val& chapters, const std::string& mp4Style) {
+        requireValid();
+        if (!chapters.isArray()) fail(TL_ERROR_INTERNAL, "no chapter list");
         TagLib::File* f = fileRef->file();
-        int length = chapters["length"].as<int>();
+        std::vector<taglib_wasm::ChapterEntry> entries;
+        const int length = chapters["length"].as<int>();
+        for (int i = 0; i < length; i++) {
+            const val c = chapters[i];
+            const auto stated = [&](const char* key) {
+                return !c[key].isUndefined() && !c[key].isNull();
+            };
+            const auto time = [&](const char* key) {
+                return stated(key)
+                           ? static_cast<std::uint64_t>(c[key].as<double>())
+                           : std::uint64_t{0};
+            };
+            taglib_wasm::ChapterEntry entry;
+            if (stated("id")) entry.id = c["id"].as<std::string>();
+            if (stated("title")) {
+                entry.title = TagLib::String(c["title"].as<std::string>(),
+                                             TagLib::String::UTF8);
+            }
+            entry.startTimeMs = time("startTimeMs");
+            entry.endTimeMs = time("endTimeMs");
+            entries.push_back(std::move(entry));
+        }
 
         if (auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) mpegFile->ID3v2Tag(true);
-            TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag();
-            tag->removeFrames("CHAP");
-            for (int i = 0; i < length; i++) {
-                val c = chapters[i];
-                std::string id = (c["id"].isUndefined() || c["id"].isNull())
-                    ? ("chap" + std::to_string(i)) : c["id"].as<std::string>();
-                if (id.empty()) id = "chap" + std::to_string(i);
-                unsigned int start = c["startTimeMs"].isUndefined()
-                    ? 0u : static_cast<unsigned int>(c["startTimeMs"].as<double>());
-                unsigned int end = c["endTimeMs"].isUndefined()
-                    ? 0u : static_cast<unsigned int>(c["endTimeMs"].as<double>());
-                TagLib::ID3v2::FrameList embedded;
-                if (!c["title"].isUndefined() && !c["title"].isNull()) {
-                    std::string title = c["title"].as<std::string>();
-                    if (!title.empty()) {
-                        auto* tit2 = new TagLib::ID3v2::TextIdentificationFrame("TIT2");
-                        tit2->setText(TagLib::String(title, TagLib::String::UTF8));
-                        embedded.append(tit2);
-                    }
+            // Validate the whole list before touching the tag: an embedded NUL
+            // truncates CHAP element IDs on parse and corrupts the timings.
+            for (const auto& entry : entries) {
+                if (entry.id && entry.id->find('\0') != std::string::npos) {
+                    fail(TL_ERROR_INVALID_VALUE);
                 }
-                tag->addFrame(new TagLib::ID3v2::ChapterFrame(
-                    TagLib::ByteVector(id.c_str(), static_cast<unsigned int>(id.size())),
-                    start, end, 0xFFFFFFFF, 0xFFFFFFFF, embedded));
             }
+            taglib_wasm::set_id3v2_chapters(mpegFile, entries);
         } else if (auto* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            TagLib::MP4::ChapterList list;
-            for (int i = 0; i < length; i++) {
-                val c = chapters[i];
-                std::string title = (!c["title"].isUndefined() && !c["title"].isNull())
-                    ? c["title"].as<std::string>() : "";
-                long long start = c["startTimeMs"].isUndefined()
-                    ? 0LL : static_cast<long long>(c["startTimeMs"].as<double>());
-                list.append(TagLib::MP4::Chapter(
-                    TagLib::String(title, TagLib::String::UTF8), start));
-            }
-            const bool wantQt = (mp4Style != "nero");
-            const bool wantNero = (mp4Style == "nero" || mp4Style == "both");
-            mp4File->setQtChapters(wantQt ? list : TagLib::MP4::ChapterList());
-            if (!wantNero) {
-                mp4File->setNeroChapters(TagLib::MP4::ChapterList());
-            } else if (list.size() > 255) {
-                TagLib::MP4::ChapterList capped;
-                for (unsigned int j = 0; j < 255; j++) capped.append(list[j]);
-                mp4File->setNeroChapters(capped);
-            } else {
-                mp4File->setNeroChapters(list);
-            }
+            taglib_wasm::write_mp4_chapters(
+                mp4File, entries, taglib_wasm::mp4_chapter_style(mp4Style));
         }
+        return true;
     }
 
     // Typed ID3v2 synchronized lyrics (SYLT). Returns an array of
     // {language, description, type, timestampFormat, lines:[{timeMs,text}]}.
     val getSynchronizedLyrics() const {
+        requireValid();
         val result = val::array();
-        if (!fileRef || !fileRef->file()) return result;
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg || !mpeg->hasID3v2Tag()) return result;
+        if (!mpeg) return result;
 
-        for (const auto& frame : mpeg->ID3v2Tag()->frameList("SYLT")) {
+        for (auto* frame : taglib_wasm::shown_id3v2_frames(mpeg, "SYLT")) {
             auto* sylt = dynamic_cast<TagLib::ID3v2::SynchronizedLyricsFrame*>(frame);
             if (!sylt) continue;
             val obj = val::object();
             const TagLib::ByteVector language = sylt->language();
             obj.set("language", std::string(language.data(), language.size()));
-            obj.set("description", std::string(sylt->description().toCString(true)));
+            obj.set("description", sylt->description().to8Bit(true));
             obj.set("type", static_cast<int>(sylt->type()));
             obj.set("timestampFormat", static_cast<int>(sylt->timestampFormat()));
             val lines = val::array();
             for (const auto& line : sylt->synchedText()) {
                 val entry = val::object();
                 entry.set("timeMs", static_cast<double>(line.time));
-                entry.set("text", std::string(line.text.toCString(true)));
+                entry.set("text", line.text.to8Bit(true));
                 lines.call<void>("push", entry);
             }
             obj.set("lines", lines);
@@ -1717,17 +935,17 @@ public:
     }
 
     // Replace every SYLT frame; [] clears them.
-    void setSynchronizedLyrics(const val& entries) {
-        if (!fileRef || !fileRef->file() || !entries.isArray()) return;
+    bool setSynchronizedLyrics(const val& entries) {
+        requireValid();
+        if (!entries.isArray()) fail(TL_ERROR_INTERNAL, "no list of lyrics");
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg) return;
-        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
-        tag->removeFrames("SYLT");
+        if (!mpeg) return true;
+        taglib_wasm::OwnedId3v2Frames frames;
 
         const int count = entries["length"].as<int>();
         for (int i = 0; i < count; i++) {
             val entry = entries[i];
-            auto* frame = new TagLib::ID3v2::SynchronizedLyricsFrame(
+            auto frame = std::make_unique<TagLib::ID3v2::SynchronizedLyricsFrame>(
                 TagLib::String::UTF8);
             if (!entry["language"].isUndefined() && !entry["language"].isNull()) {
                 std::string language = entry["language"].as<std::string>();
@@ -1765,17 +983,19 @@ public:
                                    TagLib::String::UTF8)));
             }
             frame->setSynchedText(lines);
-            tag->addFrame(frame);
+            frames.push_back(std::move(frame));
         }
+        taglib_wasm::set_id3v2_frames(mpeg, "SYLT", std::move(frames));
+        return true;
     }
 
     // Typed event timing codes (ETCO): {timestampFormat, events:[{timeMs,type}]}.
     val getEventTimingCodes() const {
-        if (!fileRef || !fileRef->file()) return val::undefined();
+        requireValid();
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg || !mpeg->hasID3v2Tag()) return val::undefined();
+        if (!mpeg) return val::undefined();
 
-        for (const auto& frame : mpeg->ID3v2Tag()->frameList("ETCO")) {
+        for (auto* frame : taglib_wasm::shown_id3v2_frames(mpeg, "ETCO")) {
             auto* etco = dynamic_cast<TagLib::ID3v2::EventTimingCodesFrame*>(frame);
             if (!etco) continue;
             val obj = val::object();
@@ -1794,17 +1014,15 @@ public:
     }
 
     // Replace the ETCO frame; null/undefined removes it.
-    void setEventTimingCodes(const val& codes) {
-        if (!fileRef || !fileRef->file()) return;
+    bool setEventTimingCodes(const val& codes) {
+        requireValid();
         auto* mpeg = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpeg) return;
+        if (!mpeg) return true;
         if (codes.isUndefined() || codes.isNull()) {
-            if (mpeg->hasID3v2Tag()) mpeg->ID3v2Tag()->removeFrames("ETCO");
-            return;
+            taglib_wasm::set_id3v2_frames(mpeg, "ETCO", {});
+            return true;
         }
-        TagLib::ID3v2::Tag* tag = mpeg->ID3v2Tag(true);
-        tag->removeFrames("ETCO");
-        auto* frame = new TagLib::ID3v2::EventTimingCodesFrame();
+        auto frame = std::make_unique<TagLib::ID3v2::EventTimingCodesFrame>();
         const int format = codes["timestampFormat"].isUndefined()
             ? 2 : codes["timestampFormat"].as<int>();
         frame->setTimestampFormat(
@@ -1825,28 +1043,29 @@ public:
                     event["type"].as<int>())));
         }
         frame->setSynchedEvents(events);
-        tag->addFrame(frame);
+        taglib_wasm::OwnedId3v2Frames frames;
+        frames.push_back(std::move(frame));
+        taglib_wasm::set_id3v2_frames(mpeg, "ETCO", std::move(frames));
+        return true;
     }
 
     // BWF bext/iXML — raw passthrough for WAV and FLAC. Parsing is done in TS.
     val getBextData() const {
-        if (!fileRef || !fileRef->file()) return val::undefined();
+        requireValid();
         TagLib::File* f = fileRef->file();
         TagLib::ByteVector bv;
-        if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f)) {
-            if (!wav->hasBEXTData()) return val::undefined();
+        if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f))
             bv = wav->BEXTData();
-        } else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (!flac->hasBEXTData()) return val::undefined();
+        else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f))
             bv = flac->BEXTData();
-        } else {
+        else
             return val::undefined();
-        }
+        if (bv.isEmpty()) return val::undefined();
         return byteVectorToUint8Array(bv);
     }
 
     void setBextData(const val& data) {
-        if (!fileRef || !fileRef->file()) return;
+        requireValid();
         TagLib::File* f = fileRef->file();
         TagLib::ByteVector bv = (data.isNull() || data.isUndefined())
             ? TagLib::ByteVector() : uint8ArrayToByteVector(data);
@@ -1855,21 +1074,21 @@ public:
     }
 
     val getIxml() const {
-        if (!fileRef || !fileRef->file()) return val::undefined();
+        requireValid();
         TagLib::File* f = fileRef->file();
-        if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f)) {
-            if (!wav->hasiXMLData()) return val::undefined();
-            return val(std::string(wav->iXMLData().toCString(true)));
-        }
-        if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (!flac->hasiXMLData()) return val::undefined();
-            return val(std::string(flac->iXMLData().toCString(true)));
-        }
-        return val::undefined();
+        TagLib::String s;
+        if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f))
+            s = wav->iXMLData();
+        else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f))
+            s = flac->iXMLData();
+        else
+            return val::undefined();
+        if (s.isEmpty()) return val::undefined();
+        return val(s.to8Bit(true));
     }
 
     void setIxml(const val& data) {
-        if (!fileRef || !fileRef->file()) return;
+        requireValid();
         TagLib::File* f = fileRef->file();
         TagLib::String s = (data.isNull() || data.isUndefined())
             ? TagLib::String() : TagLib::String(data.as<std::string>(), TagLib::String::UTF8);
@@ -1883,10 +1102,10 @@ public:
     // pending strip() on the same handle — hasID3vNTag checks the on-disk
     // location which is not cleared until save() runs.
     val hasId3Tags() const {
+        requireValid();
         val obj = val::object();
         obj.set("v1", false);
         obj.set("v2", false);
-        if (!fileRef || !fileRef->file()) return obj;
         auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file());
         if (!flac) return obj;
         obj.set("v1", flac->ID3v1Tag() != nullptr);
@@ -1894,357 +1113,121 @@ public:
         return obj;
     }
 
+    // taglib_holds.h
+    bool holds(const std::string& what) const {
+        requireValid();
+        return taglib_wasm::file_holds(fileRef->file(), what);
+    }
+
     // Strip spurious ID3 tags from a FLAC file. Caller passes {v1, v2}
-    // booleans. No-op on non-FLAC files. The change takes effect on save().
-    void stripId3Tags(const val& opts) {
-        if (!fileRef || !fileRef->file()) return;
-        if (opts.isNull() || opts.isUndefined()) return;
-        auto* flac = dynamic_cast<TagLib::FLAC::File*>(fileRef->file());
-        if (!flac) return;
-        int mask = 0;
-        val v1 = opts["v1"];
-        val v2 = opts["v2"];
-        if (!v1.isUndefined() && v1.as<bool>()) mask |= TagLib::FLAC::File::ID3v1;
-        if (!v2.isUndefined() && v2.as<bool>()) mask |= TagLib::FLAC::File::ID3v2;
-        if (mask) flac->strip(mask);
+    // booleans. No-op on non-FLAC files. The change takes effect on save(). The
+    // outcome is that of a property edit, as setProperties() gives it.
+    val stripId3Tags(const val& opts) {
+        requireValid();
+        return encodedOutcome([&](uint8_t** out, size_t* size) {
+            return taglib_wasm::property_patch_decode::encode_property_outcome(
+                taglib_wasm::strip_flac_id3_tags(fileRef->file(), opts["v1"].as<bool>(),
+                                                 opts["v2"].as<bool>()),
+                out, size);
+        });
     }
 
     // Get all ratings from the audio file
     // Returns array of {rating: number (0.0-1.0), email: string, counter: number}
     val getRatings() const {
+        requireValid();
         val ratings = val::array();
-
         if (!fileRef || !fileRef->file()) return ratings;
-
-        TagLib::File* f = fileRef->file();
-
-        // Handle MP3 files (ID3v2 POPM frames)
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (mpegFile->hasID3v2Tag()) {
-                TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag();
-                const TagLib::ID3v2::FrameList& frameList = id3v2Tag->frameList("POPM");
-
-                for (const auto& frame : frameList) {
-                    if (TagLib::ID3v2::PopularimeterFrame* popmFrame =
-                        dynamic_cast<TagLib::ID3v2::PopularimeterFrame*>(frame)) {
-
-                        val ratingObj = val::object();
-                        // Normalize rating from 0-255 to 0.0-1.0
-                        ratingObj.set("rating", popmFrame->rating() / 255.0);
-                        ratingObj.set("email", std::string(popmFrame->email().toCString(true)));
-                        ratingObj.set("counter", static_cast<unsigned int>(popmFrame->counter()));
-
-                        ratings.call<void>("push", ratingObj);
-                    }
-                }
-            }
+        std::vector<taglib_wasm::RatingEntry> entries;
+        taglib_wasm::collect_ratings(fileRef->file(), entries);
+        for (const auto& entry : entries) {
+            val ratingObj = val::object();
+            ratingObj.set("rating", entry.rating);
+            ratingObj.set("email", entry.email);
+            ratingObj.set("counter", entry.counter);
+            ratings.call<void>("push", ratingObj);
         }
-        // Handle FLAC files (Vorbis RATING field)
-        else if (TagLib::FLAC::File* flacFile = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (flacFile->xiphComment()) {
-                TagLib::Ogg::XiphComment* xiphComment = flacFile->xiphComment();
-                if (xiphComment->contains("RATING")) {
-                    TagLib::StringList ratingValues = xiphComment->fieldListMap()["RATING"];
-                    for (const auto& ratingStr : ratingValues) {
-                        try {
-                            double r = std::stod(ratingStr.toCString());
-                            // Normalize to 0.0-1.0 if not already
-                            if (r > 1.0) r = r / 100.0;
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                        } catch (...) {
-                            // Skip invalid rating values
-                        }
-                    }
-                }
-            }
-        }
-        // Handle Ogg Vorbis files (Vorbis RATING field)
-        else if (TagLib::Ogg::Vorbis::File* vorbisFile = dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) {
-            if (vorbisFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = vorbisFile->tag();
-                if (xiphComment->contains("RATING")) {
-                    TagLib::StringList ratingValues = xiphComment->fieldListMap()["RATING"];
-                    for (const auto& ratingStr : ratingValues) {
-                        try {
-                            double r = std::stod(ratingStr.toCString());
-                            // Normalize to 0.0-1.0 if not already
-                            if (r > 1.0) r = r / 100.0;
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                        } catch (...) {
-                            // Skip invalid rating values
-                        }
-                    }
-                }
-            }
-        }
-        // Handle Ogg Opus files (Vorbis RATING field)
-        else if (TagLib::Ogg::Opus::File* opusFile = dynamic_cast<TagLib::Ogg::Opus::File*>(f)) {
-            if (opusFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = opusFile->tag();
-                if (xiphComment->contains("RATING")) {
-                    TagLib::StringList ratingValues = xiphComment->fieldListMap()["RATING"];
-                    for (const auto& ratingStr : ratingValues) {
-                        try {
-                            double r = std::stod(ratingStr.toCString());
-                            // Normalize to 0.0-1.0 if not already
-                            if (r > 1.0) r = r / 100.0;
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                        } catch (...) {
-                            // Skip invalid rating values
-                        }
-                    }
-                }
-            }
-        }
-        // Handle MP4/M4A files (freeform rating atom)
-        else if (TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            if (mp4File->tag()) {
-                // Try various known rating atoms
-                const char* ratingAtoms[] = {
-                    "----:com.apple.iTunes:RATING",
-                    "----:com.apple.iTunes:rating",
-                    "rate"
-                };
-
-                for (const char* atomName : ratingAtoms) {
-                    if (mp4File->tag()->contains(atomName)) {
-                        TagLib::MP4::Item item = mp4File->tag()->item(atomName);
-                        if (item.isValid()) {
-                            double r = 0.0;
-                            if (item.type() == TagLib::MP4::Item::Type::Int) {
-                                // Integer rating (0-100 or 0-255)
-                                int intVal = item.toInt();
-                                r = (intVal > 100) ? intVal / 255.0 : intVal / 100.0;
-                            } else if (item.type() == TagLib::MP4::Item::Type::StringList &&
-                                       !item.toStringList().isEmpty()) {
-                                try {
-                                    r = std::stod(item.toStringList().front().toCString());
-                                    if (r > 1.0) r = r / 100.0;
-                                } catch (...) {}
-                            }
-
-                            val ratingObj = val::object();
-                            ratingObj.set("rating", r);
-                            ratingObj.set("email", std::string(""));
-                            ratingObj.set("counter", 0);
-
-                            ratings.call<void>("push", ratingObj);
-                            break; // Found a rating, stop searching
-                        }
-                    }
-                }
-            }
-        }
-
         return ratings;
     }
 
-    // Set ratings in the audio file (replace all existing)
-    void setRatings(const val& ratings) {
-        if (!fileRef || !fileRef->file() || !ratings.isArray()) return;
-
-        TagLib::File* f = fileRef->file();
-        int length = ratings["length"].as<int>();
-
-        // Handle MP3 files (ID3v2 POPM frames)
-        if (TagLib::MPEG::File* mpegFile = dynamic_cast<TagLib::MPEG::File*>(f)) {
-            if (!mpegFile->hasID3v2Tag()) {
-                mpegFile->ID3v2Tag(true); // Create ID3v2 tag if it doesn't exist
+    // Set ratings in the audio file (replace all existing). One native
+    // model/application shared with the WASI boundary.
+    bool setRatings(const val& ratings) {
+        requireValid();
+        if (!ratings.isArray()) fail(TL_ERROR_INTERNAL, "no rating list");
+        std::vector<taglib_wasm::RatingEntry> entries;
+        const int length = ratings["length"].as<int>();
+        if (length > 0) entries.reserve(static_cast<size_t>(length));
+        for (int i = 0; i < length; i++) {
+            val r = ratings[i];
+            taglib_wasm::RatingEntry entry;
+            entry.rating =
+                taglib_wasm::sanitize_rating(r["rating"].as<double>());
+            if (r.hasOwnProperty("email") && !r["email"].isNull() &&
+                !r["email"].isUndefined()) {
+                entry.email = r["email"].as<std::string>();
             }
-
-            TagLib::ID3v2::Tag* id3v2Tag = mpegFile->ID3v2Tag();
-
-            // Remove all existing POPM frames
-            id3v2Tag->removeFrames("POPM");
-
-            // Add new POPM frames
-            for (int i = 0; i < length; i++) {
-                val r = ratings[i];
-
-                auto* popmFrame = new TagLib::ID3v2::PopularimeterFrame();
-
-                // Convert normalized 0.0-1.0 to 0-255. Clamp before the cast:
-                // NaN/Infinity/out-of-range would otherwise trap the Wasm
-                // conversion (no C++ exception can catch it).
-                double normalized = r["rating"].as<double>();
-                if (std::isnan(normalized) || normalized <= 0) normalized = 0;
-                else if (normalized >= 1) normalized = 1;
-                popmFrame->setRating(static_cast<int>(normalized * 255));
-
-                if (r.hasOwnProperty("email") && !r["email"].isNull() && !r["email"].isUndefined()) {
-                    std::string email = r["email"].as<std::string>();
-                    popmFrame->setEmail(TagLib::String(email, TagLib::String::UTF8));
+            if (r.hasOwnProperty("counter") && !r["counter"].isNull() &&
+                !r["counter"].isUndefined()) {
+                const double counter = r["counter"].as<double>();
+                if (!std::isfinite(counter) || counter < 0 ||
+                    counter > 4294967295.0 || std::floor(counter) != counter) {
+                    // Reject the whole operation before mutating the tag.
+                    fail(TL_ERROR_INVALID_VALUE);
                 }
-
-                if (r.hasOwnProperty("counter") && !r["counter"].isNull() && !r["counter"].isUndefined()) {
-                    popmFrame->setCounter(r["counter"].as<unsigned int>());
-                }
-
-                id3v2Tag->addFrame(popmFrame);
+                entry.counter = static_cast<uint32_t>(counter);
             }
+            entries.push_back(std::move(entry));
         }
-        // Handle FLAC files (Vorbis RATING field)
-        else if (TagLib::FLAC::File* flacFile = dynamic_cast<TagLib::FLAC::File*>(f)) {
-            if (flacFile->xiphComment()) {
-                TagLib::Ogg::XiphComment* xiphComment = flacFile->xiphComment();
-
-                // Remove existing RATING fields
-                xiphComment->removeFields("RATING");
-
-                // Add new RATING fields (store as 0.0-1.0 string)
-                for (int i = 0; i < length; i++) {
-                    val r = ratings[i];
-                    double normalized = r["rating"].as<double>();
-                    std::string ratingStr = std::to_string(normalized);
-                    xiphComment->addField("RATING", TagLib::String(ratingStr, TagLib::String::UTF8));
-                }
-            }
-        }
-        // Handle Ogg Vorbis files (Vorbis RATING field)
-        else if (TagLib::Ogg::Vorbis::File* vorbisFile = dynamic_cast<TagLib::Ogg::Vorbis::File*>(f)) {
-            if (vorbisFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = vorbisFile->tag();
-
-                // Remove existing RATING fields
-                xiphComment->removeFields("RATING");
-
-                // Add new RATING fields
-                for (int i = 0; i < length; i++) {
-                    val r = ratings[i];
-                    double normalized = r["rating"].as<double>();
-                    std::string ratingStr = std::to_string(normalized);
-                    xiphComment->addField("RATING", TagLib::String(ratingStr, TagLib::String::UTF8));
-                }
-            }
-        }
-        // Handle Ogg Opus files (Vorbis RATING field)
-        else if (TagLib::Ogg::Opus::File* opusFile = dynamic_cast<TagLib::Ogg::Opus::File*>(f)) {
-            if (opusFile->tag()) {
-                TagLib::Ogg::XiphComment* xiphComment = opusFile->tag();
-
-                // Remove existing RATING fields
-                xiphComment->removeFields("RATING");
-
-                // Add new RATING fields
-                for (int i = 0; i < length; i++) {
-                    val r = ratings[i];
-                    double normalized = r["rating"].as<double>();
-                    std::string ratingStr = std::to_string(normalized);
-                    xiphComment->addField("RATING", TagLib::String(ratingStr, TagLib::String::UTF8));
-                }
-            }
-        }
-        // Handle MP4/M4A files (freeform rating atom)
-        else if (TagLib::MP4::File* mp4File = dynamic_cast<TagLib::MP4::File*>(f)) {
-            if (mp4File->tag()) {
-                // Remove existing rating atoms
-                mp4File->tag()->removeItem("----:com.apple.iTunes:RATING");
-
-                // Add new rating (use first one, MP4 typically has single rating)
-                if (length > 0) {
-                    val r = ratings[0];
-                    double normalized = r["rating"].as<double>();
-                    // ADR-010 §5: the RATING mirror uses C++'s %.6g format, the
-                    // same as the WASI writer; std::to_string wrote 0.800000
-                    // and squashed 1e-7 to 0.000000.
-                    char buffer[32];
-                    std::snprintf(buffer, sizeof buffer, "%.6g", normalized);
-                    std::string ratingStr(buffer);
-
-                    mp4File->tag()->setItem("----:com.apple.iTunes:RATING",
-                        TagLib::MP4::Item(TagLib::StringList(TagLib::String(ratingStr, TagLib::String::UTF8))));
-                }
-            }
-        }
+        taglib_wasm::apply_ratings_to_file(fileRef->file(), entries);
+        return true;
     }
 
-    // Raw ID3v2 frames (taglib-b67, MP3 only). data = frame BODY bytes.
-    // idFilter "" = all frames. Writes construct UnknownFrame (byte-identity;
-    // deliberately NOT FrameFactory — see the taglib-b67 design spec).
+    // Raw ID3v2 frames (taglib-b67), every format that carries ID3v2
+    // (file_carries_id3v2). data = frame BODY bytes.
+    // idFilter "" = all frames. Writes build frames through TagLib's
+    // FrameFactory via create_id3v2_frame: modeled IDs become typed frames,
+    // unmodeled IDs stay unknown frames.
     val getId3v2Frames(const std::string& idFilter) const {
+        requireValid();
         val frames = val::array();
-        if (!fileRef || !fileRef->file()) return frames;
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpegFile || !mpegFile->hasID3v2Tag()) return frames;
-        if (!idFilter.empty() && idFilter.size() != 4) return frames;
-
-        for (const auto& frame : mpegFile->ID3v2Tag()->frameList()) {
+        const TagLib::ByteVector filter(
+            idFilter.data(), static_cast<unsigned int>(idFilter.size()));
+        for (const auto* frame :
+             taglib_wasm::shown_id3v2_frames(fileRef->file(), filter)) {
             TagLib::ByteVector id = frame->frameID();
-            if (!idFilter.empty() &&
-                (id.size() != 4 ||
-                 std::memcmp(id.data(), idFilter.data(), 4) != 0)) {
-                continue;
-            }
-            TagLib::ByteVector rendered = frame->render();
-            TagLib::ByteVector body = rendered.mid(frame->headerSize());
-
-            unsigned int flags = 0;
-            if (rendered.size() >= 10) {
-                flags = (static_cast<unsigned char>(rendered[8]) << 8) |
-                        static_cast<unsigned char>(rendered[9]);
-            }
+            const RenderedId3v2Frame rendered = render_id3v2_frame(*frame);
 
             val obj = val::object();
             obj.set("id", std::string(id.data(), id.size()));
-            obj.set("data", byteVectorToUint8Array(body));
-            obj.set("flags", flags);
+            obj.set("data", byteVectorToUint8Array(rendered.body));
+            obj.set("flags", static_cast<unsigned int>(rendered.flags));
             frames.call<void>("push", obj);
         }
         return frames;
     }
 
-    void setId3v2Frames(const std::string& id, const val& bodies) {
-        if (!fileRef || !fileRef->file() || id.size() != 4) return;
-        auto* mpegFile = dynamic_cast<TagLib::MPEG::File*>(fileRef->file());
-        if (!mpegFile) return;
+    bool setId3v2Frames(const std::string& id, const val& bodies) {
+        requireValid();
+        if (id.size() < 3 || id.size() > 4) fail(TL_ERROR_INVALID_VALUE);
+        TagLib::File* file = fileRef->file();
+        if (!taglib_wasm::file_carries_id3v2(file)) fail(TL_ERROR_WRONG_FORMAT);
 
-        TagLib::ByteVector idBv(id.data(), 4);
-        int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
-
-        if (length == 0) {
-            if (mpegFile->hasID3v2Tag()) {
-                mpegFile->ID3v2Tag()->removeFrames(idBv);
-            }
-            rawMappedFrameIds.erase(id);
-            return;
-        }
-
-        if (ID3V1_MAPPED_FRAME_IDS.count(id)) {
-            rawMappedFrameIds.insert(id);
-        }
-        TagLib::ID3v2::Tag* tag = mpegFile->ID3v2Tag(true);
-        tag->removeFrames(idBv);
+        std::vector<TagLib::ByteVector> frames;
+        const int length = bodies.isArray() ? bodies["length"].as<int>() : 0;
         for (int i = 0; i < length; i++) {
-            TagLib::ByteVector body = uint8ArrayToByteVector(bodies[i]);
-            TagLib::ByteVector full;
-            full.append(idBv);
-            full.append(TagLib::ID3v2::SynchData::fromUInt(body.size()));
-            full.append(TagLib::ByteVector("\0\0", 2));  // zero flags (v1)
-            full.append(body);
-            tag->addFrame(new TagLib::ID3v2::UnknownFrame(full));
+            frames.push_back(uint8ArrayToByteVector(bodies[i]));
         }
+        const TagLib::ByteVector frameId(id.data(),
+                                         static_cast<unsigned int>(id.size()));
+        if (!taglib_wasm::set_raw_id3v2_frames(file, frameId, frames)) {
+            fail(TL_ERROR_INVALID_VALUE);
+        }
+        return true;
     }
 
-    void removeId3v2Frames(const std::string& id) {
-        setId3v2Frames(id, val::array());
+    bool removeId3v2Frames(const std::string& id) {
+        return setId3v2Frames(id, val::array());
     }
 
     // Explicitly destroy all resources
@@ -2255,6 +1238,8 @@ public:
         // freed the File twice and trapped (taglib-f5hp).
         fileRef.reset();
         stream.reset();
+        window.reset();
+        nameHint.clear();
     }
 };
 
@@ -2263,30 +1248,32 @@ EMSCRIPTEN_BINDINGS(taglib) {
     class_<FileHandle>("FileHandle")
         .constructor<>()
         .function("loadFromBuffer", &FileHandle::loadFromBuffer)
+        .function("loadFromBufferNamed", &FileHandle::loadFromBufferNamed)
+        .function("loadFromBufferLike", &FileHandle::loadFromBufferLike)
+        .function("loadPartialLike", &FileHandle::loadPartialLike)
+        .function("loadPartial", &FileHandle::loadPartial)
+        .function("loadPartialNamed", &FileHandle::loadPartialNamed)
         .function("isValid", &FileHandle::isValid)
-        .function("save", &FileHandle::save)
         .function("saveWithId3Options", &FileHandle::saveWithId3Options)
+        .function("invalidate", &FileHandle::invalidate)
         .function("getFormat", &FileHandle::getFormat)
         .function("getProperties", &FileHandle::getProperties)
         .function("setProperties", &FileHandle::setProperties)
+        .function("lastWriteChanged", &FileHandle::lastWriteChanged)
         .function("getProperty", &FileHandle::getProperty)
-        .function("setProperty", &FileHandle::setProperty)
-        .function("writeComment", &FileHandle::writeComment)
         .function("isMP4", &FileHandle::isMP4)
         .function("getMP4Item", &FileHandle::getMP4Item)
         .function("setMP4Item", &FileHandle::setMP4Item)
         .function("removeMP4Item", &FileHandle::removeMP4Item)
-        .function("hasMP4Item", &FileHandle::hasMP4Item)
-        .function("applyMP4AtomEdit", &FileHandle::applyMP4AtomEdit)
-        .function("applyMP4PropertyFields", &FileHandle::applyMP4PropertyFields)
-        .function("getMP4AtomPropertyMap", &FileHandle::getMP4AtomPropertyMap)
+        .function("applyMP4AtomEdits", &FileHandle::applyMP4AtomEdits)
         .function("getMP4FreeformItems", &FileHandle::getMP4FreeformItems)
-        .function("getTag", &FileHandle::getTag)
         .function("getAudioProperties", &FileHandle::getAudioProperties)
         .function("getBuffer", &FileHandle::getBuffer)
+        .function("getBufferSize", &FileHandle::getBufferSize)
         .function("getPictures", &FileHandle::getPictures)
         .function("setPictures", &FileHandle::setPictures)
         .function("addPicture", &FileHandle::addPicture)
+        .function("replacePictureByType", &FileHandle::replacePictureByType)
         .function("removePictures", &FileHandle::removePictures)
         .function("getChapters", &FileHandle::getChapters)
         .function("setChapters", &FileHandle::setChapters)
@@ -2304,26 +1291,9 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("setId3v2Frames", &FileHandle::setId3v2Frames)
         .function("removeId3v2Frames", &FileHandle::removeId3v2Frames)
         .function("hasId3Tags", &FileHandle::hasId3Tags)
+        .function("holds", &FileHandle::holds)
         .function("stripId3Tags", &FileHandle::stripId3Tags)
         .function("destroy", &FileHandle::destroy);
-    
-    // TagWrapper class
-    class_<TagWrapper>("TagWrapper")
-        .constructor<>()
-        .function("title", &TagWrapper::title)
-        .function("artist", &TagWrapper::artist)
-        .function("album", &TagWrapper::album)
-        .function("comment", &TagWrapper::comment)
-        .function("genre", &TagWrapper::genre)
-        .function("year", &TagWrapper::year)
-        .function("track", &TagWrapper::track)
-        .function("setTitle", &TagWrapper::setTitle)
-        .function("setArtist", &TagWrapper::setArtist)
-        .function("setAlbum", &TagWrapper::setAlbum)
-        .function("setComment", &TagWrapper::setComment)
-        .function("setGenre", &TagWrapper::setGenre)
-        .function("setYear", &TagWrapper::setYear)
-        .function("setTrack", &TagWrapper::setTrack);
     
     // AudioPropertiesWrapper class
     class_<AudioPropertiesWrapper>("AudioPropertiesWrapper")
@@ -2361,6 +1331,14 @@ EMSCRIPTEN_BINDINGS(taglib) {
     function("createFileHandle", +[]() -> FileHandle* {
         return new FileHandle();
     }, allow_raw_pointers());
+
+    // The table of each field's spellings, as tl_set_property_spellings takes it.
+    function("setPropertySpellings", +[](const val& table) -> bool {
+        const std::vector<char> bytes = copyJsBytes(table);
+        return taglib_wasm::set_property_spellings(
+                   reinterpret_cast<const uint8_t*>(bytes.data()),
+                   bytes.size()) == TL_SUCCESS;
+    });
 
     // Version information
     function("getVersion", +[]() -> std::string {

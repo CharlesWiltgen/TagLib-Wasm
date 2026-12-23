@@ -14,7 +14,8 @@
  * `import("…")` and `new URL("…", import.meta.url)`), skips bare and `node:`
  * specifiers, and requires each one to resolve as `spec`, `spec + ".js"` or
  * `spec + "/index.js"`. A surviving `.ts` specifier is reported too: nothing may
- * import TypeScript from the published tree.
+ * import TypeScript from the published tree. The single-file browser bundles
+ * may not import any bare specifier at all: they are served as they are.
  *
  * Usage: node scripts/check-dist-resolution.mjs [dir]   (default: dist)
  */
@@ -70,11 +71,17 @@ const KNOWN_UNRESOLVED = [
 // template literals whenever minification runs, as in
 // `import(`./taglib-wrapper.js`)`. A ["']-only class walked straight past
 // those references while the gate still reported OK (taglib-yeqp).
-const FROM_RE = /\bfrom\s*["'`]([^"'`]+)["'`]/g;
+//
+// A specifier has no space, comma or brace, so the word "from" at the end of a
+// message, with the code up to the next string behind it, is none.
+const FROM_RE = /\bfrom\s*["'`]([^"'`\s,;(){}]+)["'`]/g;
 const SIDE_RE = /\bimport\s*["'`]([^"'`]+)["'`]/g;
 const DYN_RE = /\bimport\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
 const URL_RE =
   /new\s+URL\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/g;
+
+/** The single-file browser bundles (vite.config.ts browser-* configs). */
+const SELF_CONTAINED = /^(index|simple|web)\.browser\.js$/;
 
 const files = [];
 (function walk(dir) {
@@ -121,6 +128,27 @@ for (const file of files) {
     let match;
     while ((match = re.exec(source)) !== null) {
       const spec = match[1];
+      // A computed specifier (a minifier may interpolate a template literal,
+      // as in import(`./x/${name}.js`)) cannot be resolved statically.
+      const computed = spec.includes("${");
+      // Its fixed start says whether it is a path: in a self-contained
+      // bundle, only a computed path may pass; a computed package name
+      // (`pkg/${x}`) or a bare interpolation (`${base}/x.js`) fails closed.
+      const fixedStart = computed ? spec.slice(0, spec.indexOf("${")) : spec;
+      // The single-file browser bundles are served as they are (a CDN URL,
+      // examples/browser/smoke.html), with no bundler to resolve a package
+      // name, so they must carry every dependency inline.
+      if (
+        SELF_CONTAINED.test(rel) &&
+        !fixedStart.startsWith("./") &&
+        !fixedStart.startsWith("../") &&
+        !fixedStart.startsWith("/")
+      ) {
+        problems.push(
+          `${rel}: bare ${kind} "${spec}" in a self-contained browser bundle (bundle it in vite.config.ts)`,
+        );
+        continue;
+      }
       if (!spec.startsWith(".")) continue;
       references++;
       if (exempt(rel, spec)) {
@@ -143,10 +171,9 @@ for (const file of files) {
         );
         continue;
       }
-      // A computed specifier (a minifier may interpolate a template literal,
-      // as in import(`./x/${name}.js`)) cannot be resolved statically; skip
-      // only the on-disk check — the build/ and .ts rules above still applied.
-      if (spec.includes("${")) continue;
+      // A computed specifier cannot be resolved statically; skip only the
+      // on-disk check — the build/ and .ts rules above still applied.
+      if (computed) continue;
       if (!resolveTarget(file, spec)) {
         problems.push(`${rel}: ${kind} "${spec}" does not resolve`);
       }

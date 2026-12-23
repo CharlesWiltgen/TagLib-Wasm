@@ -5,6 +5,7 @@
  * (real filesystem syscalls) instead of loading entire files into buffers.
  */
 
+import { basicTagFromProperties } from "../src/utils/basic-tag.ts";
 import { describe, expect, it } from "vite-plus/test";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,19 +13,19 @@ import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { join, resolve } from "node:path";
 import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
-import { decodeTagData } from "../src/msgpack/decoder.ts";
-import { encodeTagData } from "../src/msgpack/encoder.ts";
+import { remapKeysFromTagLib } from "../src/constants/properties.ts";
+import { decodeMessagePack } from "../src/msgpack/decoder.ts";
 import type { ExtendedTag } from "../src/types.ts";
 
 type RawTag = Record<string, unknown>;
 import {
   fileExists,
   FORMAT_FILES,
+  readTagsFromWasm,
   readTagsViaBuffer,
   readTagsViaPath,
   writeTagsWasi,
 } from "./wasi-test-helpers.ts";
-import { readTagsFromWasm } from "../src/runtime/wasi-adapter/wasm-io.ts";
 
 const PROJECT_ROOT = resolve(process.cwd());
 const TEST_FILES_DIR = resolve(PROJECT_ROOT, "tests/test-files");
@@ -93,11 +94,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/test/nonexistent.mp3");
-    const outSizePtr = arena.allocUint32();
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
 
-    const resultPtr = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-
-    expect(resultPtr, "Should return NULL for missing file").toStrictEqual(0);
+    expect(handle, "Should return 0 for missing file").toStrictEqual(0);
   });
 
   it("should reject paths outside preopens", async () => {
@@ -108,11 +107,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
 
     using arena = new WasmArena(wasi);
     const pathAlloc = arena.allocString("/etc/passwd");
-    const outSizePtr = arena.allocUint32();
+    const handle = wasi.tl_live_open_path(pathAlloc.ptr);
 
-    const resultPtr = wasi.tl_read_tags(pathAlloc.ptr, 0, 0, outSizePtr.ptr);
-
-    expect(resultPtr, "Should reject paths outside preopens").toStrictEqual(0);
+    expect(handle, "Should reject paths outside preopens").toStrictEqual(0);
   });
 
   it("should write tags via path and read them back", async () => {
@@ -127,57 +124,20 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         preopens: { "/tmp": tempDir },
       });
 
-      // Write new tags
-      {
-        using arena = new WasmArena(wasi);
-        const pathAlloc = arena.allocString("/tmp/test-write.flac");
-        const tags = { title: "New Title" } as unknown as ExtendedTag;
-        const tagBytes = encodeTagData(tags);
-        const tagBuf = arena.allocBuffer(tagBytes);
-        const outSizePtr = arena.allocUint32();
-
-        const result = wasi.tl_write_tags(
-          pathAlloc.ptr,
-          0,
-          0,
-          tagBuf.ptr,
-          tagBuf.size,
-          0,
-          outSizePtr.ptr,
-        );
-        expect(result, "Write should succeed (return 0)").toStrictEqual(0);
-      }
+      writeTagsWasi(wasi, "/tmp/test-write.flac", {
+        title: "New Title",
+      } as unknown as ExtendedTag);
 
       // Re-instantiate to read back (fresh file handles)
       using wasi2 = await loadWasiHost({
         wasmPath: WASM_PATH,
         preopens: { "/tmp": tempDir },
       });
-
-      // Read tags back and verify
-      {
-        using arena = new WasmArena(wasi2);
-        const pathAlloc = arena.allocString("/tmp/test-write.flac");
-        const outSizePtr = arena.allocUint32();
-
-        const resultPtr = wasi2.tl_read_tags(
-          pathAlloc.ptr,
-          0,
-          0,
-          outSizePtr.ptr,
-        );
-        expect(
-          resultPtr,
-          "Read-back should return valid pointer",
-        ).toBeGreaterThan(0);
-
-        const outSize = outSizePtr.readUint32();
-        const u8 = new Uint8Array(wasi2.memory.buffer);
-        const readTags = decodeTagData(
-          new Uint8Array(u8.slice(resultPtr, resultPtr + outSize)),
-        ) as unknown as RawTag;
-        expect(readTags.title).toStrictEqual("New Title");
-      }
+      const readTags = readTagsViaPath(
+        wasi2,
+        "/tmp/test-write.flac",
+      ) as unknown as RawTag;
+      expect(readTags.title).toStrictEqual("New Title");
     } finally {
       await rm(tempDir, { recursive: true });
     }
@@ -275,7 +235,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
     const tags = readTagsViaBuffer(wasi, fileData);
     // disc absent from kiss-snippet files
-    expect((tags as Record<string, unknown>).disc).toStrictEqual(undefined);
+    expect(tags.disc).toStrictEqual(undefined);
   });
 
   it("should decode BPM from WASI buffer path", async () => {
@@ -322,7 +282,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
   });
 
-  it("readTagsFromWasm should read tags via production code path", async () => {
+  it("the live projection reads tags via its ABI path", async () => {
     using wasi = await loadWasiHost({
       wasmPath: WASM_PATH,
       preopens: { "/test": TEST_FILES_DIR },
@@ -331,7 +291,9 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     const mp3Path = resolve(TEST_FILES_DIR, FORMAT_FILES.MP3.real);
     const audioData = new Uint8Array(await readFile(mp3Path));
     const msgpackData = readTagsFromWasm(wasi, audioData);
-    const tags = decodeTagData(msgpackData) as unknown as RawTag;
+    const tags = remapKeysFromTagLib(
+      decodeMessagePack<Record<string, unknown>>(msgpackData),
+    ) as unknown as RawTag;
 
     expect(tags.title).toStrictEqual("Kiss");
     expectDefined(tags.artist);
@@ -428,16 +390,15 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
     handle.loadFromBuffer(fileData);
 
-    handle.setTagData({ title: "Buffer Write Test" });
-    const saved = handle.save();
-    expect(saved, "save() should return true for buffer write").toStrictEqual(
-      true,
-    );
+    handle.setProperties({ TITLE: ["Buffer Write Test"] });
+    handle.save();
 
     // Re-read the modified buffer
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
-    expect(handle2.getTagData().title).toStrictEqual("Buffer Write Test");
+    expect(basicTagFromProperties(handle2.getProperties()).title).toStrictEqual(
+      "Buffer Write Test",
+    );
 
     handle2.destroy();
     handle.destroy();
@@ -458,8 +419,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setProperty("albumArtist", "Test Album Artist");
-    const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -486,8 +446,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setProperty("acoustidFingerprint", "AQADtNQYhYkYRcg");
-    const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -588,9 +547,8 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     );
     handle.loadFromBuffer(fileData);
 
-    handle.setTagData({ title: "Completely New Title For Byte Diff" });
-    const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    handle.setProperties({ TITLE: ["Completely New Title For Byte Diff"] });
+    handle.save();
 
     const outputBuffer = handle.getBuffer();
     const inputAndOutputDiffer =
@@ -623,13 +581,16 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
       ARTIST: ["Properties Artist"],
       ALBUMARTIST: ["VA"],
     });
-    const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
-    expect(handle2.getTagData().title).toStrictEqual("Properties Title");
-    expect(handle2.getTagData().artist).toStrictEqual("Properties Artist");
+    expect(basicTagFromProperties(handle2.getProperties()).title).toStrictEqual(
+      "Properties Title",
+    );
+    expect(
+      basicTagFromProperties(handle2.getProperties()).artist,
+    ).toStrictEqual("Properties Artist");
     expect(handle2.getProperty("ALBUMARTIST")).toStrictEqual("VA");
     const props = handle2.getProperties();
     expect(props["TITLE"]).toStrictEqual(["Properties Title"]);
@@ -839,8 +800,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         description: "Front Cover",
       },
     ]);
-    const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -938,8 +898,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.8, email: "", counter: 0 }]);
-    const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -977,8 +936,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
         counter: 42,
       },
     ]);
-    const saved = handle.save();
-    expect(saved, "save() should succeed").toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -1012,7 +970,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.6 }]);
-    expect(handle.save()).toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());
@@ -1042,7 +1000,7 @@ describe.skipIf(!HAS_WASM)("WASI Host - In-Process Filesystem", () => {
     handle.loadFromBuffer(fileData);
 
     handle.setRatings([{ rating: 0.9 }]);
-    expect(handle.save()).toStrictEqual(true);
+    handle.save();
 
     const handle2 = new WasiFileHandle(wasi);
     handle2.loadFromBuffer(handle.getBuffer());

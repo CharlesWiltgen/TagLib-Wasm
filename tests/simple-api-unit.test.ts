@@ -26,7 +26,6 @@ import {
   replacePictureByType,
   setBufferMode,
 } from "../src/simple/index.ts";
-import { FileOperationError } from "../src/errors.ts";
 import type { Picture, PictureType } from "../src/types.ts";
 import { readFileData } from "../src/utils/file.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -346,7 +345,7 @@ describe("readMetadata", () => {
     }
   });
 
-  it("should throw InvalidFormatError for invalid data", async () => {
+  it("should throw INVALID_FORMAT for invalid data", async () => {
     let threw = false;
     try {
       await readMetadata(new Uint8Array([0, 0, 0, 0]));
@@ -600,10 +599,12 @@ describe("replacePictureByType", () => {
 describe("applyTags", () => {
   it("should apply tag changes and return modified buffer", async () => {
     const mp3 = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const result = await applyTags(new Uint8Array(mp3), {
-      title: "New Title",
-      artist: "New Artist",
-    });
+    const result = (
+      await applyTags(new Uint8Array(mp3), {
+        title: "New Title",
+        artist: "New Artist",
+      })
+    ).bytes;
     expect(result instanceof Uint8Array).toStrictEqual(true);
 
     const tags = await readTags(result);
@@ -710,14 +711,14 @@ describe("readPropertiesBatch error handling", () => {
 });
 
 describe("applyTagsToFile error handling", () => {
-  it("should throw FileOperationError for non-string input", async () => {
+  it("should throw a coded error for non-string input", async () => {
     await expectRejects(
       () =>
         applyTagsToFile(new Uint8Array([1]) as unknown as string, {
           title: "test",
         }),
-      FileOperationError,
-      "applyTagsToFile requires a file path string",
+      "INVALID_ARGUMENT",
+      "takes the path of a file",
     );
   });
 });

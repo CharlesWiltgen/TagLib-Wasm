@@ -97,6 +97,18 @@ describe("folder-api", () => {
     expect(result.items.every((i) => i.status === "ok")).toStrictEqual(true);
   });
 
+  it("scanFolder - an error of the progress callback is no error of a file", async () => {
+    const mine = new RangeError("mine");
+    await expect(
+      scanFolder(TEST_FILES_DIR, {
+        maxFiles: 2,
+        onProgress: (processed) => {
+          if (processed === 1) throw mine;
+        },
+      }),
+    ).rejects.toBe(mine);
+  });
+
   it("scanFolder - handles errors gracefully", async () => {
     // Create a temporary directory with an invalid file
     const tempDir = await mkdtemp(join(tmpdir(), "taglib-"));

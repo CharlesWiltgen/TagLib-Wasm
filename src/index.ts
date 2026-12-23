@@ -26,7 +26,7 @@
  * const tags = await readTags("song.mp3");
  * console.log(tags.artist);
  *
- * const modified = await applyTags("song.mp3", {
+ * const { bytes: modified } = await applyTags("song.mp3", {
  *   artist: "New Artist",
  *   album: "New Album"
  * });
@@ -44,25 +44,15 @@ export type { MutableTag } from "./taglib.ts";
 export { isNamedAudioInput } from "./types/audio-formats.ts";
 
 // Error types
-export {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  MemoryError,
-  MetadataError,
-  SUPPORTED_FORMATS,
-  TagLibError,
-  TagLibInitializationError,
-  UnsupportedFormatError,
+export { isTagLibError, SUPPORTED_FORMATS, TagLibError } from "./errors.ts";
+export type {
+  SaveRefusal,
+  SerializedTagLibError,
+  TagLibErrorCategory,
+  TagLibErrorCode,
+  TagLibErrorDetails,
+  TagLibErrorOf,
 } from "./errors.ts";
-export type { TagLibErrorCode } from "./errors.ts";
 
 // Deno compile support
 export {
@@ -100,6 +90,7 @@ export {
   replacePictureByType,
   setBufferMode,
 } from "./simple/index.ts";
+export type { AppliedTags } from "./simple/index.ts";
 export type {
   ChecksumAlgorithm,
   ChecksumSource,
@@ -133,6 +124,7 @@ export {
   loadPictureFromFile,
   savePictureToFile,
 } from "./file-utils/index.ts";
+export type { ExportedPicture } from "./file-utils/index.ts";
 
 // Folder/batch operations
 export {
@@ -194,6 +186,9 @@ export type {
   OpenOptions,
   Picture,
   PictureType,
+  PropertyInput,
+  PropertyWriteOptions,
+  TagWriteResult,
   PropertyMap,
   SetChaptersOptions,
   SyltType,

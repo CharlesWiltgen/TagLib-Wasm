@@ -1,9 +1,20 @@
 /**
  * @fileoverview Filesystem provider interface for runtime-agnostic WASI host
  *
- * Abstracts the 6 file operations needed by WASI syscalls so that
+ * Abstracts the file operations needed by WASI syscalls so that
  * Deno, Node.js, and Bun can all use seek-based I/O.
  */
+
+import type { FileIdentity } from "../utils/file-identity.ts";
+
+/** A host file descriptor opened for the guest, with both generations. */
+export type OpenedFileIdentity = {
+  readonly path: string;
+  /** Descriptor generation sampled when the host opened it. */
+  readonly identity?: FileIdentity;
+  /** Descriptor generation now; undefined once it is closed. */
+  readonly currentIdentity: () => FileIdentity | undefined;
+};
 
 export type WasiFileHandle = {
   readSync(target: Uint8Array): number | null;
@@ -11,6 +22,8 @@ export type WasiFileHandle = {
   seekSync(offset: number, whence: 0 | 1 | 2): number;
   truncateSync(size: number): void;
   close(): void;
+  /** The live descriptor's current generation, when reportable. */
+  identity(): FileIdentity | undefined;
 };
 
 export type WasiOpenOptions = {
@@ -23,5 +36,4 @@ export type WasiOpenOptions = {
 export type FileSystemProvider = {
   openSync(path: string, options: WasiOpenOptions): WasiFileHandle;
   readFile(path: string): Promise<Uint8Array>;
-  isNotFoundError(error: unknown): boolean;
 };

@@ -9,12 +9,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      skip_wasi:
-        description: "Skip WASI build"
-        required: false
-        default: false
-        type: boolean
 
 # Least privilege: every job here reads the repository (checkout, artifacts) and
 # writes only to the step summary. Review finding SEC-03.
@@ -77,11 +71,11 @@ jobs:
         # dist/ is gitignored, so a fresh checkout has none, and three modules
         # import the Emscripten glue from dist/taglib-wrapper.js — `tsc` then
         # fails with TS2307 before any build has run (measured: the identical
-        # three errors with dist/ hidden, green after `pnpm run build:copy-wasm`).
-        # Same class of fix as the parity-test step in the `test` job, which
-        # materializes the committed WASI binary for the same reason. The
-        # pre-migration lint job used `deno check`, which did not need it.
-        run: pnpm run build:copy-wasm
+        # three errors with dist/ hidden, green after `pnpm run build:copy-glue`).
+        # Same class of fix as the WASI binary the `test` job downloads for the
+        # same reason. The pre-migration lint job used `deno check`, which did
+        # not need it.
+        run: pnpm run build:copy-glue
 
       - name: Type check
         # tsconfig.check.json is tests-inclusive: tsconfig.json excludes tests
@@ -159,12 +153,12 @@ jobs:
         run: pnpm run knip && pnpm run knip:strict
 
       - name: Verify toolchain pins agree across files
-        # The wasm reference checks byte-compare fresh builds against the
-        # committed binaries, so a toolchain bump that misses one pin (three
-        # workflow files + build/setup-dev-env.sh for emsdk; ci.yml and
-        # wasi-reference.yml + setup scripts for wasi-sdk/binaryen) reds a
-        # check with a confusing "binary is stale" error. This fails fast at
-        # the pins instead; also runs in the local check:all gate.
+        # The Emscripten check byte-compares a fresh build against the
+        # committed binary, and every WASI build (ci.yml, sonarcloud.yml and
+        # the publish workflow) must use the same SDK/binaryen, so a toolchain
+        # bump that misses one pin reds a check with a confusing "stale
+        # binary" or "different bytes" error. This fails fast at the pins
+        # instead; also runs in the local check:all gate.
         run: bash scripts/check-toolchain-pins.sh
 
   api-report:
@@ -206,8 +200,9 @@ jobs:
           done
 
   bundle:
-    name: Bundle (fast)
+    name: Bundle
     runs-on: ubuntu-24.04
+    needs: build-wasi
     steps:
       - uses: actions/checkout@v7
 
@@ -227,7 +222,22 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      # Bundle the TS entry points through `vp pack` (seconds, no Emscripten/WASI).
+      - name: Download the WASI binary
+        # postbuild copies build/*.wasm into dist/, and the emitted-tree
+        # resolution walker requires dist/taglib-wasi.wasm to exist. The binary
+        # is a build artifact now (never committed), so take build-wasi's copy.
+        uses: actions/download-artifact@v8
+        with:
+          name: wasi-build
+          path: wasi-build
+
+      - name: Materialize build/taglib-wasi.wasm
+        run: |
+          set -euo pipefail
+          test -f wasi-build/taglib-wasi.wasm
+          cp wasi-build/taglib-wasi.wasm build/taglib-wasi.wasm
+
+      # Bundle the TS entry points through `vp pack` (no Emscripten build here).
       # Use `pnpm run build:js`, NOT `pnpm run build:ts`: build:ts also runs `tsc`,
       # which fails in a fresh checkout because dist/taglib-wrapper.js (a
       # wasm-build artifact) is absent. The pack configs externalize that wrapper
@@ -271,12 +281,20 @@ jobs:
         with:
           submodules: recursive
 
+      - name: Install zlib
+        # The script links the drift tests against a native build of lib/taglib.
+        run: sudo apt-get install -y zlib1g-dev
+
       - name: Run C++ unit tests
         run: bash tests/run-capi-tests.sh
 
   build-embind:
     name: Build (Embind)
     runs-on: ubuntu-24.04
+    # The WASI binary is not committed; this job consumes build-wasi's artifact
+    # so its smoke tests (and every downstream test job that downloads this
+    # job's artifact) exercise the same binary.
+    needs: build-wasi
     steps:
       - uses: actions/checkout@v7
         with:
@@ -297,6 +315,21 @@ jobs:
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+
+      - name: Download WASI artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: wasi-build
+          path: wasi-build
+
+      - name: Materialize build/taglib-wasi.wasm
+        # The loader and the smoke scripts read build/taglib-wasi.wasm; the
+        # artifact above is the only copy (it is never committed).
+        run: |
+          set -euo pipefail
+          test -f wasi-build/taglib-wasi.wasm
+          cp wasi-build/taglib-wasi.wasm build/taglib-wasi.wasm
+          ls -l build/taglib-wasi.wasm
 
       - name: Install Emscripten
         uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
@@ -326,8 +359,8 @@ jobs:
           echo "build/taglib-web.wasm and build/taglib-wrapper.js match the fresh build"
 
       # The gate above fails on exactly the state a toolchain bump starts in
-      # (committed bytes predate the new emsdk). Publish the fresh build as the
-      # reference to commit, mirroring the wasi-reference workflow.
+      # (committed bytes predate the new emsdk). Publish the fresh build so the
+      # updated artifacts can be committed.
       - name: Upload fresh Emscripten binaries (reference for the committed copy)
         if: failure()
         uses: actions/upload-artifact@v7
@@ -350,11 +383,7 @@ jobs:
         run: pnpm exec tsx scripts/smoke-wasi.ts
 
       - name: Copy WASM files to dist
-        run: |
-          mkdir -p dist
-          cp build/taglib-web.wasm dist/
-          cp build/taglib-wrapper.js dist/
-          cp build/taglib-wrapper.d.ts dist/
+        run: pnpm run build:copy-wasm
 
       - name: Build TypeScript
         run: pnpm run build:ts
@@ -377,21 +406,25 @@ jobs:
           path: |
             dist/
             build/taglib-web.wasm
+            build/taglib-wasi.wasm
             build/taglib-wrapper.js
             build/taglib-wrapper.d.ts
           retention-days: 1
 
   build-wasi:
     name: Build (WASI)
+    # Producer of build/taglib-wasi.wasm for the whole workflow: the binary is
+    # not committed (wasi-sdk's prebuilt libc++ archives embed the builder's
+    # absolute paths, so only a CI/Linux build is valid; taglib-yk7j). Jobs
+    # that run tests or assemble a package download the `wasi-build` artifact.
     runs-on: ubuntu-24.04
-    if: ${{ !inputs.skip_wasi }}
     env:
       # Single source for the SDK version in this job: cache path/key and the
       # setup step below all read it, so a bump edits one line (the
       # scripts/check-toolchain-pins.sh guard keeps it in sync with the other
-      # files that pin wasi-sdk).
-      # Quoted on purpose: unquoted, 33.0 parses as a YAML float and the
-      # runner stringifies it to "33", which breaks the download URL.
+      # files that pin wasi-sdk, including the publish workflow).
+      # Quoted on purpose: unquoted, 34.0 parses as a YAML float and the
+      # runner stringifies it to "34", which breaks the download URL.
       WASI_VERSION: "34.0"
     steps:
       - uses: actions/checkout@v7
@@ -440,10 +473,10 @@ jobs:
 
       - name: Install wasm-opt (binaryen) and ninja
         # binaryen is pinned at 132.0.0 — the newest npm release — for the
-        # WASI step's --strip-debug, so the WASI rebuild is byte-deterministic
-        # and the freshness compare below is meaningful (taglib-peml). It does
-        # not track emsdk's vendored Binaryen: the WASI build never invokes
-        # emcc, and no npm binaryen newer than 132.0.0 exists.
+        # WASI step's --strip-debug, keeping the tested bytes consistent with
+        # what the publish workflow ships. It does not track emsdk's vendored
+        # Binaryen: the WASI build never invokes emcc, and no npm binaryen newer
+        # than 132.0.0 exists.
         #
         # npm is the installer for global CLI tools (its global bin dir is on
         # PATH on every runner, and pnpm's is not); project dependencies are
@@ -477,25 +510,21 @@ jobs:
           printf '#!/bin/bash\nexport WASI_SDK_PATH="%s"\nexport PATH="$WASI_SDK_PATH/bin:$PATH"\necho "WASI SDK environment configured"\n' "$WASI_SDK_PATH" > build/wasi-env.sh
           ./build/build-wasi.sh
 
-      # The committed-reference comparison lives in wasi-reference.yml: it runs
-      # on demand (workflow_dispatch) and as the hard pre-publish gate (mode:
-      # check). Keeping it out of this job means a source push tests the freshly
-      # built binary without waiting for a second binary-refresh commit.
-      # build/taglib-wasi.wasm is still the reference the main test job and the
-      # publish workflow ship; the publish gate proves it matches this source.
+      # There is no committed WASI binary to compare against. This artifact is
+      # the only copy: every job that needs the binary downloads it, and the
+      # publish workflow builds its own from the release commit for the package
+      # it ships.
 
       - name: Verify WASI artifacts
         run: |
-          ls -lah dist/wasi/
-          file dist/wasi/taglib-wasi.wasm
-          wc -c dist/wasi/taglib-wasi.wasm
+          file build/taglib-wasi.wasm
+          wc -c build/taglib-wasi.wasm
 
       - name: Upload WASI artifacts
         uses: actions/upload-artifact@v7
         with:
           name: wasi-build
-          path: |
-            dist/wasi/
+          path: build/taglib-wasi.wasm
           retention-days: 1
 
   # Windows is deliberately not in this matrix: the 2x-priced Windows leg cost
@@ -577,23 +606,17 @@ jobs:
         uses: actions/download-artifact@v8
         with:
           name: wasi-build
-          path: dist/wasi
+          path: wasi-build
 
-      - name: Test the freshly built binary, not the committed one
+      - name: Test the freshly built binary
         # The loader reads build/taglib-wasi.wasm (src/runtime/wasi-host-loader.ts,
-        # src/runtime/unified-loader/module-loading.ts). Without this copy the job
-        # downloaded the artifact and then tested the committed binary anyway,
-        # so what build-wasi compiled was never executed — only size-reported.
-        #
-        # The committed binary still gets exercised: the main `test` job runs the
-        # full suite, which defaults to the WASI backend. So `test` covers the
-        # reference copy and this job covers what current source produces; the
-        # publish gate (wasi-reference.yml, mode: check) proves the two match
-        # before anything ships.
+        # src/runtime/unified-loader/module-loading.ts). This job deliberately
+        # exercises the artifact build-wasi produced from the current source, so
+        # a compile or link regression fails here rather than at publish.
         run: |
           set -euo pipefail
-          test -f dist/wasi/taglib-wasi.wasm
-          cp dist/wasi/taglib-wasi.wasm build/taglib-wasi.wasm
+          test -f wasi-build/taglib-wasi.wasm
+          cp wasi-build/taglib-wasi.wasm build/taglib-wasi.wasm
           echo "Now testing freshly built WASI binary:"
           ls -l build/taglib-wasi.wasm
 

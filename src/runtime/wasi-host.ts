@@ -1,5 +1,13 @@
-import type { FileSystemProvider, WasiFileHandle } from "./wasi-fs-provider.ts";
+import { taglibError } from "../errors/base.ts";
+import type {
+  FileSystemProvider,
+  OpenedFileIdentity,
+  WasiFileHandle,
+} from "./wasi-fs-provider.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
 import { joinPath as join } from "../utils/path.ts";
+import { UTF8_DECODER } from "../utils/utf8.ts";
+import { isFileNotFound } from "../errors/file-error.ts";
 
 export interface WasiHostConfig {
   preopens: Record<string, string>;
@@ -11,6 +19,7 @@ export interface WasiHostConfig {
 const WASI_ESUCCESS = 0;
 const WASI_EBADF = 8;
 const WASI_EINVAL = 28;
+const WASI_EIO = 29;
 const WASI_ENOENT = 44;
 const WASI_ENOTCAPABLE = 76;
 const OFLAGS_CREAT = 1;
@@ -21,9 +30,28 @@ type FdEntry =
   | { type: "preopen"; realPath: string; virtualPath: string }
   | { type: "file"; file: WasiFileHandle; path: string };
 
-type WasiImports = Record<string, (...args: any[]) => number | void>;
+type OpenedFileTrace = {
+  readonly path: string;
+  readonly file: WasiFileHandle;
+  readonly identity?: FileIdentity;
+};
 
-export type WasiImportDisposable = WasiImports & { [Symbol.dispose](): void };
+function liveIdentity(file: WasiFileHandle): FileIdentity | undefined {
+  try {
+    return file.identity();
+  } catch {
+    return undefined;
+  }
+}
+
+type WasiImports = Record<string, (...args: any[]) => unknown>;
+
+export type WasiImportDisposable = WasiImports & {
+  resetOpenedFileTrace(): void;
+  takeOpenedFileIdentities(): OpenedFileIdentity[];
+  takeSystemError(): unknown;
+  [Symbol.dispose](): void;
+};
 
 export function createWasiImports(
   memory: { buffer: ArrayBuffer },
@@ -31,6 +59,14 @@ export function createWasiImports(
 ): WasiImportDisposable {
   const fds = new Map<number, FdEntry>();
   let nextFd = 3;
+  const openedFiles: OpenedFileTrace[] = [];
+  let systemError: unknown;
+
+  /** Keep the first error for takeSystemError(); the guest gets the number. */
+  function failed(error: unknown, errno: number): number {
+    systemError ??= error;
+    return errno;
+  }
 
   for (const [virtualPath, realPath] of Object.entries(config.preopens)) {
     fds.set(nextFd, { type: "preopen", realPath, virtualPath });
@@ -52,8 +88,10 @@ export function createWasiImports(
     if (dir?.type !== "preopen") return null;
 
     const { u8 } = getMemory();
-    const relPath = new TextDecoder().decode(
-      u8.slice(pathPtr, pathPtr + pathLen),
+    // A leading U+FEFF is part of the filename, never a BOM to strip: the
+    // host and guest must resolve the same distinct path.
+    const relPath = UTF8_DECODER.decode(
+      u8.subarray(pathPtr, pathPtr + pathLen),
     );
     const normalized = relPath.replaceAll("\\", "/");
     const segments = normalized.split("/");
@@ -100,8 +138,8 @@ export function createWasiImports(
       try {
         entry.file.truncateSync(Number(size));
         return WASI_ESUCCESS;
-      } catch {
-        return WASI_EINVAL;
+      } catch (error) {
+        return failed(error, WASI_EIO);
       }
     },
     fd_prestat_get: (fd: number, buf: number) => {
@@ -135,7 +173,12 @@ export function createWasiImports(
         const bufPtr = dv.getUint32(iovsPtr + i * 8, true);
         const bufLen = dv.getUint32(iovsPtr + i * 8 + 4, true);
         const target = u8.subarray(bufPtr, bufPtr + bufLen);
-        const n = entry.file.readSync(target);
+        let n: number | null;
+        try {
+          n = entry.file.readSync(target);
+        } catch (error) {
+          return failed(error, WASI_EIO);
+        }
         if (n === null) break;
         totalRead += n;
         if (n < bufLen) break;
@@ -181,7 +224,11 @@ export function createWasiImports(
         } else {
           const entry = fds.get(fd);
           if (entry?.type !== "file") return WASI_EBADF;
-          totalWritten += entry.file.writeSync(data);
+          try {
+            totalWritten += entry.file.writeSync(data);
+          } catch (error) {
+            return failed(error, WASI_EIO);
+          }
         }
       }
       dv.setUint32(nwrittenPtr, totalWritten, true);
@@ -201,6 +248,7 @@ export function createWasiImports(
     ) => {
       const realPath = resolvePath(dirFd, pathPtr, pathLen);
       if (!realPath) return WASI_ENOTCAPABLE;
+      let file: WasiFileHandle | undefined;
       try {
         const wantWrite =
           (_rightsBase & RIGHTS_FD_WRITE) !== 0n ||
@@ -211,15 +259,29 @@ export function createWasiImports(
           create: (oflags & OFLAGS_CREAT) !== 0,
           truncate: (oflags & OFLAGS_TRUNC) !== 0,
         };
-        const file = config.fs.openSync(realPath, options);
+        const opened = config.fs.openSync(realPath, options);
+        file = opened;
+        const identity = opened.identity();
         const fd = nextFd++;
-        fds.set(fd, { type: "file", file, path: realPath });
+        fds.set(fd, { type: "file", file: opened, path: realPath });
+        file = undefined;
+        openedFiles.push({
+          path: realPath,
+          file: opened,
+          ...(identity !== undefined ? { identity } : {}),
+        });
         const { dv } = getMemory();
         dv.setUint32(openedFdPtr, fd, true);
         return WASI_ESUCCESS;
       } catch (e) {
-        if (config.fs.isNotFoundError(e)) return WASI_ENOENT;
-        return WASI_EINVAL;
+        if (file !== undefined) {
+          try {
+            file.close();
+          } catch {
+            // The descriptor was already closed or never usable.
+          }
+        }
+        return failed(e, isFileNotFound(e) ? WASI_ENOENT : WASI_EIO);
       }
     },
 
@@ -242,7 +304,28 @@ export function createWasiImports(
       return WASI_ESUCCESS;
     },
     proc_exit: (code: number) => {
-      throw new Error(`WASI proc_exit called: code ${code}`);
+      throw taglibError(
+        "INTERNAL",
+        `The C++ code ended itself with code ${code}`,
+        {},
+      );
+    },
+    resetOpenedFileTrace: () => {
+      openedFiles.length = 0;
+    },
+    takeOpenedFileIdentities: () => {
+      const entries = openedFiles.map(({ path, file, identity }) => ({
+        path,
+        ...(identity !== undefined ? { identity } : {}),
+        currentIdentity: () => liveIdentity(file),
+      }));
+      openedFiles.length = 0;
+      return entries;
+    },
+    takeSystemError: () => {
+      const error = systemError;
+      systemError = undefined;
+      return error;
     },
     [Symbol.dispose]: () => {
       for (const [fd, entry] of fds) {

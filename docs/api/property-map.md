@@ -60,7 +60,10 @@ Object.values(PROPERTIES).forEach((prop) => {
 - Property keys use camelCase (e.g., "albumArtist", "replayGainTrackGain");
   `getProperty`/`setProperty`/`setProperties` also accept the ALL_CAPS TagLib
   wire names (e.g., "ALBUMARTIST")
-- Property values in `setProperties()` must be arrays of strings
+- Property values in `setProperties()` are arrays of strings, or a string for a
+  single value; anything else throws `INVALID_ARGUMENT`. A typed
+  boolean passed to `setProperty()` (for example `compilation`) is converted to
+  the canonical `"1"`/`"0"` wire string before dispatch on both backends
 - The `PROPERTIES` constant from `taglib-wasm` provides:
   - Type-safe property keys
   - Rich metadata including descriptions and supported formats
@@ -70,22 +73,73 @@ Object.values(PROPERTIES).forEach((prop) => {
   - `getAllPropertyKeys()` - Get all available property keys
   - `getPropertiesByFormat(format)` - Get properties supported by a format
 - For MP4-specific metadata, use the `setMP4Item()` method
-- **Values are returned verbatim.** `properties()` is the raw text surface, so a
-  `trackNumber` of `"03"` or `"3/12"` comes back exactly as stored rather than
-  normalised to `"3"`. Zero-padding, a `"n/total"` pair and any other formatting
-  the file uses are preserved, which is what lets a read-modify-write leave
-  untouched fields byte-identical.
+- **Text surface, not a byte view.** `properties()` reports TagLib's decoded
+  `PropertyMap` strings: plain text fields such as `trackNumber` `"03"` or
+  `"3/12"` round-trip where the container stores text, while MP4 `trkn` is a
+  binary int pair and normalizes `"03"` to `"3"`. A save
+  keeps the bytes of untouched fields in ID3v2.4 and M4A tags; an older ID3v2 tag is
+  written anew as 2.4, with the same contents.
+  `setProperties()` changes only the fields it names, on every format, and leaves the
+  others as they are, including MP4 typed or binary freeform atoms
+  such as an integer `BARCODE`.
+- **Every value is text, and none is empty.** `properties()` returns every
+  property that has a text value, and `getProperty()` always agrees with it. A
+  yes or no reads as `"1"` or `"0"` (an iTunes podcast flag is `"1"`), and a genre
+  number that has no name as the number (`"200"`), unless another tag of the file
+  has a genre with a name. A field that is empty, encrypted or not text doesn't
+  appear. For MP3, use `getId3v2Frames()` to find it; for MP4,
+  `getMP4FreeformItems()`. Nor does a custom ID3v2 text without a name (a `TXXX`
+  frame with no description), as a property is looked up by its name;
+  `getId3v2Frames("TXXX")` shows it, and `clearTags()` removes it. Pictures, ratings, lyrics and chapters have calls of
+  their own.
+- **Writing back what you read changes nothing.** Read a file, change one field
+  and write the whole map back: only that field is edited. Every other getter with a
+  setter treats an unchanged value the same way, in every format: `readTags()` with
+  `applyTags()` or `writeTagsBatch()`, `tag()`, pictures, ratings, lyrics, chapters.
+  An empty list is a removal: `setRatings([])` also deletes a rating that cannot be
+  read as a number.
+- **A file can hold a field in several tags.** You see one value, and an edit reaches
+  every tag that has the field. See
+  [Files with multiple tags](../concepts/files-with-multiple-tags.md).
+- **Empty removes.** `setProperties({ key: [] })`, `{ key: "" }`, `{ key: [""] }`,
+  `setProperty(key, "")` and `removeProperty(key)` all remove the property. An
+  empty string in a list with other values is left out. A read never returns an
+  empty value, so a map read from one file can be written to another without
+  clearing anything there.
 - **A combined pair is not split.** For a `trackNumber` of `"3/12"`,
   `properties()` reports the pair and does **not** synthesise a separate
   `totalTracks`. The typed surfaces do the narrowing instead — `readTags()`
   answers `trackNumber: "3/12"`, `track: 3` and `totalTracks: 12`, and
   `tag().track` answers `3`. Both backends behave identically here.
-- **MP4 freeform atom casing is preserved.** Apple's atoms are written as
-  `iTunNORM` and `iTunSMPB` rather than upper-cased, so other tools recognise
-  them, and a save does not leave a duplicate under a second spelling.
-- **Foreign freeform atoms are preserved.** An atom whose `mean` is not
-  `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) saves and reads back
-  under its own `mean` and exact name on both backends.
+- **A track or disc number and its total are one pair on every write
+  surface.** A bare number keeps the file's total (`"5"` over `"3/12"` is
+  `"5/12"`). `"n/t"` is one value, also
+  [across tags](../concepts/files-with-multiple-tags.md#track-and-disc-numbers). A
+  `totalTracks`/`totalDiscs` write
+  replaces the denominator, and removing the total drops it. ID3v2 and MP4
+  store the total inside `TRCK`/`TPOS` and `trkn`/`disk` (a total with no
+  number is `"0/t"`, and an alias spelling such as `TOTALTRACKS` is folded
+  too); Vorbis comments and APEv2 keep a separate
+  `TRACKTOTAL`/`DISCTOTAL` and update any slash-form number to match; a pair
+  written as `"n/t"` there replaces a different separate total. When one edit states a
+  pair and a different total (as a `readTags()` result with one field changed
+  does), the one that differs from the file wins, the total if both do. See
+  [TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
+- **MP4 freeform atom casing is exact-atom specific.** PropertyMap writes use
+  TagLib's canonical upper-cased freeform mapping (for example
+  `appleSoundCheck` writes `----:com.apple.iTunes:ITUNNORM`). Because TagLib
+  uppercases PropertyMap keys, a property write cannot rename, replace or
+  remove a pre-existing mixed-case twin such as `iTunNORM`: the uppercase atom
+  is written or removed while the mixed-case original survives, and may win
+  the next `properties()`/`getProperty()` read. When a specific atom name or
+  casing must be preserved, replaced or removed, use `setMP4Item()` /
+  `removeMP4Item()` or `setMP4FreeformItems()`, which address the exact
+  `mean`/`name` atom.
+- **Foreign freeform atoms live outside the PropertyMap.** An atom whose
+  `mean` is not `com.apple.iTunes` (e.g. `----:com.acme.tool:MyTag`) is not
+  exposed by `properties()` and cannot be addressed through `setProperties()`;
+  read and write it through `setMP4Item()` / `setMP4FreeformItems()`, and it
+  saves under its own `mean` and exact name on both backends.
 - See [Tag Constants](./tag-constants.md) for the complete PROPERTIES reference
 
 ## 📋 Format-Specific Storage Reference
@@ -94,8 +148,14 @@ Object.values(PROPERTIES).forEach((prop) => {
 
 | Field           | MP3 (ID3v2)                                             | FLAC/OGG (Vorbis)      | MP4/M4A (Atoms)                              |
 | --------------- | ------------------------------------------------------- | ---------------------- | -------------------------------------------- |
-| **Fingerprint** | `TXXX` frame with description: `"ACOUSTID FINGERPRINT"` | `ACOUSTID_FINGERPRINT` | `----:com.apple.iTunes:Acoustid Fingerprint` |
-| **AcoustID**    | `TXXX` frame with description: `"ACOUSTID ID"`          | `ACOUSTID_ID`          | `----:com.apple.iTunes:Acoustid Id`          |
+| **Fingerprint** | `TXXX` frame with description: `"ACOUSTID FINGERPRINT"` | `ACOUSTID_FINGERPRINT` | `----:com.apple.iTunes:ACOUSTID_FINGERPRINT` |
+| **AcoustID**    | `TXXX` frame with description: `"ACOUSTID ID"`          | `ACOUSTID_ID`          | `----:com.apple.iTunes:ACOUSTID_ID`          |
+
+TagLib's MP4 item factory does not explicitly map these AcoustID property
+keys, so ordinary PropertyMap writes use its uppercase-key freeform fallback
+shown above. When a mixed-case atom name such as
+`----:com.apple.iTunes:Acoustid Fingerprint` is required, use `setMP4Item()`
+or `setMP4FreeformItems()`.
 
 ### MusicBrainz Fields
 
@@ -131,15 +191,18 @@ prefer the typed names and let TagLib translate.
 
 ### Apple Fields
 
-Both are freeform atoms on MP4, written with Apple's exact casing.
+Both are freeform atoms on MP4. PropertyMap writes use TagLib's canonical
+upper-cased freeform fallback; use the exact-atom API for Apple's exact casing.
 
-| Field                | MP3 (ID3v2)                | FLAC/OGG (Vorbis) | MP4/M4A (Atoms)                  |
+| Field                | MP3 (ID3v2)                | FLAC/OGG (Vorbis) | MP4/M4A (PropertyMap atom)       |
 | -------------------- | -------------------------- | ----------------- | -------------------------------- |
-| **appleSoundCheck**  | `TXXX` frame: `"iTunNORM"` | `ITUNNORM`        | `----:com.apple.iTunes:iTunNORM` |
-| **appleGaplessInfo** | `TXXX` frame: `"iTunSMPB"` | `ITUNSMPB`        | `----:com.apple.iTunes:iTunSMPB` |
+| **appleSoundCheck**  | `TXXX` frame: `"iTunNORM"` | `ITUNNORM`        | `----:com.apple.iTunes:ITUNNORM` |
+| **appleGaplessInfo** | `TXXX` frame: `"iTunSMPB"` | `ITUNSMPB`        | `----:com.apple.iTunes:ITUNSMPB` |
 
 `appleSoundCheck` carries Sound Check volume-normalization data;
 `appleGaplessInfo` carries gapless-playback data (encoder delay and padding).
+Use `setMP4Item("----:com.apple.iTunes:iTunNORM", ...)` (and `iTunSMPB`) when
+another tool requires Apple's exact atom casing.
 
 ## 🚀 Usage Examples
 

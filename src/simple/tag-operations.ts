@@ -1,14 +1,23 @@
+import { editInTurn } from "../utils/save-destinations.ts";
 import type {
   AudioFileInput,
   AudioProperties,
   ExtendedTag,
   FileType,
   PropertyMap,
+  PropertyWriteOptions,
   TagInput,
+  TagWriteResult,
 } from "../types.ts";
-import { FileOperationError, MetadataError } from "../errors.ts";
+import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import { taglibError } from "../errors/base.ts";
 
+import { BaseAudioFileImpl } from "../taglib/audio-file-base.ts";
+import { carriesId3v2 } from "../taglib/id3v2-frames.ts";
 import { mergeTagUpdates, readExtendedTag } from "../utils/tag-mapping.ts";
+import { INTRINSIC_PROPERTIES } from "../utils/tag-mapping-shared.ts";
+import { bindPath, resolveAbsolutePath } from "../utils/file.ts";
 import { getTagLib } from "./config.ts";
 import {
   withAudioFile,
@@ -23,16 +32,22 @@ import {
  * @param options - Read options; `includeProperties` (wire keys) surfaces raw
  *   values in `extraProperties` (taglib-3s1f)
  * @returns Parsed tag fields including extended metadata from the audio file
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readTags(
   file: AudioFileInput,
   options: { includeProperties?: string[] } = {},
 ): Promise<ExtendedTag> {
-  return withAudioFile(file, (audioFile) =>
+  return withAudioFile(bindPath(file), (audioFile) =>
     readExtendedTag(audioFile, options.includeProperties),
   );
+}
+
+/** The edited file of {@link applyTags}, and what it could not take. */
+export interface AppliedTags extends TagWriteResult {
+  /** The whole audio file with the updated tags. */
+  bytes: Uint8Array;
 }
 
 /**
@@ -42,47 +57,73 @@ export async function readTags(
  * so the file on disk is left untouched. Use {@link applyTagsToFile} for an
  * in-place update.
  *
+ * The update is a property edit (`setProperties`): only the fields it names
+ * change. On MP4 a typed or binary freeform atom (an Apple-mean integer
+ * `BARCODE`) survives it; `removeMP4Item()` removes one.
+ *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param tags - Partial tag fields to merge with existing metadata
- * @returns Modified audio file contents with updated tags
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified metadata fails
+ * @param options - `strict`: throw instead when a field cannot be stored
+ * @returns The modified file, and the fields it cannot store
+ * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function applyTags(
   file: AudioFileInput,
   tags: Partial<TagInput>,
-): Promise<Uint8Array> {
-  return withAudioFileSave(file, (audioFile) => {
-    mergeTagUpdates(audioFile, tags);
+  options?: PropertyWriteOptions,
+): Promise<AppliedTags> {
+  let notStored: string[] = [];
+  const bytes = await withAudioFileSave(bindPath(file), (audioFile) => {
+    notStored = mergeTagUpdates(audioFile, tags, options);
   });
+  return { bytes, notStored };
 }
 
 /**
  * Writes metadata tag changes directly to an audio file on disk.
  *
+ * The update is a property edit (`setProperties`): only the fields it names
+ * change, and on MP4 a typed or binary freeform atom survives it.
+ *
  * @param file - File path string; the file is updated in place
  * @param tags - Partial tag fields to merge with existing metadata
- * @returns Resolves when the file has been written successfully
- * @throws {FileOperationError} If a non-string input is provided, saving fails, or the file write fails
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {EnvironmentError} If the runtime does not support filesystem write access
+ * @param options - `strict`: throw instead, and leave the file, when a field
+ *   cannot be stored
+ * @returns The fields that the file cannot store, once it has been written
+ * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} `ENVIRONMENT` if there is no file system
  */
 export async function applyTagsToFile(
   file: string,
   tags: Partial<TagInput>,
-): Promise<void> {
+  options?: PropertyWriteOptions,
+): Promise<TagWriteResult> {
   if (typeof file !== "string") {
-    throw new FileOperationError(
-      "save",
-      "applyTagsToFile requires a file path string to save changes",
+    throw invalidArgument(
+      "file",
+      "applyTagsToFile() takes the path of a file. Use applyTags() for data",
+      { operation: "applyTagsToFile" },
     );
   }
 
-  await withAudioFileSaveToFile(file, (audioFile) => {
-    mergeTagUpdates(audioFile, tags);
-  });
+  let notStored: string[] = [];
+  const bound = resolveAbsolutePath(file);
+  await editInTurn([bound], (destination) =>
+    withAudioFileSaveToFile(
+      bound,
+      (audioFile) => {
+        notStored = mergeTagUpdates(audioFile, tags, options);
+      },
+      destination,
+    ),
+  );
+  return { notStored };
 }
 
 /**
@@ -90,20 +131,20 @@ export async function applyTagsToFile(
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Audio codec properties for the file
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {MetadataError} If the file does not contain valid audio property data
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
 export async function readProperties(
   file: AudioFileInput,
 ): Promise<AudioProperties> {
-  return withAudioFile(file, (audioFile) => {
+  return withAudioFile(bindPath(file), (audioFile) => {
     const props = audioFile.audioProperties();
     if (!props) {
-      throw new MetadataError(
-        "read",
-        "File may not contain valid audio data",
-        "audioProperties",
+      throw taglibError(
+        "INVALID_FORMAT",
+        "It has no audio properties, so it may hold no audio",
+        {},
+        { operation: "readProperties" },
       );
     }
     return props;
@@ -118,8 +159,9 @@ export async function readProperties(
  */
 export async function isValidAudioFile(file: AudioFileInput): Promise<boolean> {
   try {
+    const bound = bindPath(file);
     const taglib = await getTagLib();
-    const audioFile = await taglib.open(file);
+    const audioFile = await taglib.open(bound);
     try {
       return audioFile.isValid();
     } finally {
@@ -135,13 +177,14 @@ export async function isValidAudioFile(file: AudioFileInput): Promise<boolean> {
  *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns The detected `FileType`, or `undefined` if the format cannot be determined
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
  */
 export async function readFormat(
   file: AudioFileInput,
 ): Promise<FileType | undefined> {
+  const bound = bindPath(file);
   const taglib = await getTagLib();
-  const audioFile = await taglib.open(file);
+  const audioFile = await taglib.open(bound);
   try {
     if (!audioFile.isValid()) {
       return undefined;
@@ -152,27 +195,54 @@ export async function readFormat(
   }
 }
 
+/** The name of an ID3v2 TXXX frame: its text up to the first zero, in its encoding. */
+function userTextName(data: Uint8Array): string {
+  const isBigEndian = data[0] === 2 || (data[0] === 1 && data[1] === 0xfe);
+  const wide = isBigEndian ? "utf-16be" : "utf-16le";
+  const encoding = ["latin1", wide, wide, "utf-8"][data[0]] ?? "latin1";
+  return new TextDecoder(encoding).decode(data.subarray(1)).split("\0")[0];
+}
+
 /**
- * Removes all metadata tags and pictures from an audio file and returns the stripped content.
+ * Removes the metadata this library handles from an audio file and returns the
+ * stripped content. What the file says about its own audio stays, such as Apple's
+ * gapless information (`iTunSMPB`), a FLAC's speaker layout and the undo data of mp3gain.
  *
  * The input is read, never written: a path is only where the bytes come from,
  * so the file on disk is left untouched.
  *
+ * Fields that only other programs understand, and what cannot be read, can stay;
+ * remove those with `removeId3v2Frames()`, `removeMP4Item()` or
+ * `setMP4FreeformItems()`.
+ *
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @returns Modified audio file contents with all tags and pictures cleared
- * @throws {TagLibInitializationError} If the Wasm module fails to initialize
- * @throws {InvalidFormatError} If the file is corrupted or in an unsupported format
- * @throws {FileOperationError} If saving the modified metadata fails
+ * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
+ * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
+ * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
 export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
-  return withAudioFileSave(file, (audioFile) => {
-    // Clear every writable text property. An empty value list removes the key on
-    // both backends, whose setProperties merges (taglib-nc5). properties()
-    // already excludes audio/derived props, structured fields, and lyrics, so
-    // only user-set text metadata is touched.
+  return withAudioFileSave(bindPath(file), (audioFile) => {
+    // Clear every writable property, one without text included. An empty value
+    // list removes the key on both backends, whose setProperties merges
+    // (taglib-nc5). The basic fields are removed even when unnamed: a read
+    // cannot name an encrypted title or an ID3v1 year of "0000".
     const cleared: PropertyMap = {};
-    for (const key of Object.keys(audioFile.properties())) cleared[key] = [];
+    for (const { key } of Object.values(BASIC_PROPERTIES)) cleared[key] = [];
+    for (const key of BaseAudioFileImpl.storedPropertyKeys(audioFile)) {
+      if (!INTRINSIC_PROPERTIES.includes(key)) cleared[key] = [];
+    }
     audioFile.setProperties(cleared);
+    // A TXXX without a description states no property, so none names it.
+    if (carriesId3v2(audioFile.getFormat())) {
+      const ofTheAudio = audioFile
+        .getId3v2Frames("TXXX")
+        .map(({ data }) => data)
+        .filter((data) =>
+          INTRINSIC_PROPERTIES.includes(userTextName(data).toUpperCase()),
+        );
+      audioFile.setId3v2Frames("TXXX", ofTheAudio);
+    }
 
     // Structured fields each have a dedicated accessor and never ride the text
     // PropertyMap. removePictures/setLyrics/setRatings are safe on any format;

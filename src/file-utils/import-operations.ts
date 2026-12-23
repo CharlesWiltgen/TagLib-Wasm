@@ -1,9 +1,22 @@
 import type { Picture, PictureType } from "../types.ts";
-import { applyCoverArt, replacePictureByType } from "../simple/index.ts";
-import { readFileData } from "../utils/file.ts";
+import { withAudioFileSaveToFile } from "../simple/with-audio-file.ts";
+import { editInTurn } from "../utils/save-destinations.ts";
+import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
+import {
+  readFileData,
+  requireFileIdentity,
+  resolveAbsolutePath,
+} from "../utils/file.ts";
 import { writeFileData } from "../utils/write.ts";
 import { detectMimeType } from "./mime-detection.ts";
 import { basename } from "../utils/path.ts";
+import type { AudioFile } from "../taglib/audio-file-interface.ts";
+
+type PictureImport = {
+  type: PictureType;
+  mimeType?: string | undefined;
+  description?: string | undefined;
+};
 
 /**
  * Import cover art from an image file to an audio file
@@ -30,11 +43,15 @@ export async function importCoverArt(
     description?: string;
   } = {},
 ): Promise<void> {
-  const imageData = await readFileData(imagePath);
-  const mimeType = detectMimeType(imagePath, options.mimeType);
-
-  const modifiedBuffer = await applyCoverArt(audioPath, imageData, mimeType);
-  await writeFileData(audioPath, modifiedBuffer);
+  const { mimeType } = options;
+  await importPicture(
+    audioPath,
+    imagePath,
+    { type: "FrontCover", description: "Front Cover", mimeType },
+    (audioFile, picture) => {
+      audioFile.setPictures([picture]);
+    },
+  );
 }
 
 /**
@@ -69,20 +86,43 @@ export async function importPictureWithType(
     description?: string;
   } = {},
 ): Promise<void> {
-  const imageData = await readFileData(imagePath);
-  const mimeType = detectMimeType(imagePath, options.mimeType);
+  // Native targeted replace preserves untouched entries' native fields
+  // (FLAC/Xiph geometry, depth, palette) instead of rebuilding from the
+  // lossy public picture projection.
+  await importPicture(
+    audioPath,
+    imagePath,
+    { ...options, type },
+    replaceAudioFilePictureByType,
+  );
+}
 
-  const picture: Picture = {
-    mimeType,
-    data: imageData,
-    type,
-    ...(options.description !== undefined
-      ? { description: options.description }
-      : {}),
-  };
-
-  const modifiedBuffer = await replacePictureByType(audioPath, picture);
-  await writeFileData(audioPath, modifiedBuffer);
+async function importPicture(
+  audioPath: string,
+  imagePath: string,
+  { mimeType, type, description }: PictureImport,
+  apply: (audioFile: AudioFile, picture: Picture) => void,
+): Promise<void> {
+  // Both are bound and noted before the first await, so neither can be swapped meanwhile.
+  // The audio file may not be there yet: an edit asked for before can be making it.
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const imageIdentity = requireFileIdentity(boundImage);
+  await editInTurn([boundAudio], async (destination) => {
+    const picture: Picture = {
+      data: await readFileData(boundImage, imageIdentity),
+      mimeType: detectMimeType(boundImage, mimeType),
+      type,
+      ...(description !== undefined ? { description } : {}),
+    };
+    await withAudioFileSaveToFile(
+      boundAudio,
+      (audioFile) => {
+        apply(audioFile, picture);
+      },
+      destination,
+    );
+  });
 }
 
 /**
@@ -109,8 +149,10 @@ export async function loadPictureFromFile(
     description?: string;
   } = {},
 ): Promise<Picture> {
-  const data = await readFileData(imagePath);
-  const mimeType = detectMimeType(imagePath, options.mimeType);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const imageIdentity = requireFileIdentity(boundImage);
+  const data = await readFileData(boundImage, imageIdentity);
+  const mimeType = detectMimeType(boundImage, options.mimeType);
 
   return {
     mimeType,
@@ -139,5 +181,5 @@ export async function savePictureToFile(
   picture: Picture,
   imagePath: string,
 ): Promise<void> {
-  await writeFileData(imagePath, picture.data);
+  await writeFileData(resolveAbsolutePath(imagePath), picture.data);
 }

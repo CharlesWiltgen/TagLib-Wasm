@@ -182,7 +182,9 @@ describe("TagLib.version()", () => {
   });
 
   it("should return 'unknown' TagLib version when module has no version method", () => {
-    const mockModule = {} as WasmModule;
+    const mockModule = {
+      createFileHandle: () => ({}),
+    } as unknown as WasmModule;
     const instance = new TagLib(mockModule);
     expect(
       instance.version().endsWith("(TagLib unknown)"),

@@ -12,7 +12,7 @@
  * console.log(tags.title, tags.artist);
  *
  * // Apply tags and get modified buffer
- * const modified = await applyTags(audioBuffer, {
+ * const { bytes: modified } = await applyTags(audioBuffer, {
  *   title: "New Title",
  *   artist: "New Artist"
  * });

@@ -145,8 +145,8 @@ function writeTagsBatch(
     tags?: Partial<TagInput>; // typed merge
     properties?: Record<string, string[]>; // raw WIRE-key map ([] removes)
   }>,
-  options?: BatchOptions,
-): Promise<BatchResult<void>>;
+  options?: BatchOptions & PropertyWriteOptions,
+): Promise<BatchResult<TagWriteResult>>;
 ```
 
 **Parameters:**
@@ -155,13 +155,23 @@ function writeTagsBatch(
   wire-key map with the same shape and rule as the Full API's `setProperties` —
   keys outside TagInput (e.g. `BARCODE`) ride here, and an empty array removes
   the key (true removal, no empty-string carrier). Both apply in one save. A
-  path may appear more than once (last update wins)
+  file may appear more than once, also under several names: its entries apply in
+  input order, each on top of the one before, whatever the `concurrency`. If
+  another program changes the file in between, the next entry fails and that
+  change is kept. Results are in input order; `onProgress` runs in completion
+  order. Each write changes only the fields it
+  names; every other field keeps its bytes, MP4 typed or binary freeform atoms
+  included
 - `options` - `BatchOptions`: `concurrency`, `continueOnError` (default:
-  `true`), `onProgress(processed, total, file)`, `signal`
+  `true`), `onProgress(processed, total, file)` (completion order), `signal`.
+  With `strict: true`, a file that cannot hold one of the fields is left as it is,
+  and its item is an error with the code `PROPERTY_NOT_STORED`
 
 **Returns:** Promise with per-file `ok`/`error` items in input order plus
-`duration`. A file that fails during its save may be left partially written
-(saves write in place); abort is honored between files, never mid-save.
+`duration`. An `ok` item has `data.notStored`, the fields that this file cannot
+hold. Each file is changed where it is, as by
+[`saveToFile()`](./index.md#savetofile). Abort is
+honored between files, never mid-save.
 
 **Example:**
 
@@ -191,7 +201,7 @@ The mutator-callback variant opens each file, applies `mutator(audioFile, path)`
 ```typescript
 function editTagsBatch(
   files: string[],
-  mutator: (audioFile: AudioFile, path: string) => void,
+  mutator: (audioFile: AudioFile, path: string) => unknown,
   options?: BatchOptions,
 ): Promise<BatchResult<void>>;
 ```
@@ -200,14 +210,13 @@ function editTagsBatch(
 
 - `files` - Paths on disk to open, mutate, and save in place
 - `mutator` - Called once per file with the open `AudioFile` and the `path` it
-  was opened from; changes are saved automatically after it returns. The pair is
+  was opened from. It may be async; changes are saved once it has finished. The pair is
   a per-invocation contract, so a precomputed per-path plan needs no order
   coupling (a one-argument mutator keeps working)
-- `options` - Same options as `writeTagsBatch()`
+- `options` - `BatchOptions`
 
-**Returns:** Same contract as `writeTagsBatch()` — per-file `ok`/`error` items
-in input order plus `duration`; a file that fails during its save may be left
-partially written.
+**Returns:** Promise with per-file `ok`/`error` items in input order plus `duration`. Each file is
+changed where it is, as by [`saveToFile()`](./index.md#savetofile).
 
 ### findDuplicates()
 
@@ -311,7 +320,7 @@ Results from a folder scan operation.
 ```typescript
 type FolderScanItem =
   | ({ status: "ok" } & AudioFileMetadata)
-  | { status: "error"; path: string; error: Error };
+  | { status: "error"; path: string; error: TagLibError };
 
 interface FolderScanResult {
   /** All scan results (check status to discriminate ok vs error) */

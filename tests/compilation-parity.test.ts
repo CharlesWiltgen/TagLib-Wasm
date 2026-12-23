@@ -28,6 +28,26 @@ const OTHER: Record<string, "wasi" | "emscripten"> = {
 };
 
 describe("COMPILATION boolean contract (taglib-c9b)", () => {
+  it("reads the words that other programs write, and no flag from any other text", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+    const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+    const read = ["yes", "TRUE", "No", "false", "maybe", "constructor"].map(
+      async (text) => {
+        using file = await taglib.open(src.slice());
+        file.setProperty("COMPILATION", text);
+        return readExtendedTag(file).compilation;
+      },
+    );
+    expect(await Promise.all(read)).toStrictEqual([
+      true,
+      true,
+      false,
+      false,
+      undefined,
+      undefined,
+    ]);
+  });
+
   for (const backend of BACKENDS) {
     for (const format of ["mp3", "flac", "m4a"] as const) {
       it(`${backend}: typed boolean and canonical '1'/'0' raw surface (${format})`, async () => {
@@ -75,22 +95,24 @@ describe("COMPILATION boolean contract (taglib-c9b)", () => {
         expect(file.getProperty("COMPILATION")).toStrictEqual(["1"]);
       });
 
-      it(`${backend}: literal 'true' COMPILATION reads as compilation=true (flac)`, async () => {
-        const taglib = await TagLib.initialize({ forceWasmType: backend });
-        const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      it.each(["true", " 1 "])(
+        `${backend}: COMPILATION '%s' reads as compilation=true (flac)`,
+        async (text) => {
+          const taglib = await TagLib.initialize({ forceWasmType: backend });
+          const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
 
-        // Non-canonical disk value: a tool wrote the literal string "true".
-        // The typed surface must agree across backends — WASI's shim
-        // canonicalizes to "1" at the wire, Emscripten's PropertyMap is
-        // verbatim ("true"), so the mapper accepts both spellings (taglib-c9b).
-        using written = await taglib.open(new Uint8Array(src));
-        written.setProperty("COMPILATION", "true");
-        written.save();
-        const buf = written.getFileBuffer();
+          // Non-canonical disk values, as other tools write them.
+          // Raw property transport is verbatim on both backends; the typed
+          // mapper accepts both spellings (taglib-c9b).
+          using written = await taglib.open(new Uint8Array(src));
+          written.setProperty("COMPILATION", text);
+          written.save();
+          const buf = written.getFileBuffer();
 
-        using file = await taglib.open(buf);
-        expect(readExtendedTag(file).compilation).toStrictEqual(true);
-      });
+          using file = await taglib.open(buf);
+          expect(readExtendedTag(file).compilation).toStrictEqual(true);
+        },
+      );
     }
   }
 });

@@ -36,10 +36,11 @@ type Backend = (typeof BACKENDS)[number];
 afterAll(cleanupTempFiles);
 
 /**
- * Formats grouped by how the shim treats their track field. The distinction is
- * NOT "text versus binary on disk" — ID3v2 TRCK is a text frame — but whether
- * `split_intpair_properties` / `merge_intpair_properties` reinterpret an
- * "n/total" value, which is what decides the expected `properties()` shape.
+ * Formats grouped by how their track field is stored. The distinction is NOT
+ * "text versus binary on disk" — ID3v2 TRCK is a text frame — but whether the
+ * format keeps "n/total" in one field (the combined form,
+ * src/capi/taglib_pair_totals.h), which decides the expected `properties()`
+ * shape.
  */
 
 /** Zero-padding survives verbatim, and so does "n/total": no int-pair handling. */
@@ -100,7 +101,8 @@ async function seedProperties(
       Object.keys(file.properties()).map((key) => [key, []]),
     );
     file.setProperties({ ...cleared, ...props });
-    file.save();
+    // Later steps patch the ID3v1 tag this makes.
+    file.save({ id3v1: "write" });
     const buf = file.getFileBuffer();
     await writeFile(path, buf);
   } finally {
@@ -271,7 +273,7 @@ describe("read-modify-write preserves an untouched raw track total", () => {
       try {
         await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
 
-        const out = await applyTags(path, { title: "Unrelated edit" });
+        const out = (await applyTags(path, { title: "Unrelated edit" })).bytes;
         await writeFile(path, out);
 
         for (const reader of BACKENDS) {
@@ -302,7 +304,7 @@ describe("readTags() preserves the raw track string", () => {
       );
       expect(tags.track, "numeric mirror still narrows").toStrictEqual(3);
 
-      await writeFile(path, await applyTags(path, tags));
+      await writeFile(path, (await applyTags(path, tags)).bytes);
 
       for (const reader of BACKENDS) {
         expect(
@@ -320,7 +322,7 @@ describe("readTags() preserves the raw track string", () => {
     try {
       await writeFile(
         path,
-        await applyTags(path, { track: 9, trackNumber: "3/12" }),
+        (await applyTags(path, { track: 9, trackNumber: "3/12" })).bytes,
       );
       expect(
         await readProperty("emscripten", path, "trackNumber"),
@@ -792,9 +794,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
   // `if(target->genre().isEmpty()) target->setGenre(source->genre())` then calls
   // setGenre(""), which is defined as removeFrames("TCON").
   //
-  // Asserted on the raw frame rather than properties().genre, because the two
-  // backends disagree about how to present a numeric genre -- Emscripten reports
-  // [""], WASI reports nothing -- and the loss under test is the frame itself.
+  // Asserted on the raw frame: the loss under test is the frame itself.
   //
   // Both backends now. WASI used to lose this frame by a second route
   // (taglib-yc1x): an empty-valued property was dropped at the msgpack boundary,
@@ -804,7 +804,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
   // asserts cross-backend agreement. The [wasi] instance is the guard: it fails
   // against the defect.
   for (const backend of BACKENDS) {
-    it(`keeps a numeric TCON across a no-op open+save [${backend}]`, async () => {
+    it(`keeps a numeric TCON across an unrelated edit [${backend}]`, async () => {
       const path = await tempCopy("mp3");
       try {
         await seedRawFrame(path, "TCON", "255");
@@ -820,6 +820,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
 
         const file = await taglibs[backend].open(path);
         try {
+          file.setProperty("composer", "Edited");
           file.save();
           await writeFile(path, file.getFileBuffer());
         } finally {
@@ -851,14 +852,12 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
         await seedRawFrame(path, "TRCK", "A1");
         const file = await taglibs[backend].open(path);
         try {
-          file.save();
+          file.save({ id3v1: "write" });
           await writeFile(path, file.getFileBuffer());
         } finally {
           file.dispose();
         }
 
-        // v2 -> v1: MPEG::File::save() creates and populates an ID3v1 tag on
-        // every save, and skipping duplication outright would silently stop it.
         const bytes = new Uint8Array(await readFile(path));
         expect(
           new TextDecoder().decode(
@@ -871,7 +870,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
       }
     });
 
-    it(`still fills an absent TRCK from the ID3v1 tag [${backend}]`, async () => {
+    it(`an edit fills no absent TRCK from the ID3v1 tag [${backend}]`, async () => {
       // v1 -> v2: the half that carries the defect still has a legitimate job,
       // and protecting a hidden TDRC on the same file must not cost it. A frame
       // that is genuinely ABSENT still has to be filled in from ID3v1.
@@ -907,16 +906,21 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
 
         const file = await taglibs[backend].open(path);
         try {
+          file.setProperty("composer", "Edited");
           file.save();
           await writeFile(path, file.getFileBuffer());
         } finally {
           file.dispose();
         }
 
-        expect(
+        // Shown from ID3v1, and copied nowhere.
+        const reread = await taglibs[backend].open(path);
+        const trackFrames = reread.getId3v2Frames("TRCK").length;
+        reread.dispose();
+        expect([
           await readProperty("emscripten", path, "trackNumber"),
-          `${backend} dropped the ID3v1 -> ID3v2 track fill-in`,
-        ).toStrictEqual(["5"]);
+          trackFrames,
+        ]).toStrictEqual([["5"], 0]);
 
         // And the ID3v1 tag still holds its own copy: the write must PRESERVE
         // the value, not move it. Reading it back by hand because properties()
@@ -958,7 +962,7 @@ describe("an MPEG save keeps a TRCK/TDRC that narrows to 0 (taglib-9m0w)", () =>
   }
 });
 
-describe("an empty value survives a save and is visible on both backends (taglib-yc1x)", () => {
+describe("an empty value survives a save on both backends (taglib-yc1x)", () => {
   // taglib-yc1x generalises past TCON: ANY ID3v2 frame whose PropertyMap
   // projection is empty was destroyed by a WASI save that changed nothing.
   // Measured on the reference library, the empty-valued keys that actually
@@ -973,10 +977,21 @@ describe("an empty value survives a save and is visible on both backends (taglib
       ["empty", ""],
       ["non-empty", "0123456789"],
     ] as const) {
-      it(`keeps an ${label} TXXX:BARCODE across a no-op open+save [${backend}]`, async () => {
+      it(`keeps an ${label} TXXX:BARCODE across an unrelated edit [${backend}]`, async () => {
         const path = await tempCopy("mp3");
         try {
-          await seedProperties(backend, path, { barcode: [seeded] });
+          // As a raw frame: a property write stores no empty value.
+          const seeding = await taglibs[backend].open(path);
+          try {
+            seeding.setId3v2Frames("TXXX", [
+              ...seeding.getId3v2Frames("TXXX").map((fr) => fr.data),
+              new TextEncoder().encode(`\u0003BARCODE\0${seeded}`),
+            ]);
+            seeding.save();
+            await writeFile(path, seeding.getFileBuffer());
+          } finally {
+            seeding.dispose();
+          }
 
           // Count the BARCODE frame specifically. The fixture already carries a
           // Copyright TXXX, so any assertion on TXXX *count* passes whether or
@@ -1001,6 +1016,7 @@ describe("an empty value survives a save and is visible on both backends (taglib
 
           const file = await taglibs[backend].open(path);
           try {
+            file.setProperty("composer", "Edited");
             file.save();
             await writeFile(path, file.getFileBuffer());
           } finally {
@@ -1046,7 +1062,10 @@ describe("an empty value survives a save and is visible on both backends (taglib
           "seed did not land — the rest of this test would be vacuous",
         ).toStrictEqual(1);
 
-        await writeFile(path, await applyTags(path, await readTags(path)));
+        await writeFile(
+          path,
+          (await applyTags(path, await readTags(path))).bytes,
+        );
 
         expect(
           await tconCount(),
@@ -1057,61 +1076,6 @@ describe("an empty value survives a save and is visible on both backends (taglib
       }
     });
   }
-
-  // Whether an empty value can be stored AT ALL is a property of the container,
-  // not of the backend: a Xiph comment has no representation for an empty field,
-  // so FLAC and Ogg drop it while MP3/MP4/RIFF keep it. Both backends must agree
-  // per format — the fix is format-agnostic, and the previous attempt at it is
-  // recorded as having broken clearing on exactly MP4 and WAV.
-  for (const [format, retained] of [
-    ["mp3", true],
-    ["m4a", true],
-    ["wav", true],
-    ["flac", false],
-    ["ogg", false],
-  ] as const) {
-    it(`agrees across backends on whether an empty value is storable [${format}]`, async () => {
-      const seen: Record<string, string[] | undefined> = {};
-      for (const backend of BACKENDS) {
-        const path = await tempCopy(format);
-        try {
-          await seedProperties(backend, path, { barcode: [""] });
-          seen[backend] = await readProperty(backend, path, "barcode");
-        } finally {
-          await rm(path).catch(() => {});
-        }
-      }
-      expect(seen).toStrictEqual({
-        wasi: retained ? [""] : undefined,
-        emscripten: retained ? [""] : undefined,
-      });
-    });
-  }
-
-  // An empty value and an absent value are different states, and properties()
-  // must say so identically on both backends. This is the read-side half of
-  // taglib-yc1x: WASI collapsed "frame present, value empty" into undefined,
-  // which is also why clearTags() could not name the field to remove it.
-  it("reports an empty-valued property identically on both backends (taglib-yc1x)", async () => {
-    const path = await tempCopy("mp3");
-    try {
-      await seedProperties("emscripten", path, { barcode: [""] });
-      const seen: Record<string, unknown> = {};
-      for (const backend of BACKENDS) {
-        const file = await taglibs[backend].open(path);
-        try {
-          seen[backend] = (
-            file.properties() as Record<string, string[]>
-          ).barcode;
-        } finally {
-          file.dispose();
-        }
-      }
-      expect(seen).toStrictEqual({ wasi: [""], emscripten: [""] });
-    } finally {
-      await rm(path).catch(() => {});
-    }
-  });
 });
 
 describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", () => {
@@ -1188,6 +1152,33 @@ describe("ID3v1-only values are visible, writable and clearable (taglib-nft5)", 
       }
     });
 
+    // The read above goes through properties(), so a save that zeroes the
+    // ID3v1 track byte would stay hidden until 2b; this asserts the byte.
+    it(`an unrelated edit keeps the ID3v1-only track byte on disk [${backend}]`, async () => {
+      const path = await id3v1Only("track", "5");
+      try {
+        const file = await taglibs[backend].open(path);
+        let saved: Uint8Array;
+        try {
+          file.setProperty("title", "Unrelated edit");
+          file.save();
+          saved = file.getFileBuffer();
+        } finally {
+          file.dispose();
+        }
+        const v1 = saved.subarray(saved.length - 128);
+        expect(
+          new TextDecoder("latin1").decode(v1.subarray(0, 3)),
+        ).toStrictEqual("TAG");
+        expect(
+          [v1[125], v1[126]],
+          `${backend}: the ID3v1.1 track byte changed`,
+        ).toStrictEqual([0, 5]);
+      } finally {
+        await rm(path).catch(() => {});
+      }
+    });
+
     it(`carries an ID3v1-only track through an unrelated edit [${backend}]`, async () => {
       // And the original defect: an ordinary save must not lose it.
       const path = await id3v1Only("track", "5");
@@ -1235,7 +1226,7 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
     try {
       file.setProperties({ title: ["Song"], artist: ["Band"] });
       file.setId3v2Frames("COMM", [commFrame("iTunNORM", " 00000A1B")]);
-      file.save();
+      file.save({ id3v1: "write" });
       await writeFile(path, file.getFileBuffer());
     } finally {
       file.dispose();
@@ -1259,11 +1250,12 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
       .trim();
 
   for (const backend of BACKENDS) {
-    it(`keeps one COMM and the ID3v1 comment across a no-op save [${backend}]`, async () => {
+    it(`keeps one COMM and the ID3v1 comment across an unrelated edit [${backend}]`, async () => {
       const path = await seedDescribedComment(backend);
       try {
         const file = await taglibs[backend].open(path);
         try {
+          file.setProperty("composer", "Edited");
           file.save();
           await writeFile(path, file.getFileBuffer());
         } finally {
@@ -1365,6 +1357,92 @@ describe("a described COMM does not attract a duplicate (taglib-o3sl)", () => {
         ).toStrictEqual(["CallerSet"]);
       } finally {
         await rm(path).catch(() => {});
+      }
+    });
+  }
+});
+
+// A save fills a field ID3v2 lacks from ID3v1. ID3v2 holds a list of comments
+// as TXXX:COMMENT (TagLib's FrameFactory), which TagLib's comment() getter does
+// not see, so the fill added the ID3v1 comment to the list (taglib-mfmy.29).
+describe("an MPEG save adds no ID3v1 copy of a field ID3v2 holds in another frame", () => {
+  const text = (value: string) => new TextEncoder().encode(value);
+
+  async function saved(
+    backend: Backend,
+    source: Uint8Array,
+    edit: (file: AudioFile) => void,
+  ): Promise<Uint8Array> {
+    const file = await taglibs[backend].open(source.slice());
+    try {
+      edit(file);
+      expect(file.save({ id3v1: "write" })).toStrictEqual(true);
+      return file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+  }
+
+  function withId3v1Title(source: Uint8Array, value: string): Uint8Array {
+    const bytes = source.slice();
+    const tag = bytes.length - 128;
+    expect(new TextDecoder().decode(bytes.slice(tag, tag + 3))).toBe("TAG");
+    bytes.fill(0, tag + 3, tag + 33);
+    bytes.set(text(value), tag + 3);
+    return bytes;
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a comment list reads back as written`, async () => {
+      const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+      const lists = [
+        ["a", "b"],
+        ["", "x"],
+        ["x", ""],
+      ];
+      const results: unknown[] = [];
+      for (const list of lists) {
+        const once = await saved(backend, source, (file) =>
+          file.setProperties({ comment: list }),
+        );
+        const twice = await saved(backend, once, () => {});
+        for (const bytes of [once, twice]) {
+          const file = await taglibs[backend].open(bytes);
+          results.push(file.properties().comment);
+          file.dispose();
+        }
+      }
+      // TagLib drops an empty entry from an ID3v2.4 text frame on read.
+      expect(results).toStrictEqual([
+        ["a", "b"],
+        ["a", "b"],
+        ["x"],
+        ["x"],
+        ["x"],
+        ["x"],
+      ]);
+    });
+
+    it(`[${backend}] an unrelated edit keeps a title held only as TXXX:TITLE as it is`, async () => {
+      const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+      const seeded = withId3v1Title(
+        await saved(backend, source, (file) => {
+          file.setId3v2Frames("TIT2", []);
+          file.setId3v2Frames("TXXX", [
+            Uint8Array.from([3, ...text("TITLE"), 0, ...text("Held")]),
+          ]);
+        }),
+        "FromV1",
+      );
+      const file = await taglibs[backend].open(
+        await saved(backend, seeded, (edited) =>
+          edited.setProperty("composer", "Edited"),
+        ),
+      );
+      try {
+        expect(file.properties().title).toStrictEqual(["Held"]);
+      } finally {
+        file.dispose();
       }
     });
   }
@@ -1755,7 +1833,8 @@ describe("track and disc totals land in the standard on-disk field", () => {
       // Last-write-wins on one handle: a total written after a pair replaces
       // the pair's denominator (the reported bug), and a pair written after a
       // total supersedes the total. The read-modify-write rule (a pair in the
-      // same update clears a stale separate total) lives in reconcilePairFields.
+      // same update clears a stale separate total) lives in
+      // src/capi/taglib_pair_totals.h.
       for (const writer of BACKENDS) {
         for (const [first, second, expected] of [
           ["pair", "total", "3/20"],
@@ -1840,7 +1919,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
     const path = await tempCopy("mp3");
     try {
       await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
-      await writeFile(path, await applyTags(path, { track: 5 }));
+      await writeFile(path, (await applyTags(path, { track: 5 })).bytes);
       expect(
         await readProperty("emscripten", path, "trackNumber"),
         "applyTags dropped the total that setTrack preserves",
@@ -1849,6 +1928,98 @@ describe("track and disc totals land in the standard on-disk field", () => {
       await rm(path).catch(() => {});
     }
   });
+
+  // readTags() returns both trackNumber "3/12" and totalTracks 12, so an
+  // applyTags() after changing one of them sends a pair and a total that
+  // disagree. The one that differs from the file wins (owner, 2026-12-16).
+  for (const format of ["mp3", "flac"] as const) {
+    it(`a pair and a different total in one edit: the changed one wins [${format}]`, async () => {
+      const results: Record<string, unknown> = {};
+      for (const [label, update] of [
+        ["total changed", { trackNumber: "3/12", totalTracks: 15 }],
+        ["pair changed", { trackNumber: "3/20", totalTracks: 12 }],
+        ["total cleared", { trackNumber: "3/12", totalTracks: 0 }],
+      ] as const) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
+          await writeFile(path, (await applyTags(path, update)).bytes);
+          results[label] = {
+            trackNumber: await readProperty("wasi", path, "trackNumber"),
+            totalTracks: (await readTags(path)).totalTracks,
+          };
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+      expect(results).toStrictEqual({
+        "total changed": { trackNumber: ["3/15"], totalTracks: 15 },
+        "pair changed": { trackNumber: ["3/20"], totalTracks: 20 },
+        "total cleared": { trackNumber: ["3"], totalTracks: undefined },
+      });
+    });
+  }
+
+  // An empty entry in a number list is not a number: it gains no "0/t".
+  it("an empty entry in a number list stays empty beside a kept total [flac]", async () => {
+    const path = await tempCopy("flac");
+    try {
+      await seedProperties("emscripten", path, { trackNumber: ["3/12"] });
+      const results: Record<string, unknown> = {};
+      for (const backend of BACKENDS) {
+        const file = await taglibs[backend].open(path);
+        try {
+          file.setProperties({ trackNumber: ["", "4"] });
+          results[backend] = {
+            trackNumber: file.properties().trackNumber,
+            track: file.tag().track,
+          };
+        } finally {
+          file.dispose();
+        }
+      }
+      // TagLib's Vorbis comment drops the empty entry itself; before the fix
+      // it became "0/12" and the track read 0.
+      expect(results).toStrictEqual({
+        wasi: { trackNumber: ["4/12"], track: 4 },
+        emscripten: { trackNumber: ["4/12"], track: 4 },
+      });
+    } finally {
+      await rm(path).catch(() => {});
+    }
+  });
+
+  // "0/12" states only a total: removing it leaves no number to keep, and a
+  // total of "0" states none, as setTrack(n, 0) does.
+  for (const format of ["mp3", "m4a"] as const) {
+    it(`removing the total of a total-only pair removes the field [${format}]`, async () => {
+      const results: Array<string[] | undefined> = [];
+      const cases: Array<[string, Record<string, string[]>]> = [
+        ["0/12", { TRACKTOTAL: [] }],
+        ["3/12", { TRACKTOTAL: ["0"] }],
+        ["3/12", { TRACKTOTAL: [" 0"] }],
+        ["3/12", { TRACKNUMBER: ["3/12"], TRACKTOTAL: [] }],
+      ];
+      for (const [seed, edit] of cases) {
+        const path = await tempCopy(format);
+        try {
+          await seedProperties("emscripten", path, { trackNumber: [seed] });
+          const file = await taglibs.wasi.open(path);
+          try {
+            file.setProperties(edit);
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+          results.push(await readProperty("emscripten", path, "trackNumber"));
+        } finally {
+          await rm(path).catch(() => {});
+        }
+      }
+      expect(results).toStrictEqual([undefined, ["3"], ["3"], ["3"]]);
+    });
+  }
 
   it("a new raw pair does not leave a contradicting stale total [flac]", async () => {
     // mergeTagUpdates spreads the file's current properties first, so a total
@@ -1861,7 +2032,7 @@ describe("track and disc totals land in the standard on-disk field", () => {
       });
       await writeFile(
         path,
-        await applyTags(path, { trackNumber: "3/12", totalTracks: 12 }),
+        (await applyTags(path, { trackNumber: "3/12", totalTracks: 12 })).bytes,
       );
       const props = await readProperty("wasi", path, "trackNumber");
       expect(props).toStrictEqual(["3/12"]);
@@ -1914,7 +2085,10 @@ describe("removeProperty (taglib-qyw2)", () => {
       // The read surface masks an empty-valued freeform atom ("" reads as
       // absent), so only the raw-bytes assertion can fail on the residue
       // defect: before the fix, [""] wrote an empty iTunNORM atom that
-      // survived the save (taglib-qyw2 review).
+      // survived the save (taglib-qyw2 review). The atom's casing is matched
+      // case-insensitively here; Apple's casing is the subject of the
+      // mp4-items "writes Apple's iTunNORM casing" case (slice 2d).
+      const soundCheckAtom = /itunnorm/i;
       const taglib = taglibs[backend];
       const src = new Uint8Array(await readFile(FIXTURE_PATH.m4a));
 
@@ -1924,7 +2098,7 @@ describe("removeProperty (taglib-qyw2)", () => {
       const seeded = seed.getFileBuffer();
       seed.dispose();
       expect(
-        new TextDecoder().decode(seeded).includes("iTunNORM"),
+        soundCheckAtom.test(new TextDecoder("latin1").decode(seeded)),
         `${backend}: seed did not write the freeform atom`,
       ).toStrictEqual(true);
 
@@ -1934,7 +2108,7 @@ describe("removeProperty (taglib-qyw2)", () => {
       const removed = file.getFileBuffer();
       file.dispose();
       expect(
-        new TextDecoder().decode(removed).includes("iTunNORM"),
+        soundCheckAtom.test(new TextDecoder("latin1").decode(removed)),
         `${backend}: empty freeform atom survives removeProperty`,
       ).toStrictEqual(false);
     });
@@ -2141,6 +2315,33 @@ describe("comment writes leave described COMM frames alone", () => {
       ).toStrictEqual({ bare: 0, norm: 1, smpb: 1, added: 0 });
     });
 
+    // FrameFactory creates a replacement COMM in "XXX"; the edit keeps the
+    // language of the frame it replaces.
+    it(`tag().setComment keeps the replaced comment's language [${backend}]`, async () => {
+      const seed = await mp3With("BARE-MARKER");
+      const file = await taglibs[backend].open(seed.slice());
+      let saved: Uint8Array;
+      try {
+        file.tag().setComment("NEW");
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+      const reopened = await taglibs[backend].open(saved);
+      try {
+        const bare = reopened
+          .getId3v2Frames("COMM")
+          .map((f) => new TextDecoder("latin1").decode(f.data.subarray(1, 5)))
+          .filter((head) => head.endsWith("\0"));
+        expect(bare, `${backend}: the bare COMM language`).toStrictEqual([
+          "eng\0",
+        ]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
     it(`setProperty("comment", "") clears only the bare frame [${backend}]`, async () => {
       const seed = await mp3With("BARE-MARKER");
       expect(
@@ -2176,9 +2377,28 @@ describe("comment writes leave described COMM frames alone", () => {
       });
     });
 
+    // ID3v2::Tag::comment() falls back to the first DESCRIBED frame, so
+    // TagLib's duplicate pass wrote the iTunNORM payload into a new ID3v1 tag.
+    it(`a requested ID3v1 tag takes no described COMM [${backend}]`, async () => {
+      const seed = await mp3With(null);
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        expect(file.save({ id3v1: "write" }), `${backend}: save`).toStrictEqual(
+          true,
+        );
+        const saved = file.getFileBuffer();
+        expect({
+          id3v1: v1CommentOf(saved),
+          norm: occurrences(saved, "NORM-MARKER"),
+        }).toStrictEqual({ id3v1: "", norm: 1 });
+      } finally {
+        file.dispose();
+      }
+    });
+
     // The ID3v1 clear must only undo a value copied in this save, never a
     // comment ID3v1 already held that happens to equal a described payload.
-    it(`a no-op save keeps an ID3v1 comment that equals a described frame [${backend}]`, async () => {
+    it(`an unrelated edit keeps an ID3v1 comment that equals a described frame [${backend}]`, async () => {
       const seed = await mp3With(null, {
         described: [comm("ID3v1 Comment", "Nice track")],
         v1Comment: "Nice track",
@@ -2211,9 +2431,9 @@ describe("comment writes leave described COMM frames alone", () => {
       }
     });
 
-    // A TCON holding a number outside the ID3v1 list reads as GENRE [""], but
-    // the frame holds a value: ID3v1's genre must not be filled over it. The
-    // empty projection used to be written BACK into ID3v1 on every
+    // TagLib projects a TCON holding a number outside the ID3v1 list as an
+    // empty GENRE, but the frame holds a value: ID3v1's genre must not be filled
+    // over it. The empty projection used to be written BACK into ID3v1 on every
     // property-map write, clearing genre 17 to 255 (taglib-nvn5).
     it(`a hidden numeric TCON survives a save beside an ID3v1 genre [${backend}]`, async () => {
       const seed = await mp3With(null, {
@@ -2240,10 +2460,9 @@ describe("comment writes leave described COMM frames alone", () => {
       }
     });
 
-    // The untended save: WASI replays the whole snapshot on EVERY save, so the
-    // hidden TCON's empty GENRE projection reached ID3v1 with no edit at all.
-    // Emscripten is a baseline for this row — its no-op save never wiped it.
-    it(`a hidden numeric TCON keeps the ID3v1 genre on a no-op save [${backend}]`, async () => {
+    // A genre with a name is shown before a number without one, and writing it
+    // back as it was read leaves the number in its frame (taglib-mfmy.49.10).
+    it(`properties() shows ID3v1's genre beside a numeric TCON, and an echo keeps both [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
         v1Comment: "V1C",
@@ -2251,6 +2470,41 @@ describe("comment writes leave described COMM frames alone", () => {
       });
       const file = await taglibs[backend].open(seed.slice());
       try {
+        expect(
+          file.properties().genre,
+          `${backend}: the genre that has a name`,
+        ).toStrictEqual(["Rock"]);
+        file.setProperties({ GENRE: file.properties().genre ?? [] });
+        expect(file.save(), `${backend}: save`).toStrictEqual(true);
+        const saved = file.getFileBuffer();
+        expect(v1GenreOf(saved), `${backend}: ID3v1 genre after an echo`).toBe(
+          17,
+        );
+        const reopened = await taglibs[backend].open(saved);
+        const tcon = reopened
+          .getId3v2Frames("TCON")
+          .map((f) =>
+            new TextDecoder().decode(f.data.subarray(1)).replace(/\0+$/, ""),
+          );
+        reopened.dispose();
+        expect(tcon, `${backend}: TCON after an echo`).toStrictEqual(["200"]);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    // The untended save: WASI replays the whole snapshot on EVERY save, so the
+    // hidden TCON's empty GENRE projection reached ID3v1 with no edit at all.
+    // Emscripten is a baseline for this row — its no-op save never wiped it.
+    it(`a hidden numeric TCON keeps the ID3v1 genre on an unrelated edit [${backend}]`, async () => {
+      const seed = await mp3With(null, {
+        extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("200")))],
+        v1Comment: "V1C",
+        v1Genre: 17,
+      });
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         expect(
           v1GenreOf(file.getFileBuffer()),
@@ -2314,9 +2568,9 @@ describe("comment writes leave described COMM frames alone", () => {
     });
 
     // The property-map projection hides EVERY parseable integer outside the
-    // ID3v1 list, while the scalar genre() only hides 0..255: "999" projects
-    // as GENRE [""] and must not be replaced from ID3v1 (taglib-nvn5 review).
-    it(`a numeric TCON above the ID3v1 range survives a no-op save [${backend}]`, async () => {
+    // ID3v1 list, while the scalar genre() only hides 0..255: a frame of "999"
+    // must not be replaced from ID3v1 either (taglib-nvn5 review).
+    it(`a numeric TCON above the ID3v1 range survives an unrelated edit [${backend}]`, async () => {
       const seed = await mp3With(null, {
         extra: [frame("TCON", cat(new Uint8Array([3]), enc.encode("999")))],
         v1Comment: "V1C",
@@ -2324,6 +2578,7 @@ describe("comment writes leave described COMM frames alone", () => {
       });
       const file = await taglibs[backend].open(seed.slice());
       try {
+        file.setProperty("composer", "Edited");
         expect(file.save(), `${backend}: save`).toStrictEqual(true);
         const saved = file.getFileBuffer();
         expect(v1GenreOf(saved), `${backend}: ID3v1 genre`).toStrictEqual(17);
@@ -2524,6 +2779,150 @@ describe("comment and basic-field write-backs leave the file intact", () => {
         viaMap: [viaMap.comment, viaMap.DESCRIPTION],
         viaTag: [viaTag.comment, viaTag.DESCRIPTION],
       }).toStrictEqual({ viaMap: [["A"], ["D"]], viaTag: [["B"], ["D"]] });
+    });
+
+    // TRACKNUM and YEAR are Xiph's legacy copies of the track and year: a
+    // read falls back to them, and a track or year write replaces them.
+    it(`a FLAC TRACKNUM reads as the track and a track write replaces it [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["TRACKNUM", "7"]],
+        ["TRACKNUMBER", "TRACKNUM"],
+      );
+      const file = await taglibs[backend].open(seed.slice());
+      try {
+        expect(file.tag().track, `${backend}: legacy track read`).toBe(7);
+      } finally {
+        file.dispose();
+      }
+      const after = await propertiesAfter(backend, seed, (f) =>
+        f.tag().setTrack(9),
+      );
+      expect({
+        trackNumber: after.trackNumber,
+        TRACKNUM: after.TRACKNUM,
+      }).toStrictEqual({ trackNumber: ["9"], TRACKNUM: undefined });
+    });
+
+    it(`a FLAC setYear replaces the legacy YEAR [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "2001-02-03"],
+          ["YEAR", "1999"],
+        ],
+        ["DATE", "YEAR"],
+      );
+      // 2002, not the 2001 the DATE reads: writing the read year back is an
+      // echo and changes nothing.
+      const after = await propertiesAfter(backend, seed, (f) =>
+        f.tag().setYear(2002),
+      );
+      expect({ date: after.date, YEAR: after.YEAR }).toStrictEqual({
+        date: ["2002"],
+        YEAR: undefined,
+      });
+    });
+
+    // A scalar read narrows: a year is the DATE's leading number, a track the
+    // TRACKNUMBER's, and an unparseable one reads 0. Writing the read back
+    // must still change nothing (taglib-mfmy.7): setYear(1986) would narrow
+    // "1986-03-25", and setTrack(0) would clear "A1".
+    it(`writing back tag() year, track and date changes nothing [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "1986-03-25"],
+          ["TRACKNUMBER", "A1"],
+        ],
+        ["DATE", "YEAR", "TRACKNUMBER", "TRACKNUM"],
+      );
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        tag
+          .setYear(tag.year)
+          .setTrack(tag.track)
+          .setDate(tag.date ?? "");
+      });
+      expect({
+        date: after.date,
+        trackNumber: after.trackNumber,
+      }).toStrictEqual({ date: ["1986-03-25"], trackNumber: ["A1"] });
+    });
+
+    // An exact echo is written again, but only to the main key: a legacy
+    // copy that differs is a value the read never showed.
+    it(`writing back tag() year and track keeps a differing legacy copy [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "2001"],
+          ["YEAR", "1986"],
+          ["TRACKNUMBER", "3"],
+          ["TRACKNUM", "9"],
+        ],
+        ["DATE", "YEAR", "TRACKNUMBER", "TRACKNUM"],
+      );
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        tag.setYear(tag.year).setTrack(tag.track);
+      });
+      expect({
+        date: after.date,
+        YEAR: after.YEAR,
+        trackNumber: after.trackNumber,
+        TRACKNUM: after.TRACKNUM,
+      }).toStrictEqual({
+        date: ["2001"],
+        YEAR: ["1986"],
+        trackNumber: ["3"],
+        TRACKNUM: ["9"],
+      });
+    });
+
+    it(`a legacy YEAR reads as tag().date, and writing it back keeps it [${backend}]`, async () => {
+      const seed = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["YEAR", "1986"]],
+        ["DATE", "YEAR"],
+      );
+      const after = await propertiesAfter(backend, seed, (f) => {
+        const tag = f.tag();
+        expect(
+          { year: tag.year, date: tag.date },
+          `${backend}: legacy reads`,
+        ).toStrictEqual({ year: 1986, date: "1986" });
+        tag.setDate(tag.date ?? "");
+      });
+      expect({ date: after.date, YEAR: after.YEAR }).toStrictEqual({
+        date: undefined,
+        YEAR: ["1986"],
+      });
+    });
+
+    // TagLib's ID3v2 and INFO year() read a date's first four characters; a
+    // compact "20250501" is the year 2025 on every typed read, and a long run
+    // of digits no longer reads as a year outside setYear's range.
+    it(`a compact DATE reads its leading four digits as the year [${backend}]`, async () => {
+      for (const [raw, year] of [
+        ["20250501", 2025],
+        ["123456789012", 1234],
+      ] as const) {
+        const seed = patchFlacComments(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+          [["DATE", raw]],
+          ["DATE", "YEAR"],
+        );
+        const after = await propertiesAfter(backend, seed, (f) => {
+          expect(f.tag().year, `${backend}: tag().year of ${raw}`).toBe(year);
+          f.tag().setYear(f.tag().year);
+        });
+        expect(after.date, `${backend}: echo of ${raw}`).toStrictEqual([raw]);
+        expect(
+          (await readTags(seed)).year,
+          `${backend}: readTags year of ${raw}`,
+        ).toBe(year);
+      }
     });
 
     // A tag() object held across other writes must not skip a real change.

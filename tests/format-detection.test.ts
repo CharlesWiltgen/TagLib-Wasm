@@ -19,9 +19,8 @@ import { fileExists, type Format, FORMATS } from "./shared-fixtures.ts";
  * corpus (`lib/taglib/tests/data/`) — nothing in `tests/test-files/` covers
  * them, which is why their `getFormat()` reachability went unexercised. The
  * expected value is the declaration spelling from `src/types/audio-formats.ts`,
- * not the container string the snapshot carries: WASI maps the latter to the
- * former and answered "unknown" for every one of these nine while
- * `CONTAINER_TO_FORMAT` had no key for them (taglib-uat8).
+ * carried as the canonical native `fileFormat` in both backends' projections
+ * (taglib-uat8).
  */
 const NICHE_FORMATS: ReadonlyArray<{ format: FileType; path: string }> = [
   { format: "APE", path: "lib/taglib/tests/data/mac-399.ape" },
@@ -108,6 +107,14 @@ forEachBackend("Niche Format Detection", (adapter: BackendAdapter) => {
       const buffer = new Uint8Array(await readFile(path));
       const ext = path.slice(path.lastIndexOf(".") + 1);
       expect(await adapter.readFormat(buffer, ext)).toStrictEqual(format);
+    });
+
+    // Main's adapter opened every buffer without a name; this keeps that
+    // nameless coverage beside the extension-named case above.
+    it(`should report ${format} for a nameless ${path.split("/").pop()} buffer`, async () => {
+      if (!fileExists(path)) return;
+      const buffer = new Uint8Array(await readFile(path));
+      expect(await adapter.readFormat(buffer, "")).toStrictEqual(format);
     });
   }
 });

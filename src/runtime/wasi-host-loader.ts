@@ -5,6 +5,7 @@
  * implementations, enabling efficient seek-based file I/O.
  */
 
+import { withWasiPropertySpellings } from "./property-spellings.ts";
 import {
   createWasiImports,
   type WasiHostConfig,
@@ -12,7 +13,8 @@ import {
 } from "./wasi-host.ts";
 import type { FileSystemProvider } from "./wasi-fs-provider.ts";
 import type { WasiModule } from "./wasi-adapter/types.ts";
-import { TagLibError } from "../errors/base.ts";
+import { taglibError } from "../errors/base.ts";
+import { startupError, unexpectedError } from "../errors/unexpected-error.ts";
 import { fileUrlToPath, hostPathForPreopens } from "../utils/path.ts";
 import { isDeno } from "./detector.ts";
 
@@ -20,14 +22,6 @@ export interface WasiHostLoaderConfig {
   wasmPath?: string;
   preopens?: Record<string, string>;
   fs?: FileSystemProvider;
-}
-
-export class WasiHostLoadError extends TagLibError {
-  constructor(message: string, cause?: unknown) {
-    super("WASI_HOST", message, cause ? { cause } : undefined);
-    this.name = "WasiHostLoadError";
-    if (cause) this.cause = cause;
-  }
 }
 
 async function resolveFs(
@@ -93,7 +87,18 @@ async function instantiateWasi(
   return { instance, memory };
 }
 
+/** Load the WASI backend. A failure of any part is an INITIALIZATION error with its cause. */
 export async function loadWasiHost(
+  config: WasiHostLoaderConfig,
+): Promise<WasiModule & Disposable> {
+  try {
+    return await startWasiHost(config);
+  } catch (error) {
+    throw startupError(error);
+  }
+}
+
+async function startWasiHost(
   config: WasiHostLoaderConfig,
 ): Promise<WasiModule & Disposable> {
   const wasmPath = config.wasmPath ?? defaultWasiPath();
@@ -115,7 +120,9 @@ export async function loadWasiHost(
     importObject,
     memoryProxy,
   );
-  return createWasiModuleFromInstance(instance, memory, wasiImports, preopens);
+  return withWasiPropertySpellings(
+    createWasiModuleFromInstance(instance, memory, wasiImports, preopens),
+  );
 }
 
 async function loadWasmBinary(
@@ -125,17 +132,13 @@ async function loadWasmBinary(
   if (path.startsWith("http://") || path.startsWith("https://")) {
     const response = await fetch(path);
     if (!response.ok) {
-      throw new WasiHostLoadError(
-        `Failed to fetch Wasm binary: ${response.statusText}`,
+      throw startupError(
+        `${path} gave status ${response.status} ${response.statusText}`,
       );
     }
     return new Uint8Array(await response.arrayBuffer());
   }
-  try {
-    return await fs.readFile(path);
-  } catch (cause) {
-    throw new WasiHostLoadError(`Failed to read Wasm binary: ${path}`, cause);
-  }
+  return fs.readFile(path);
 }
 
 /** Read a NUL-terminated string from guest memory at `ptr`. */
@@ -147,78 +150,64 @@ function readCString(memory: WebAssembly.Memory, ptr: number): string {
   return new TextDecoder().decode(u8.slice(ptr, end));
 }
 
-type MetadataOps = Pick<
-  WasiModule,
-  | "tl_version"
-  | "tl_api_version"
-  | "malloc"
-  | "free"
-  | "tl_get_last_error"
-  | "tl_get_last_error_code"
-  | "tl_clear_error"
->;
+/** The functions of the module that the adapter calls by their own name. */
+const GUEST_FUNCTIONS = [
+  "tl_api_version",
+  "tl_get_last_error",
+  "tl_get_last_error_code",
+  "tl_clear_error",
+  "tl_set_property_spellings",
+  "tl_live_open_buffer",
+  "tl_live_open_buffer_like",
+  "tl_live_open_window",
+  "tl_live_open_window_like",
+  "tl_live_open_path",
+  "tl_live_content_size",
+  "tl_live_copy_content",
+  "tl_live_content_ranges",
+  "tl_live_settle_source",
+  "tl_live_is_valid",
+  "tl_live_invalidate",
+  "tl_live_is_mp4",
+  "tl_live_dispose",
+  "tl_live_handle_count",
+  "tl_live_get_state",
+  "tl_live_apply_write",
+  "tl_live_set_properties",
+  "tl_live_set_pictures",
+  "tl_live_get_id3v2_frames",
+  "tl_live_holds",
+  "tl_live_strip_id3",
+  "tl_live_save",
+  "tl_live_buffer_size",
+  "tl_live_buffer_ptr",
+] as const satisfies readonly (keyof WasiModule)[];
 
-function createMetadataOps(
+type GuestFunctions = Pick<WasiModule, (typeof GUEST_FUNCTIONS)[number]>;
+
+/**
+ * The function `name` of the module. What it throws is a trap, or an exception that the C++
+ * code did not catch: this is the one place that makes our error of it.
+ */
+function guestFunction(
   exports: WebAssembly.Exports,
-  readCStringAt: (ptr: number) => string,
-): MetadataOps {
-  return {
-    tl_version: () => readCStringAt((exports.tl_version as () => number)()),
-    tl_api_version: () =>
-      exports.tl_api_version ? (exports.tl_api_version as () => number)() : 100,
-    malloc: (size: number) =>
-      (exports.tl_malloc as (size: number) => number)(size),
-    free: (ptr: number) => (exports.tl_free as (ptr: number) => void)(ptr),
-    tl_get_last_error: () => (exports.tl_get_last_error as () => number)(),
-    tl_get_last_error_code: () =>
-      (exports.tl_get_last_error_code as () => number)(),
-    tl_clear_error: () => (exports.tl_clear_error as () => void)(),
-  };
-}
-
-type IoOps = Pick<
-  WasiModule,
-  "tl_read_tags" | "tl_read_id3v2_frames" | "tl_write_tags" | "tl_detect_format"
->;
-
-function createIoOps(exports: WebAssembly.Exports): IoOps {
-  return {
-    tl_read_tags: (pathPtr, bufPtr, len, outSizePtr) =>
-      (
-        exports.tl_read_tags as (
-          p: number,
-          b: number,
-          l: number,
-          o: number,
-        ) => number
-      )(pathPtr, bufPtr, len, outSizePtr),
-    tl_read_id3v2_frames: (pathPtr, bufPtr, len, idPtr, outSizePtr) =>
-      (
-        exports.tl_read_id3v2_frames as (
-          p: number,
-          b: number,
-          l: number,
-          i: number,
-          o: number,
-        ) => number
-      )(pathPtr, bufPtr, len, idPtr, outSizePtr),
-    tl_write_tags: (pathPtr, bufPtr, len, tagsPtr, tagsSz, outPtr, outSzPtr) =>
-      (
-        exports.tl_write_tags as (
-          p: number,
-          b: number,
-          l: number,
-          t: number,
-          ts: number,
-          o: number,
-          os: number,
-        ) => number
-      )(pathPtr, bufPtr, len, tagsPtr, tagsSz, outPtr, outSzPtr),
-    tl_detect_format: (bufPtr, len) =>
-      (exports.tl_detect_format as (b: number, l: number) => number)(
-        bufPtr,
-        len,
-      ),
+  name: string,
+): (...args: number[]) => number {
+  const call = exports[name];
+  if (typeof call !== "function") {
+    throw taglibError(
+      "INITIALIZATION",
+      `The Wasm file has no function ${name}, so it is of another version of TagLib-Wasm`,
+      {},
+      { operation: "initialize" },
+    );
+  }
+  return (...args) => {
+    try {
+      return (call as (...args: number[]) => number)(...args);
+    } catch (error) {
+      throw unexpectedError(error, name);
+    }
   };
 }
 
@@ -229,9 +218,17 @@ function createWasiModuleFromInstance(
   preopens: Record<string, string>,
 ): WasiModule & Disposable {
   const exports = instance.exports;
+  const version = guestFunction(exports, "tl_version");
   return {
-    ...createMetadataOps(exports, (ptr) => readCString(memory, ptr)),
-    ...createIoOps(exports),
+    ...(Object.fromEntries(
+      GUEST_FUNCTIONS.map((name) => [name, guestFunction(exports, name)]),
+    ) as unknown as GuestFunctions),
+    tl_version: () => readCString(memory, version()),
+    malloc: guestFunction(exports, "tl_malloc"),
+    free: guestFunction(exports, "tl_free"),
+    resetOpenedFileTrace: () => wasiImports.resetOpenedFileTrace(),
+    takeOpenedFileIdentities: () => wasiImports.takeOpenedFileIdentities(),
+    takeSystemError: () => wasiImports.takeSystemError(),
     hostPathFor: (wasiPath) => hostPathForPreopens(wasiPath, preopens),
     memory,
     [Symbol.dispose]: () => wasiImports[Symbol.dispose](),

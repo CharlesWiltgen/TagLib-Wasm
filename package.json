@@ -116,18 +116,18 @@
     "build:wasm": "pnpm run build:wasm:emscripten && pnpm run build:wasm:wasi",
     "build:wasm:emscripten": "./build/build-wasm.sh",
     "build:wasm:wasi": "./build/build-wasi.sh",
-    "refresh:wasi": "./scripts/refresh-wasi-reference.sh",
     "build:ts": "tsc && pnpm run build:js",
     "postbuild": "node scripts/postbuild.mjs",
-    "build:copy-wasm": "mkdir -p dist && cp build/taglib-web.wasm build/taglib-wasi.wasm build/taglib-wrapper.js build/taglib-wrapper.d.ts dist/",
-    "build:clean": "mkdir -p dist && find dist -mindepth 1 -maxdepth 1 ! -name wasi -exec rm -rf {} +",
-    "build": "pnpm run build:clean && pnpm run build:wasm:emscripten && pnpm run build:copy-wasm && pnpm run build:ts && pnpm run postbuild",
+    "build:copy-wasm": "node scripts/copy-runtime-files.mjs",
+    "build:copy-glue": "node scripts/copy-runtime-files.mjs --glue",
+    "build:clean": "mkdir -p dist && find dist -mindepth 1 -maxdepth 1 -exec rm -rf {} +",
+    "build": "pnpm run build:clean && pnpm run build:wasm && pnpm run build:copy-wasm && pnpm run build:ts && pnpm run postbuild",
     "build:js": "vp pack",
     "build:release": "pnpm run build:js && pnpm run build:wasm",
     "docs:coverage": "pnpm exec tsx scripts/docs-coverage.ts",
     "docs:snippets": "pnpm exec tsx scripts/check-docs-snippets.ts",
-    "api:report": "pnpm run build:copy-wasm && pnpm exec tsc && node scripts/api-report.mjs --local",
-    "api:check": "pnpm run build:copy-wasm && pnpm exec tsc && node scripts/api-report.mjs",
+    "api:report": "pnpm run build:copy-glue && pnpm exec tsc && node scripts/api-report.mjs --local",
+    "api:check": "pnpm run build:copy-glue && pnpm exec tsc && node scripts/api-report.mjs",
     "knip": "pnpm exec knip --no-progress --treat-config-hints-as-errors",
     "smoke:emscripten": "pnpm exec tsx scripts/smoke-emscripten.ts",
     "smoke:wasi": "pnpm exec tsx scripts/smoke-wasi.ts",
@@ -161,7 +161,7 @@
     "verify:published": "node scripts/verify-published.mjs"
   },
   "dependencies": {
-    "@msgpack/msgpack": "^3.1.3"
+    "@msgpack/msgpack": "3.1.3"
   },
   "devDependencies": {
     "@arethetypeswrong/cli": "^0.18.5",
@@ -194,7 +194,6 @@
     "entry": [
       "src/{index,index.browser,simple,simple.browser,folder,disc-folder,web,web.browser,rating}.ts!",
       "src/taglib/index.ts!",
-      "src/msgpack/index.ts!",
       "src/types/index.ts!",
       "src/runtime/unified-loader/index.ts!",
       "tests/**/*.test.ts",
@@ -202,6 +201,7 @@
       "src/**/*.test.ts!",
       "tests/cross-runtime/**/*.ts",
       "tests/test-files/_gen/make-bwf-fixtures.ts",
+      "tests/test-files/_gen/make-thin8-fixtures.ts",
       "scripts/**/*.{ts,mjs,js}"
     ],
     "project": [
@@ -214,7 +214,8 @@
       "vitest-sonar-reporter"
     ],
     "ignoreBinaries": [
-      "vite"
+      "vite",
+      "xattr"
     ],
     "ignoreExportsUsedInFile": true,
     "ignoreIssues": {

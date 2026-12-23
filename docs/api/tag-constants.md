@@ -332,8 +332,9 @@ WAV files use INFO chunks with specific FourCC codes:
 | `ICRD`   | `DATE`        | Creation date   |
 | `IGNR`   | `GENRE`       | Genre           |
 | `ICOP`   | `COPYRIGHT`   | Copyright       |
-| `ISFT`   | `ENCODEDBY`   | Software        |
-| `ITRK`   | `TRACKNUMBER` | Track number    |
+| `ITCH`   | `ENCODEDBY`   | Technician      |
+| `ISFT`   | `ENCODING`    | Software        |
+| `IPRT`   | `TRACKNUMBER` | Part (track)    |
 
 ## Usage Examples
 

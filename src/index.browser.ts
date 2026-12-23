@@ -30,25 +30,15 @@ export type { MutableTag } from "./taglib.ts";
 export { isNamedAudioInput } from "./types/audio-formats.ts";
 
 // Error types
-export {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  isEnvironmentError,
-  isFileOperationError,
-  isInvalidFormatError,
-  isMemoryError,
-  isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  MemoryError,
-  MetadataError,
-  SUPPORTED_FORMATS,
-  TagLibError,
-  TagLibInitializationError,
-  UnsupportedFormatError,
+export { isTagLibError, SUPPORTED_FORMATS, TagLibError } from "./errors.ts";
+export type {
+  SaveRefusal,
+  SerializedTagLibError,
+  TagLibErrorCategory,
+  TagLibErrorCode,
+  TagLibErrorDetails,
+  TagLibErrorOf,
 } from "./errors.ts";
-export type { TagLibErrorCode } from "./errors.ts";
 
 // Deno compile support. The embedding helpers (initializeForDenoCompile,
 // prepareWasmForEmbedding) resolve Deno.mainModule and file URLs to embed a Wasm
@@ -87,6 +77,7 @@ export {
   replacePictureByType,
   setBufferMode,
 } from "./simple/index.ts";
+export type { AppliedTags } from "./simple/index.ts";
 export type {
   ChecksumAlgorithm,
   ChecksumSource,
@@ -114,6 +105,7 @@ export type { PropertyMetadata } from "./constants/property-types.ts";
 // Node/Deno-only: every one of them reads or writes a path through the platform
 // filesystem layer. The browser equivalents are the byte-level helpers in
 // `src/web-utils` (exported below) and `applyPictures`.
+export type { ExportedPicture } from "./file-utils/index.ts";
 
 // Folder/batch operations: the browser-safe subset is the pure grammar and the
 // pure grouping core. The scan itself (scanFolder, scanForAlbums,
@@ -177,6 +169,9 @@ export type {
   OpenOptions,
   Picture,
   PictureType,
+  PropertyInput,
+  PropertyWriteOptions,
+  TagWriteResult,
   PropertyMap,
   SetChaptersOptions,
   SyltType,

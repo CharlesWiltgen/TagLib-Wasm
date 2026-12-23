@@ -1,0 +1,25 @@
+id: one-error-maker
+language: typescript
+severity: error
+message: Raise errors with taglibError(), not with a constructor
+note: |
+  taglibError() (src/errors/base.ts) gives an error its code, and the words and
+  the category of the catalog (ADR-011). An error made in another place has no
+  code that a caller can act on.
+
+    throw taglibError("INVALID_ARGUMENT", "The title is a string", {
+      argument: "title",
+    });
+
+  An Error that is caught in the same module and becomes a `cause` may stay, with
+  `// ast-grep-ignore: one-error-maker` on the line above.
+files:
+  - "src/**"
+ignores:
+  - "src/errors/**"
+  - "src/**/*.test.ts"
+rule:
+  any:
+    - pattern: throw new Error($$$)
+    - pattern: throw new TypeError($$$)
+    - pattern: new TagLibError($$$)

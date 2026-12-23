@@ -3,12 +3,12 @@
  * (ETCO) across both Wasm backends (taglib-qmec).
  */
 
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { withCode } from "./_assert-helpers.ts";
+import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
-import { UnsupportedFormatError } from "../src/errors.ts";
 import type {
   AudioFile,
   EventTimingCodes,
@@ -146,14 +146,16 @@ for (const backend of BACKENDS) {
     const file = await taglib.open(new Uint8Array(await readFile(FLAC)));
     try {
       expect(() => file.getSynchronizedLyrics()).toThrow(
-        UnsupportedFormatError,
+        withCode("UNSUPPORTED_OPERATION"),
       );
-      expect(() => file.getEventTimingCodes()).toThrow(UnsupportedFormatError);
+      expect(() => file.getEventTimingCodes()).toThrow(
+        withCode("UNSUPPORTED_OPERATION"),
+      );
       expect(() => file.setSynchronizedLyrics([])).toThrow(
-        UnsupportedFormatError,
+        withCode("UNSUPPORTED_OPERATION"),
       );
       expect(() => file.setEventTimingCodes(null)).toThrow(
-        UnsupportedFormatError,
+        withCode("UNSUPPORTED_OPERATION"),
       );
     } finally {
       file.dispose();
@@ -269,4 +271,82 @@ for (const backend of BACKENDS) {
       await rm(dir, { recursive: true, force: true });
     }
   });
+
+  it(`[${backend}] carries frames through a partial in-place save`, async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const dir = await mkdtemp(join(tmpdir(), "taglib-sylt-"));
+    const out = join(dir, "out.mp3");
+    const options =
+      backend === "emscripten"
+        ? { partial: true, maxHeaderSize: 4096, maxFooterSize: 1024 }
+        : undefined;
+    try {
+      // A partial handle publishes only over its own source, so edit a copy
+      // in place; WASI opens the path in full path mode (the baseline).
+      await copyFile(MP3, out);
+      const file = await taglib.open(out, options);
+      try {
+        file.setSynchronizedLyrics(SYNC);
+        file.setEventTimingCodes(ETCO);
+        await file.saveToFile();
+      } finally {
+        file.dispose();
+      }
+      const { sylt, etco } = await readBack(
+        backend,
+        new Uint8Array(await readFile(out)),
+      );
+      expect(sylt).toStrictEqual(SYNC);
+      expect(etco).toStrictEqual(ETCO);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 }
+
+// The SYLT language is three raw bytes, not text: an unset one is 00 00 00,
+// and both backends write back any ASCII one (taglib-mfmy.28 review).
+it("a SYLT frame with an unset language is written back unchanged on both backends", async () => {
+  for (const backend of BACKENDS) {
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(new Uint8Array(await readFile(MP3)));
+    let saved: Uint8Array;
+    try {
+      for (const language of ["\0\0\0", "en\0"]) {
+        file.setId3v2Frames("SYLT", [
+          Uint8Array.from([
+            3,
+            ...new TextEncoder().encode(language),
+            2,
+            1,
+            0,
+            ...new TextEncoder().encode("line"),
+            0,
+            0,
+            0,
+            0,
+            10,
+          ]),
+        ]);
+        const [read] = file.getSynchronizedLyrics();
+        expect(read?.language, backend).toStrictEqual(language);
+        file.setSynchronizedLyrics([
+          { ...read, lines: [...read.lines, { timeMs: 20, text: "added" }] },
+        ]);
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+        expect((await readBack(backend, saved)).sylt, backend).toStrictEqual([
+          {
+            ...read,
+            lines: [
+              { timeMs: 10, text: "line" },
+              { timeMs: 20, text: "added" },
+            ],
+          },
+        ]);
+      }
+    } finally {
+      file.dispose();
+    }
+  }
+});

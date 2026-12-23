@@ -1,6 +1,7 @@
 /**
  * Named audio input for buffer-based operations.
- * Provides a name for correlation in batch results.
+ * The name is the filename hint for format selection (for example opening a
+ * tracker by extension) and correlates the input in batch results.
  */
 export interface NamedAudioInput {
   readonly name: string;
@@ -279,9 +280,9 @@ export interface AudioProperties {
   readonly containerFormat: ContainerFormat;
   /** Whether the audio is lossless (uncompressed or losslessly compressed) */
   readonly isLossless: boolean;
-  /** MPEG version (1 or 2, MP3 only) */
+  /** MPEG version (1, 2, 2.5, or 4 for MPEG-4 ADTS; MP3/ADTS only) */
   readonly mpegVersion?: number;
-  /** MPEG layer (1, 2, or 3, MP3 only) */
+  /** MPEG layer (1, 2, or 3; 0 for ADTS; MP3/ADTS only) */
   readonly mpegLayer?: number;
   /**
    * Whether the audio is DRM-encrypted. Reported for every format whose

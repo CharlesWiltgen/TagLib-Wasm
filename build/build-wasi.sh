@@ -20,7 +20,7 @@ PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 SRC_DIR="$PROJECT_ROOT/src/capi"
 TAGLIB_DIR="$PROJECT_ROOT/lib/taglib"
 BUILD_DIR="$PROJECT_ROOT/build/wasi"
-DIST_DIR="$PROJECT_ROOT/dist/wasi"
+OUT_DIR="$BUILD_DIR/out"
 
 # Extract TagLib version from source header
 TAGLIB_HEADER="$TAGLIB_DIR/taglib/toolkit/taglib.h"
@@ -45,7 +45,7 @@ echo "Found WASI SDK: $WASI_SDK_PATH"
 
 # Create build directories
 mkdir -p "$BUILD_DIR/taglib"
-mkdir -p "$DIST_DIR"
+mkdir -p "$OUT_DIR"
 
 # Step 0.5: Build zlib for WASI (needed for compressed ID3v2 frames)
 echo ""
@@ -229,9 +229,11 @@ echo "Linking C API with TagLib and MessagePack..."
 # Compile C API sources - Minimal version (no memory pooling for now)
 CAPI_SOURCES=(
     "$SRC_DIR/taglib_boundary.c"           # Pure C boundary (no exceptions) - WASI exports
-    "$SRC_DIR/taglib_shim_common.cpp"     # Shared PropertyMap field map + file factory
-    "$SRC_DIR/taglib_read.cpp"            # Read half: TagLib -> MessagePack snapshot
-    "$SRC_DIR/taglib_write.cpp"           # Write half: MessagePack -> TagLib save
+    "$SRC_DIR/taglib_shim_common.cpp"     # Shared WASI file factory
+    "$SRC_DIR/taglib_file_type.cpp"       # Shared canonical native file-type projection
+    "$SRC_DIR/taglib_select.cpp"           # Shared content-first file-class selection
+    "$SRC_DIR/taglib_read.cpp"            # Read half: live state projection
+    "$SRC_DIR/taglib_write.cpp"           # Structured write dispatch + property patch
     "$SRC_DIR/taglib_pictures.cpp"        # C++ picture encode/decode via complexProperties
     "$SRC_DIR/taglib_ratings.cpp"         # C++ rating encode/decode via format-specific APIs
     "$SRC_DIR/taglib_chapters.cpp"        # C++ chapter encode/decode via ID3v2 CHAP frames
@@ -240,6 +242,8 @@ CAPI_SOURCES=(
     "$SRC_DIR/taglib_id3_strip.cpp"       # C++ FLAC ID3v1/v2 strip detection + directive
     "$SRC_DIR/taglib_id3v2_frames.cpp"    # C++ raw ID3v2 frame read/apply (taglib-b67)
     "$SRC_DIR/taglib_audio_props.cpp"     # C++ extended audio properties via dynamic_cast
+    "$SRC_DIR/taglib_live.cpp"            # Live handle: the parsed FileRef is the state
+    "$SRC_DIR/taglib_live_wasi.cpp"       # tl_live_* export table over taglib_live
     "$SRC_DIR/formats/taglib_lame.cpp"    # C++ LAME extension parser - exception-free
     "$SRC_DIR/core/taglib_error.cpp"      # C++ with pure C internals - compiled with Wasm EH
 )
@@ -258,6 +262,8 @@ for src in "${CAPI_SOURCES[@]}"; do
             -I"$SRC_DIR" -I"$MPACK_DIR/src" \
             -O3 -fwasm-exceptions -c -o "$BUILD_DIR/$obj_name"
     elif [[ "$(basename "$src")" == "taglib_shim_common.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_file_type.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_select.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_read.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_write.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_pictures.cpp" ]] || \
@@ -268,6 +274,8 @@ for src in "${CAPI_SOURCES[@]}"; do
          [[ "$(basename "$src")" == "taglib_id3_strip.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_id3v2_frames.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_audio_props.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_live.cpp" ]] || \
+         [[ "$(basename "$src")" == "taglib_live_wasi.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_lame.cpp" ]]; then
         echo "Compiling C++ with TagLib headers + Wasm EH: $src"
         # Collect all TagLib subdirectories for include paths
@@ -309,11 +317,32 @@ done
     --target=wasm32-wasip1 \
     --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
     -mexec-model=reactor \
-    -o "$DIST_DIR/taglib-wasi.wasm" \
-    -Wl,--export=tl_read_tags \
-    -Wl,--export=tl_read_tags_ex \
-    -Wl,--export=tl_read_id3v2_frames \
-    -Wl,--export=tl_write_tags \
+    -o "$OUT_DIR/taglib-wasi.wasm" \
+    -Wl,--export=tl_live_open_buffer \
+    -Wl,--export=tl_live_open_buffer_like \
+    -Wl,--export=tl_live_open_window \
+    -Wl,--export=tl_live_open_window_like \
+    -Wl,--export=tl_live_open_path \
+    -Wl,--export=tl_live_content_size \
+    -Wl,--export=tl_live_copy_content \
+    -Wl,--export=tl_live_content_ranges \
+    -Wl,--export=tl_live_settle_source \
+    -Wl,--export=tl_live_is_valid \
+    -Wl,--export=tl_live_invalidate \
+    -Wl,--export=tl_live_is_mp4 \
+    -Wl,--export=tl_live_dispose \
+    -Wl,--export=tl_live_handle_count \
+    -Wl,--export=tl_set_property_spellings \
+    -Wl,--export=tl_live_get_state \
+    -Wl,--export=tl_live_apply_write \
+    -Wl,--export=tl_live_set_properties \
+    -Wl,--export=tl_live_set_pictures \
+    -Wl,--export=tl_live_get_id3v2_frames \
+    -Wl,--export=tl_live_holds \
+    -Wl,--export=tl_live_strip_id3 \
+    -Wl,--export=tl_live_save \
+    -Wl,--export=tl_live_buffer_size \
+    -Wl,--export=tl_live_buffer_ptr \
     -Wl,--export=tl_free \
     -Wl,--export=tl_malloc \
     -Wl,--export=tl_version \
@@ -322,8 +351,6 @@ done
     -Wl,--export=tl_clear_error \
     -Wl,--export=tl_api_version \
     -Wl,--export=tl_has_capability \
-    -Wl,--export=tl_detect_format \
-    -Wl,--export=tl_format_name \
     -Wl,--export=malloc \
     -Wl,--export=free \
     -Wl,--export=__heap_base \
@@ -336,7 +363,7 @@ done
     -lunwind
 
 # Check results
-if [ ! -f "$DIST_DIR/taglib-wasi.wasm" ]; then
+if [ ! -f "$OUT_DIR/taglib-wasi.wasm" ]; then
     echo -e "${RED}❌ WASM module build failed${NC}"
     exit 1
 fi
@@ -352,8 +379,8 @@ if command -v wasm-opt &> /dev/null; then
     wasm-opt -Oz \
         --enable-bulk-memory \
         --enable-exception-handling \
-        "$DIST_DIR/taglib-wasi.wasm" \
-        -o "$DIST_DIR/taglib-wasi.wasm"
+        "$OUT_DIR/taglib-wasi.wasm" \
+        -o "$OUT_DIR/taglib-wasi.wasm"
     echo -e "${GREEN}✅ Optimization complete${NC}"
 else
     echo -e "${YELLOW}⚠️  wasm-opt not found, skipping optimization${NC}"
@@ -367,65 +394,21 @@ echo "🔪 Step 4: Stripping debug information"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
 # wasm-strip (wasm-tools) has no npm package and its version is unpinned
-# everywhere, so the WASI reference check (taglib-peml) cannot rely
-# on it. wasm-opt (binaryen, pinned in CI and setup-dev-env.sh; independent of
-# emsdk's vendored Binaryen because the WASI build never invokes emcc) covers
-# both steps: binaryen's
-# --strip-debug removes debug info including the name section, matching
-# wasm-strip's observable effect with one pinned tool.
+# everywhere, so the shipped WASI binary cannot rely on it. wasm-opt
+# (binaryen, pinned in CI and setup-dev-env.sh; independent of emsdk's
+# vendored Binaryen because the WASI build never invokes emcc) covers both
+# steps: binaryen's --strip-debug removes debug info including the name
+# section, matching wasm-strip's observable effect with one pinned tool.
 if command -v wasm-opt &> /dev/null; then
     echo "Stripping debug info with wasm-opt..."
     wasm-opt --strip-debug \
-        "$DIST_DIR/taglib-wasi.wasm" \
-        -o "$DIST_DIR/taglib-wasi.wasm"
+        "$OUT_DIR/taglib-wasi.wasm" \
+        -o "$OUT_DIR/taglib-wasi.wasm"
     echo -e "${GREEN}✅ Debug info stripped${NC}"
 else
     echo -e "${YELLOW}⚠️  wasm-opt not found, skipping${NC}"
     echo "Install with: npm install -g binaryen@132.0.0"
 fi
-
-# Generate metadata file
-echo ""
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-echo "📝 Step 5: Generating metadata"
-echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
-
-cat > "$DIST_DIR/taglib-wasi.json" << EOF
-{
-  "name": "taglib-wasi",
-  "version": "${TAGLIB_VER}",
-  "target": "wasm32-wasip1",
-  "exports": [
-    "tl_read_tags",
-    "tl_read_tags_ex",
-    "tl_read_id3v2_frames",
-    "tl_write_tags",
-    "tl_free",
-    "tl_malloc",
-    "tl_version",
-    "tl_get_last_error",
-    "tl_get_last_error_code",
-    "tl_clear_error",
-    "tl_api_version",
-    "tl_has_capability",
-    "tl_detect_format",
-    "tl_format_name",
-    "malloc",
-    "free"
-  ],
-  "memory": {
-    "initial": 16777216,
-    "maximum": 2147483648
-  },
-  "features": {
-    "filesystem": true,
-    "bulk_memory": true,
-    "exception_handling": true,
-    "threads": false
-  },
-  "optimized_for": ["Node.js", "Cloudflare Workers"]
-}
-EOF
 
 # Summary
 echo ""
@@ -433,18 +416,17 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo "✅ Build Summary"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"
 
-WASM_SIZE=$(ls -lh "$DIST_DIR/taglib-wasi.wasm" | awk '{print $5}')
+WASM_SIZE=$(ls -lh "$OUT_DIR/taglib-wasi.wasm" | awk '{print $5}')
 
 echo -e "${GREEN}✅ WASI SDK build successful${NC}"
 echo ""
 echo "Output files:"
-echo "  📦 WASM: $DIST_DIR/taglib-wasi.wasm ($WASM_SIZE)"
-echo "  📝 Meta: $DIST_DIR/taglib-wasi.json"
+echo "  📦 WASM: $OUT_DIR/taglib-wasi.wasm ($WASM_SIZE)"
 echo ""
 echo "Target environments: Node.js (WASI), Cloudflare Workers"
 echo "Optimizations: Size-optimized (-Oz), stripped"
 
 # Copy WASI binary to build/ for distribution
-cp "$DIST_DIR/taglib-wasi.wasm" "$PROJECT_ROOT/build/taglib-wasi.wasm"
+cp "$OUT_DIR/taglib-wasi.wasm" "$PROJECT_ROOT/build/taglib-wasi.wasm"
 echo ""
 echo "Published copy: build/taglib-wasi.wasm"

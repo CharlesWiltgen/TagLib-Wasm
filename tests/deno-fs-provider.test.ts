@@ -10,6 +10,7 @@
  */
 
 import { assertEquals } from "./deno-assert.ts";
+import { isFileNotFound } from "../src/errors/file-error.ts";
 import { createDenoFsProvider } from "../src/runtime/wasi-fs-deno.ts";
 import type { FileSystemProvider } from "../src/runtime/wasi-fs-provider.ts";
 
@@ -129,15 +130,9 @@ function runProviderTests(
       fs.openSync("/nonexistent/path/file.txt", { read: true, write: false });
     } catch (e) {
       threw = true;
-      assertEquals(fs.isNotFoundError(e), true);
+      assertEquals(isFileNotFound(e), true);
     }
     assertEquals(threw, true);
-  });
-
-  Deno.test(`${label}: does not misidentify other errors as not-found`, async () => {
-    const fs = await getProvider();
-    assertEquals(fs.isNotFoundError(new Error("generic")), false);
-    assertEquals(fs.isNotFoundError(null), false);
   });
 
   Deno.test(`${label}: creates a file when create option is set`, async () => {

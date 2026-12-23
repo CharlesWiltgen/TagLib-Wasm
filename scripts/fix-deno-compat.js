@@ -29,7 +29,9 @@ import process from "node:process";
  *   replace  — string or function, as for String.replace
  *   applied  — optional: matches glue this patch has ALREADY been applied to,
  *              so a re-run reports success rather than a spurious failure.
- *              Omitted when `find` matches its own output (patch 2), which is
+ *              When present it is checked BEFORE find, so a patch can never
+ *              run a second time over its own output. Omitted when `find`
+ *              deliberately matches its own output (patch 2), which is
  *              idempotent by construction.
  */
 /**
@@ -85,6 +87,20 @@ export const PATCHES = [
     applied: /\(\s*!ENVIRONMENT_IS_NODE\s*\|\|\s*ENVIRONMENT_IS_DENO\s*\)/,
   },
   {
+    // UTF-8 binding strings must preserve a leading U+FEFF BOM. Emscripten's
+    // generated UTF8Decoder uses `new TextDecoder()` (default ignoreBOM:false),
+    // which strips it for strings above the 16-byte manual-decode threshold.
+    // `find` consumes only the original no-argument/`("utf-8")` form and
+    // requires end-of-statement, so it cannot re-match its own output
+    // (`...ignoreBOM:true})`); the applied guard below is the first line of
+    // defence and keeps a second pass byte-identical.
+    name: "utf8-bom-preserving",
+    find: /var\s+UTF8Decoder\s*=\s*(?:globalThis\.TextDecoder\s*&&\s*)?new\s+TextDecoder(?:\s*\(\s*"utf-8"\s*\)|\s*\(\s*\))?(?=\s*(?:;|$))/g,
+    replace: `var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder("utf-8",{ignoreBOM:true})`,
+    applied:
+      /var\s+UTF8Decoder\s*=[^;]*new\s+TextDecoder\(\s*"utf-8"\s*,\s*\{\s*ignoreBOM\s*:\s*true\s*\}\s*\)/,
+  },
+  {
     // `deno publish` (>= 2.8.2, denoland/deno#34549) rewrites the minified
     // import MODULE name inside every published .wasm ("a" -> "./a") and leaves
     // the glue alone, so the wasm imports from "./a" while the glue provides
@@ -120,12 +136,16 @@ export function applyDenoCompatPatches(source) {
   const missing = [];
 
   for (const patch of PATCHES) {
+    // Check the already-patched probe first: a patch whose `find` could still
+    // match a prefix of its own output must never apply twice.
+    if (patch.applied?.test(content)) {
+      applied.push(patch.name);
+      continue;
+    }
     if (patch.find.global) patch.find.lastIndex = 0;
     if (patch.find.test(content)) {
       if (patch.find.global) patch.find.lastIndex = 0;
       content = content.replace(patch.find, patch.replace);
-      applied.push(patch.name);
-    } else if (patch.applied?.test(content)) {
       applied.push(patch.name);
     } else {
       missing.push(patch.name);

@@ -2,9 +2,14 @@
  * @fileoverview WebAssembly module interface types for Emscripten
  */
 
-import type { RawMP4FreeformItem } from "./types/tags.ts";
+import type {
+  PropertyInput,
+  PropertyWriteOptions,
+  RawMP4FreeformItem,
+} from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
-import type { MP4AtomEditAccessors } from "./types/mp4-atom-edits.ts";
+import type { FileIdentity } from "./utils/file-identity.ts";
+import type { FileContent } from "./utils/publish.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
 export interface RawPicture {
@@ -108,48 +113,83 @@ export interface EmscriptenModule {
   onRuntimeInitialized?: () => void;
 }
 
+/** What FileHandle.holds() can tell (src/capi/taglib_holds.h). */
+export type HeldMetadata =
+  | "pictures"
+  | "ratings"
+  | "bext"
+  | "ixml"
+  | `mp4:${string}`;
+
 // Embind class interfaces
-export interface FileHandle extends MP4AtomEditAccessors {
-  loadFromBuffer(data: Uint8Array): boolean;
-  loadFromPath?(path: string): boolean;
+export interface FileHandle {
+  loadFromBuffer(data: Uint8Array, filenameHint?: string): boolean;
+  /**
+   * An opaque reference to this handle's established native class, for
+   * another handle's loadFromBufferLike.
+   */
+  nativeClass?(): unknown;
+  /**
+   * Load complete bytes with the native class `nativeClass` (from another
+   * handle's nativeClass()) instead of running selection: a partial save's
+   * replay keeps the class its window chose.
+   */
+  loadFromBufferLike?(data: Uint8Array, nativeClass: unknown): boolean;
+  /** loadPartial with the native class `nativeClass` (a settle after save). */
+  loadPartialLike?(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    nativeClass: unknown,
+  ): boolean;
+  loadFromPath?(path: string, size?: number): boolean;
+  /**
+   * The content of a handle opened by path (WASI): the file on disk, with what the last
+   * save() rendered into it. Undefined for a handle that has its bytes in memory.
+   */
+  pathContent?(): FileContent | undefined;
+  /** That content was written into the file of the handle, which has all of it now. */
+  settleSource?(): void;
+  /**
+   * Load a partial handle from its header and footer windows plus the real
+   * source length. The window stream exposes the true file length and tail
+   * offsets for reads; a partial save re-reads the complete source, replays
+   * the accepted edits on a fresh full handle, and saves that.
+   */
+  loadPartial?(
+    head: Uint8Array,
+    tail: Uint8Array,
+    totalSize: number,
+    filenameHint?: string,
+  ): boolean;
   isValid(): boolean;
-  save(options?: SaveOptions): boolean;
+  /**
+   * Save into the bytes in memory. A failure throws: SAVE_REFUSED left the handle as
+   * it was, and after any other it is to be invalidated.
+   */
+  save(options?: SaveOptions): void;
+  /** Whether an edit since the last save changed anything. */
+  isEdited(): boolean;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
-  setProperties(props: Record<string, string[]>): void;
+  /** The keys that no tag of the file holds in full, as `props` spells them. */
+  setProperties(props: PropertyInput, options?: PropertyWriteOptions): string[];
   getProperty(key: string): string;
   setProperty(key: string, value: string): void;
   isMP4(): boolean;
   getMP4Item(key: string): string;
   setMP4Item(key: string, value: string): void;
   removeMP4Item(key: string): void;
-  /**
-   * Exact-atom existence in the raw item map (not the property slot): a
-   * standard atom's read must not be answered by a freeform twin.
-   */
-  hasMP4Item?(key: string): boolean;
-  /**
-   * Apply one atom edit: no values removes the exact atom. Returns false for
-   * an unrepresentable mapped atom (the JS wrapper never lets it throw).
-   */
-  applyMP4AtomEdit?(key: string, type: number, values: Uint8Array[]): boolean;
-  /** @internal Test-only: TagLib's full atom -> property map as JSON. */
-  getMP4AtomPropertyMap?(): string;
   getMP4FreeformItems?(): RawMP4FreeformItem[];
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
-  getTagData(): import("./types/tags.ts").BasicTagData;
-  setTagData(data: Partial<import("./types/tags.ts").BasicTagData>): void;
-  /**
-   * Whether an extra-state field changed since load or the last save:
-   * undefined for a field the handle does not track. A reconstruct skips an
-   * unchanged field and copies a changed one, even when it is empty.
-   */
-  isFieldDirty?(field: string): boolean | undefined;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
   getBuffer(): Uint8Array;
+  /** Byte length of the extractable buffer; a native size query for save(). */
+  getBufferSize(): number;
   getPictures(): RawPicture[];
   setPictures(pictures: RawPicture[]): void;
   addPicture(picture: RawPicture): void;
+  replacePictureByType(picture: RawPicture): void;
   removePictures(): void;
   getChapters(): RawChapter[];
   setChapters(chapters: RawChapter[], mp4ChapterStyle: string): void;
@@ -175,23 +215,13 @@ export interface FileHandle extends MP4AtomEditAccessors {
   setId3v2Frames(id: string, data: Uint8Array[]): void;
   /** Remove all frames with this ID. */
   removeId3v2Frames(id: string): void;
-  /**
-   * WASI only: staged (unsaved) per-ID raw-frame replacements, for
-   * save-reconstruct copying. Absent on Embind (writes apply immediately).
-   */
-  getStagedId3v2Frames?(): Record<string, Uint8Array[]> | undefined;
   hasId3Tags(): { v1: boolean; v2: boolean };
+  /** Whether a removal would find this, also where no getter shows it. */
+  holds(what: HeldMetadata): boolean;
   stripId3Tags(opts: { v1: boolean; v2: boolean }): void;
-  /**
-   * Pending foreign-mean MP4 freeform atom removals (taglib-65nm), for
-   * save-reconstruct copying. WASI carries the list in tagData; Embind applies
-   * removals immediately, so its getter is undefined (nothing to copy).
-   */
-  getMp4ItemRemovals?(): string[] | undefined;
-  setMp4ItemRemovals?(removals: string[]): void;
-  getMp4ItemValues?(): Record<string, string> | undefined;
-  setMp4ItemValues?(values: Record<string, string>): void;
   destroy(): void;
+  /** Drop the parsed file: only a failed save settles the handle this way. */
+  invalidate?(): void;
 }
 
 /**
@@ -221,6 +251,12 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
   /** @internal Create a new (raw) file handle for audio file operations */
   createFileHandle(): FileHandle;
 
+  /**
+   * @internal Embind function: take the table of each property's spellings
+   * (src/runtime/property-spellings.ts). False when it is malformed.
+   */
+  setPropertySpellings?(table: Uint8Array): boolean;
+
   /** @internal Embind function: returns TagLib version (e.g. "2.2.1") */
   getVersion?(): string;
 
@@ -228,18 +264,25 @@ export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
   version?(): string;
 
   /**
-   * @internal WASI path mode: load an audio file by path, refusing content the
-   * boundary opened only because its extension named a format. A path resolves
-   * by extension first and upstream's `MPEG::File` calls any bytes valid, so the
-   * open alone cannot say whether anything was there, where a buffer of the same
-   * bytes is refused (taglib-j9ld). Absent on Emscripten, which reads a path into
-   * memory and validates it as a buffer.
+   * @internal WASI path mode: open an audio file by path through the shared
+   * native selector and bind the live handle to the actual opened descriptor's
+   * generation (verified against `expectedIdentity` when supplied). Absent on
+   * Emscripten, which reads a path into memory and validates it as a buffer.
    */
   loadAudioPath?(
     wasiPath: string,
     displayPath: string,
-  ): Promise<WasmFileHandle>;
+    expectedIdentity?: FileIdentity,
+  ): Promise<AudioPathOpenResult>;
 }
+
+/** The opened handle and the descriptor generation it actually bound to. */
+export type AudioPathOpenResult = {
+  readonly handle: WasmFileHandle;
+  readonly identity?: FileIdentity;
+  /** The generation of the descriptor now, whatever has become of the path. */
+  readonly currentIdentity: () => FileIdentity | undefined;
+};
 
 export interface WasmModule extends EmscriptenModule {
   // Alias for compatibility

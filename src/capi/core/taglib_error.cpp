@@ -9,30 +9,6 @@
 static std::array<char, 256> g_last_error_message{};
 static tl_error_code g_last_error_code = TL_SUCCESS;
 
-struct ErrorEntry {
-    tl_error_code code;
-    const char* message;
-};
-
-static const std::array<ErrorEntry, 9> ERROR_MESSAGES = {{
-    {TL_SUCCESS, "Success"},
-    {TL_ERROR_INVALID_INPUT, "Invalid input: Null pointer or zero size"},
-    {TL_ERROR_UNSUPPORTED_FORMAT, "Unsupported audio format"},
-    {TL_ERROR_MEMORY_ALLOCATION, "Memory allocation failed"},
-    {TL_ERROR_IO_READ, "Failed to read file"},
-    {TL_ERROR_IO_WRITE, "Failed to write file"},
-    {TL_ERROR_PARSE_FAILED, "Failed to parse audio file"},
-    {TL_ERROR_SERIALIZE_FAILED, "Failed to serialize tag data"},
-    {TL_ERROR_NOT_IMPLEMENTED, "Feature not yet implemented"},
-}};
-
-static const char* error_message_for(tl_error_code code) {
-    for (const auto& entry : ERROR_MESSAGES) {
-        if (entry.code == code) return entry.message;
-    }
-    return "Unknown error";
-}
-
 /** Bounded copy into the fixed error buffer (S5816-safe, no strncpy). */
 static void set_error_message(const char* message) {
     size_t len = 0;
@@ -45,10 +21,10 @@ static void set_error_message(const char* message) {
 
 extern "C" {
 
-// Set error with message
+// Set the error; the message is what the code alone does not say, or null
 void tl_set_error(tl_error_code code, const char* message) {
     g_last_error_code = code;
-    set_error_message(message ? message : error_message_for(code));
+    set_error_message(message ? message : "");
 }
 
 // Get last error message

@@ -7,7 +7,6 @@ import { readFile, rm, stat, writeFile } from "node:fs/promises";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
-import { FileOperationError } from "../src/errors.ts";
 import {
   cleanupTempFiles,
   createTempFile,
@@ -192,15 +191,8 @@ describe("Partial Loading", () => {
       maxFooterSize: 5 * 1024,
     });
 
-    try {
-      file.save();
-      expect(false, "Should have thrown error").toBeTruthy();
-    } catch (error) {
-      if (!(error instanceof Error)) throw error;
-      expect(
-        error.message.includes("Cannot save partially loaded file directly"),
-      ).toBeTruthy();
-    }
+    const error = expectThrows(() => file.save(), "SAVE_REFUSED");
+    expect(error.details).toStrictEqual({ reason: "partial-load" });
 
     file.dispose();
   });
@@ -218,6 +210,52 @@ describe("Partial Loading", () => {
     expectDefined(tag);
 
     file.dispose();
+  });
+
+  const NO_XING = join(TEST_FILES_DIR, "mp3/bitrate-mode/no-xing.mp3");
+
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] loads a large CBR MP3 without Xing fully under partial options`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const bytes = new Uint8Array(await readFile(NO_XING));
+      const full = await taglib.open(bytes, { partial: false });
+      const fullDuration = full.audioProperties()?.durationMs;
+      full.dispose();
+      const file = await taglib.open(new File([bytes], "no-xing.mp3"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.audioProperties()?.durationMs).toStrictEqual(fullDuration);
+        // Without a declared frame count the spliced image has synthetic
+        // geometry, so the producer must have loaded the complete file.
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+
+  it("[emscripten] loads a CBR MP3 without Xing fully from a path", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+    const bytes = new Uint8Array(await readFile(NO_XING));
+    const path = await createTempFile(".mp3");
+    await writeFile(path, bytes);
+    try {
+      const file = await taglib.open(path, {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+      } finally {
+        file.dispose();
+      }
+    } finally {
+      await rm(path).catch(() => {});
+    }
   });
 
   // Regression: taglib-upg — the partial-load saveToFile branch dropped chapters
@@ -264,11 +302,53 @@ describe("Partial Loading", () => {
     }
   });
 
-  // Regression: taglib-d14 — the partial-load reconstruct MERGES the editing
-  // handle's text PropertyMap over the full reload, so a property the user
-  // DELETED was silently re-added from the reload. The fix snapshots the header
-  // keys at load and subtracts user-deleted keys from the merge, so a deletion
-  // persists while untouched tags are still preserved. Emscripten-only (WASI
+  // Regression: taglib-upg — the partial-load saveToFile branch dropped chapters
+  // and ratings. WASI path-opens never partial-load (they use path-mode), so this
+  // is exercised on Emscripten, where partial loading actually engages.
+  it("should preserve chapters with an explicit end and ratings saved in place on a partial load (taglib-upg)", async () => {
+    const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
+    // Isolated copy in the temp dir — never mutate the shared fixture, and
+    // never land inside tests/test-files, which folder-api scans concurrently
+    // (taglib-otze). A partial handle publishes only over its own source, so
+    // the edit is saved in place and reopened from that path.
+    const src = await createTempFile(".mp3");
+    await writeFile(
+      src,
+      new Uint8Array(
+        await readFile(join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+      ),
+    );
+    try {
+      const file = await taglib.open(src, {
+        partial: true,
+        maxHeaderSize: 10 * 1024,
+        maxFooterSize: 5 * 1024,
+      });
+      file.setChapters([
+        { startTimeMs: 0, endTimeMs: 1000, title: "Intro", id: "ch1" },
+      ]);
+      file.setRatings([{ rating: 0.8, email: "a@b.c", counter: 3 }]);
+      await file.saveToFile();
+      file.dispose();
+
+      const reopened = await taglib.open(new Uint8Array(await readFile(src)));
+      try {
+        expect(reopened.getChapters().length, "chapters dropped").toStrictEqual(
+          1,
+        );
+        expect(reopened.getRatings().length, "ratings dropped").toStrictEqual(
+          1,
+        );
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      await rm(src).catch(() => {});
+    }
+  });
+
+  // Regression: taglib-d14 — a partial save must publish the live object's
+  // deletion, not re-add it from a reloaded projection. Emscripten-only (WASI
   // path-opens are full loads).
   it("propagates a text-property deletion on a partial load, preserving other tags (taglib-d14)", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
@@ -423,7 +503,7 @@ describe("a spliced partial image never escapes as the file", () => {
       const file = await tl.open(new File([big.slice()], "big.mp3"));
       try {
         file.tag().setTitle("edited");
-        expectThrows(() => file.getFileBuffer(), FileOperationError, "partial");
+        expectThrows(() => file.getFileBuffer(), "INVALID_ARGUMENT", "partial");
       } finally {
         file.dispose();
       }
@@ -483,6 +563,11 @@ describe("a spliced partial image never escapes as the file", () => {
       const second = await createTempFile(".mp3");
       const file = await tl.open(new File([mine.slice()], "mine.mp3"));
       try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
         file.tag().setTitle("first");
         await file.saveToFile(first);
         await writeFile(first, other);
@@ -500,6 +585,11 @@ describe("a spliced partial image never escapes as the file", () => {
       const target = await createTempFile(".mp3");
       const file = await tl.open(new File([largeMp3().slice()], "big.mp3"));
       try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
         file.setProperties({ mood: ["Transient"] });
         file.addPicture(TEST_PICTURES.frontCover);
         await file.saveToFile(target);
@@ -521,7 +611,7 @@ describe("a spliced partial image never escapes as the file", () => {
     });
 
     // An in-place save makes the source hold the handle's state, so a key added
-    // before it and removed after it must be removed by the next rebuild.
+    // before it and removed after it must be removed by the next save.
     // WASI opens a path in path mode, never partially: its half is a BASELINE.
     it(`[${backend}] a removal after an in-place partial saveToFile() stays removed`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -542,6 +632,470 @@ describe("a spliced partial image never escapes as the file", () => {
       const mood = reopened.properties().mood;
       reopened.dispose();
       expect(mood).toBeUndefined();
+    });
+  }
+});
+
+// A file is loaded partly only when its header and trailer state the duration
+// (partialGeometryAvailable), so the last chapter can end with the track. A file
+// with QuickTime chapters is loaded whole: their text lies in the mdat.
+describe("partial handles end the last chapter where the whole file does", () => {
+  const BACKENDS = ["wasi", "emscripten"] as const;
+  const MP3 = join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
+  const ALAC = join(TEST_FILES_DIR, "mp4/alac.m4a");
+  const MP3_WINDOWS = {
+    partial: true,
+    maxHeaderSize: 10 * 1024,
+    maxFooterSize: 5 * 1024,
+  } as const;
+  const MP4_WINDOWS = {
+    partial: true,
+    maxHeaderSize: 4096,
+    maxFooterSize: 1024,
+  } as const;
+
+  function freeAtom(totalSize: number): Uint8Array {
+    const atom = new Uint8Array(totalSize);
+    new DataView(atom.buffer).setUint32(0, totalSize);
+    atom.set(new TextEncoder().encode("free"), 4);
+    return atom;
+  }
+
+  /** A faststart MP4 (moov in the header) with a real QuickTime chapter track. */
+  async function faststartQuickTimeChapters(): Promise<Uint8Array> {
+    const base = new Uint8Array(readFileSync(ALAC));
+    const padded = new Uint8Array(base.length + 8192);
+    padded.set(base, 0);
+    padded.set(freeAtom(8192), base.length);
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const seed = await tl.open(padded, { partial: false });
+    try {
+      seed.setChapters(
+        [
+          { startTimeMs: 0, title: "Intro" },
+          { startTimeMs: 1000, title: "Chapter 1" },
+        ],
+        { mp4ChapterStyle: "quicktime" },
+      );
+      expect(seed.save(), "seed save").toStrictEqual(true);
+      return seed.getFileBuffer();
+    } finally {
+      seed.dispose();
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] loads a faststart MP4 with QuickTime chapters fully when partial is requested`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seed = await faststartQuickTimeChapters();
+      expect(seed.length > 4096 + 1024).toStrictEqual(true);
+      const file = await tl.open(
+        new File([new Uint8Array(seed)], "chapters-qt-faststart.m4a"),
+        MP4_WINDOWS,
+      );
+      const dst = await createTempFile(".m4a");
+      try {
+        // A partial handle refuses getFileBuffer; a full load returns the bytes.
+        expect(
+          file.getFileBuffer().length,
+          "QuickTime chapters must force a full load",
+        ).toStrictEqual(seed.length);
+        expect(
+          file.getChapters().map((c) => c.title),
+          "chapters readable",
+        ).toStrictEqual(["Intro", "Chapter 1"]);
+        file.setChapters([
+          { startTimeMs: 0, title: "Updated" },
+          { startTimeMs: 1500, title: "Second" },
+        ]);
+        await file.saveToFile(dst);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(new Uint8Array(await readFile(dst)), {
+          partial: false,
+        });
+        try {
+          expect(reopened.getChapters().map((c) => c.title)).toStrictEqual([
+            "Updated",
+            "Second",
+          ]);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+      }
+    });
+
+    it(`[${backend}] partial MP4 accepts setChapters without a last chapter end`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const base = new Uint8Array(readFileSync(ALAC));
+      const padded = new Uint8Array(base.length + 8192);
+      padded.set(base, 0);
+      padded.set(freeAtom(8192), base.length);
+      const dst = await createTempFile(".m4a");
+      const file = await tl.open(new File([padded], "plain.m4a"), {
+        ...MP4_WINDOWS,
+        // The trailing free atom's header must be observable from the window.
+        maxHeaderSize: 8192,
+        maxFooterSize: 4096,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
+        file.setChapters([{ startTimeMs: 0, title: "Intro" }]);
+        expect(file.getChapters().map((c) => c.endTimeMs)).toStrictEqual([
+          file.audioProperties()?.durationMs,
+        ]);
+        await file.saveToFile(dst);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(new Uint8Array(await readFile(dst)), {
+          partial: false,
+        });
+        try {
+          expect(reopened.getChapters().map((c) => c.title)).toStrictEqual([
+            "Intro",
+          ]);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+      }
+    });
+
+    it(`[${backend}] a partial MP3 ends the last chapter with the track, as a full one does`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new File([new Uint8Array(await readFile(MP3))], "kiss.mp3"),
+        MP3_WINDOWS,
+      );
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
+        const full = await tl.open(MP3, { partial: false });
+        const durationMs = full.audioProperties()?.durationMs;
+        full.dispose();
+        expect(durationMs).toBeGreaterThan(0);
+        file.setChapters([{ startTimeMs: 0, title: "Intro" }]);
+        const ends = () => file.getChapters().map((c) => c.endTimeMs);
+        const before = ends();
+        const dst = await createTempFile(".mp3");
+        try {
+          await file.saveToFile(dst);
+          const saved = await tl.open(dst, { partial: false });
+          const stored = saved.getChapters().map((c) => c.endTimeMs);
+          saved.dispose();
+          expect([before, stored, ends()]).toStrictEqual([
+            [durationMs],
+            [durationMs],
+            [durationMs],
+          ]);
+        } finally {
+          await rm(dst).catch(() => {});
+        }
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] partial MP3 persists an explicit last chapter end`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const dst = await createTempFile(".mp3");
+      const file = await tl.open(
+        new File([new Uint8Array(await readFile(MP3))], "kiss.mp3"),
+        MP3_WINDOWS,
+      );
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
+        file.setChapters([
+          { startTimeMs: 0, title: "Intro" },
+          { startTimeMs: 2000, endTimeMs: 4321, title: "Outro" },
+        ]);
+        await file.saveToFile(dst);
+      } finally {
+        file.dispose();
+      }
+      try {
+        const reopened = await tl.open(new Uint8Array(await readFile(dst)), {
+          partial: false,
+        });
+        try {
+          const chapters = reopened.getChapters();
+          expect(chapters.map((c) => c.title)).toStrictEqual([
+            "Intro",
+            "Outro",
+          ]);
+          expect(chapters[0].endTimeMs, "interior end").toStrictEqual(2000);
+          expect(
+            chapters[1].endTimeMs,
+            "explicit last end persists",
+          ).toStrictEqual(4321);
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(dst).catch(() => {});
+      }
+    });
+  }
+});
+
+// Partial geometry must describe the real file, not the window image. Where
+// the windows cannot establish every exposed measurement or trailer, the
+// loader falls back to the complete file.
+describe("partial geometry matches a full load or falls back", () => {
+  const BACKENDS = ["wasi", "emscripten"] as const;
+  const FLAC = join(TEST_FILES_DIR, "flac/kiss-snippet.flac");
+  const OGG = join(TEST_FILES_DIR, "ogg/kiss-snippet.ogg");
+  const MP3 = join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
+
+  async function fullProperties(
+    backend: (typeof BACKENDS)[number],
+    bytes: Uint8Array,
+  ) {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const file = await tl.open(bytes, { partial: false });
+    try {
+      return file.audioProperties();
+    } finally {
+      file.dispose();
+    }
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] large FLAC partial keeps the real bitrate`, async () => {
+      const base = new Uint8Array(await readFile(FLAC));
+      const bytes = new Uint8Array(2 * 1024 * 1024);
+      bytes.set(base, 0);
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "large.flac"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] FLAC with an ID3v1 trailer keeps truthful properties`, async () => {
+      const bytes = new Uint8Array(
+        await readFile(join(TEST_FILES_DIR, "flac/flac-appended-id3v1.flac")),
+      );
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "with-id3v1.flac"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 1024,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] Ogg partial keeps the real duration and bitrate`, async () => {
+      const bytes = new Uint8Array(await readFile(OGG));
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "kiss.ogg"), {
+        partial: true,
+        maxHeaderSize: 16384,
+        maxFooterSize: 8192,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] Ogg with a footer inside the final page falls back to a full load`, async () => {
+      const bytes = new Uint8Array(await readFile(OGG));
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "kiss.ogg"), {
+        partial: true,
+        maxHeaderSize: 16384,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] MPEG header ending after the Xing frame falls back to a full load`, async () => {
+      const bytes = new Uint8Array(await readFile(MP3));
+      const tagSize =
+        ((bytes[6] & 0x7f) << 21) |
+        ((bytes[7] & 0x7f) << 14) |
+        ((bytes[8] & 0x7f) << 7) |
+        (bytes[9] & 0x7f);
+      const audioStart = 10 + tagSize;
+      // kiss-snippet's first frame is MPEG-1 Layer III 128 kbps / 44.1 kHz.
+      const frameLength = 417;
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "edge.mp3"), {
+        partial: true,
+        maxHeaderSize: audioStart + frameLength,
+        maxFooterSize: 1024,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] MPEG header including the next frame header stays partial`, async () => {
+      const bytes = new Uint8Array(await readFile(MP3));
+      const tagSize =
+        ((bytes[6] & 0x7f) << 21) |
+        ((bytes[7] & 0x7f) << 14) |
+        ((bytes[8] & 0x7f) << 7) |
+        (bytes[9] & 0x7f);
+      const audioStart = 10 + tagSize;
+      const frameLength = 417;
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "chain.mp3"), {
+        partial: true,
+        maxHeaderSize: audioStart + frameLength + 4,
+        maxFooterSize: 1024,
+      });
+      try {
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+
+    it(`[${backend}] a footer smaller than ID3v1 falls back to a full load`, async () => {
+      const bytes = new Uint8Array(await readFile(MP3));
+      const expected = await fullProperties(backend, bytes);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new File([bytes], "small-footer.mp3"), {
+        partial: true,
+        maxHeaderSize: 4096,
+        maxFooterSize: 64,
+      });
+      try {
+        expect(file.getFileBuffer().length).toStrictEqual(bytes.length);
+        expect(file.audioProperties()).toStrictEqual(expected);
+      } finally {
+        file.dispose();
+      }
+    });
+  }
+});
+
+// Slice 1b: a partial save replays the edits on the full file, and then
+// settles the live handle on the rendered bytes, with the class chosen at
+// open. The 512-byte head window hides the "MAC " at offset 600, so the
+// window selects MPEG; a nameless reselection of the full bytes would pick
+// APE (TagLib's probe finds "MAC " anywhere in the first KB) and render the
+// MP3 through the APE writer.
+describe("a partial save keeps the class chosen at open", () => {
+  async function mp3WithHiddenApeMagic(): Promise<Uint8Array> {
+    const bytes = new Uint8Array(
+      await readFile(join(TEST_FILES_DIR, "mp3/bitrate-mode/cbr-lame.mp3")),
+    );
+    bytes.set(new TextEncoder().encode("MAC "), 600);
+    return bytes;
+  }
+
+  const WINDOWS = { partial: true, maxHeaderSize: 512, maxFooterSize: 512 };
+
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it(`[${backend}] two saves through one partial handle keep the MPEG writer`, async () => {
+      const out1 = await createTempFile(".mp3");
+      const out2 = await createTempFile(".mp3");
+      try {
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        const file = await tl.open(
+          new File([(await mp3WithHiddenApeMagic()).slice()], "audio.bin"),
+          WINDOWS,
+        );
+        try {
+          expectThrows(
+            () => file.getFileBuffer(),
+            "INVALID_ARGUMENT",
+            "the start and the end",
+          );
+          expect(file.getFormat()).toStrictEqual("MP3");
+          file.tag().setTitle("First");
+          await file.saveToFile(out1);
+          expect(file.getFormat(), "the settled class").toStrictEqual("MP3");
+          file.tag().setTitle("Second");
+          await file.saveToFile(out2);
+        } finally {
+          file.dispose();
+        }
+        for (const [out, title] of [
+          [out1, "First"],
+          [out2, "Second"],
+        ] as const) {
+          const reopened = await tl.open({
+            name: "out.mp3",
+            data: new Uint8Array(await readFile(out)),
+          });
+          try {
+            expect(reopened.getFormat()).toStrictEqual("MP3");
+            expect(reopened.tag().title, out).toStrictEqual(title);
+          } finally {
+            reopened.dispose();
+          }
+        }
+      } finally {
+        await rm(out1).catch(() => {});
+        await rm(out2).catch(() => {});
+      }
     });
   }
 });

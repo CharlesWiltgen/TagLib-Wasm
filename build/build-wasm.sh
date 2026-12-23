@@ -47,6 +47,7 @@ cd "$CMAKE_BUILD_DIR"
 echo "📦 Configuring TagLib with Emscripten..."
 
 # Configure TagLib with CMake for Emscripten.
+#
 # NOTE: -fwasm-exceptions must match the final emcc link below (and the WASI
 # build). Mixing Wasm EH with the legacy JS exception model across objects
 # breaks linkage, so TagLib and the shim must be compiled the same way.
@@ -78,6 +79,8 @@ cp "$BUILD_DIR/taglib_embind.cpp" "$BUILD_DIR/taglib_wasm.cpp"
 echo "🔗 Compiling Wasm module with Embind..."
 
 # Compile the Wasm module with Embind.
+# -I"$TAGLIB_DIR/taglib" (last, so installed headers win everywhere else) makes
+# internal TagLib headers reachable.
 # DEFAULT_TO_CXX: Emscripten >= 6.0.4 tightened the C++ runtime default for
 # emcc on .cpp inputs (wasm-ld: undefined symbol: operator new); opt in
 # explicitly so old and new toolchains link C++ deterministically.
@@ -93,11 +96,36 @@ echo "🔗 Compiling Wasm module with Embind..."
 # DYNAMIC_EXECUTION=0: Embind otherwise builds method invokers with
 # `new Function`, and workerd also rejects code generation from strings. The
 # fallback invoker in libembind.js keeps the same API without eval.
+# The metadata read helpers serialize through mpack, so the Emscripten build
+# links the same C MessagePack library the WASI build does. The C sources are
+# compiled separately: emcc rejects the C++ standard flag on a C translation
+# unit.
+MPACK_EMBUILD="$BUILD_DIR/mpack-emscripten"
+mkdir -p "$MPACK_EMBUILD"
+for mpack_src in mpack-common mpack-expect mpack-node mpack-platform \
+                  mpack-reader mpack-writer; do
+  emcc -c "$PROJECT_ROOT/lib/mpack/src/mpack/$mpack_src.c" \
+    -I"$PROJECT_ROOT/lib/mpack/src" -O3 \
+    -o "$MPACK_EMBUILD/$mpack_src.o"
+done
+
 emcc "$BUILD_DIR/taglib_wasm.cpp" \
   "$PROJECT_ROOT/src/capi/formats/taglib_lame.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_audio_props.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_file_type.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_shim_common.cpp" \
+  "$PROJECT_ROOT/src/capi/taglib_select.cpp" \
+  "$MPACK_EMBUILD/mpack-common.o" \
+  "$MPACK_EMBUILD/mpack-expect.o" \
+  "$MPACK_EMBUILD/mpack-node.o" \
+  "$MPACK_EMBUILD/mpack-platform.o" \
+  "$MPACK_EMBUILD/mpack-reader.o" \
+  "$MPACK_EMBUILD/mpack-writer.o" \
   -I"$PROJECT_ROOT/src/capi/formats" \
+  -I"$PROJECT_ROOT/lib/mpack/src" \
   -I"$CMAKE_BUILD_DIR/install/include" \
   -I"$CMAKE_BUILD_DIR/install/include/taglib" \
+  -I"$TAGLIB_DIR/taglib" \
   "$CMAKE_BUILD_DIR/install/lib/libtag.a" \
   "$CMAKE_BUILD_DIR/install/lib/libtag_c.a" \
   -o "$OUTPUT_DIR/taglib-wrapper.js" \

@@ -28,7 +28,6 @@ import type { TagLibError } from "../src/errors.ts";
 import { readMediaChecksum, setBufferMode } from "../src/simple/index.ts";
 import { TagLib } from "../src/taglib.ts";
 import { loadUnifiedTagLibModule } from "../src/runtime/unified-loader/index.ts";
-import { FileOperationError, InvalidFormatError } from "../src/errors.ts";
 import { HAS_WASI } from "./backend-adapter.ts";
 
 const TEMP_DIR = await mkdtemp(join(tmpdir(), "taglib-j9ld-"));
@@ -91,7 +90,7 @@ async function outcome(run: () => Promise<unknown>): Promise<Outcome> {
 }
 
 /** The unreadable inputs, each with the verdict every backend and every form
- * must reach. `INVALID_FORMAT` is "not audio"; `FILE_OPERATION` is "not there",
+ * must reach. `INVALID_FORMAT` is "not audio"; `FILE_NOT_FOUND` is "not there",
  * which a path reaches by the same route a buffer-mode open does: the read
  * fails before anything is asked of the decoder. */
 const UNREADABLE: Array<[string, (dir: string) => AudioFileInput, Outcome]> = [
@@ -130,7 +129,7 @@ const UNREADABLE: Array<[string, (dir: string) => AudioFileInput, Outcome]> = [
   ["junk path (.mp3)", (dir) => `${dir}/junk.mp3`, "throw:INVALID_FORMAT"],
   ["junk path (.bin)", (dir) => `${dir}/junk.bin`, "throw:INVALID_FORMAT"],
   ["junk path (.txt)", (dir) => `${dir}/junk.txt`, "throw:INVALID_FORMAT"],
-  ["missing path (.mp3)", (dir) => `${dir}/absent.mp3`, "throw:FILE_OPERATION"],
+  ["missing path (.mp3)", (dir) => `${dir}/absent.mp3`, "throw:FILE_NOT_FOUND"],
 ];
 
 /** The two backends the contract holds on. `setBufferMode(false)` is the
@@ -397,7 +396,7 @@ const UPSTREAM_CORPUS: Array<[string, string, string]> = [
   ["lib/taglib/tests/data/silence-1.wma", "ASF", "ASF"],
   ["lib/taglib/tests/data/silence-44-s.flac", "FLAC", "FLAC"],
   ["lib/taglib/tests/data/sinewave.flac", "FLAC", "FLAC"],
-  ["lib/taglib/tests/data/stripped.xm", "XM", "throw:INVALID_FORMAT"],
+  ["lib/taglib/tests/data/stripped.xm", "XM", "XM"],
   ["lib/taglib/tests/data/sv4_header.mpc", "MPC", "throw:INVALID_FORMAT"],
   ["lib/taglib/tests/data/sv5_header.mpc", "MPC", "throw:INVALID_FORMAT"],
   ["lib/taglib/tests/data/sv8_header.mpc", "MPC", "MPC"],
@@ -476,21 +475,47 @@ const OWN_CORPUS_EMSCRIPTEN: Array<[string, string, string]> = [
 /**
  * Rows where the path form accepts and the buffer form refuses, measured: the
  * parse reads a property out of upstream's deliberately corrupt bytes (an SV4
- * or SV5 MPC header, junk carrying a frame header, an XM with its tag stripped),
- * so TagLib can read *something* and the path form keeps answering exactly as it
- * did before this change. The buffer form's magic rules cannot place those
- * bytes — the reachability gap taglib-uat8 covers — and refusing them here would
- * mean refusing files the parse did read.
+ * or SV5 MPC header, junk carrying a frame header), so TagLib can read
+ * *something* and the path's extension admits it. A nameless buffer has no
+ * extension and no content evidence for them — the reachability gap
+ * taglib-uat8 covers. (stripped.xm left this set in slice 1a: XM's parser
+ * validates it, so the buffer opens too.)
  *
  * Pinned as a set, not as a count: widening it is the defect this test is here
  * to catch.
  */
 const PATH_ACCEPTS_WHILE_BUFFER_REFUSES: string[] = [
   "lib/taglib/tests/data/garbage.mp3",
-  "lib/taglib/tests/data/stripped.xm",
   "lib/taglib/tests/data/sv4_header.mpc",
   "lib/taglib/tests/data/sv5_header.mpc",
 ];
+
+/**
+ * Every row whose path or buffer verdict differs from the expectation, so one
+ * run reports the whole regression set instead of stopping at the first.
+ */
+async function corpusMismatches(
+  backend: "wasi" | "emscripten",
+  rows: ReadonlyArray<[string, string, string]>,
+): Promise<string[]> {
+  const mismatches: string[] = [];
+  for (const [path, expectedPath, expectedBuffer] of rows) {
+    const byPath = await openVerdict(backend, path);
+    if (byPath !== expectedPath) {
+      mismatches.push(`path: ${path}: ${byPath}, expected ${expectedPath}`);
+    }
+    const byBuffer = await openVerdict(
+      backend,
+      new Uint8Array(readFileSync(path)),
+    );
+    if (byBuffer !== expectedBuffer) {
+      mismatches.push(
+        `buffer: ${path}: ${byBuffer}, expected ${expectedBuffer}`,
+      );
+    }
+  }
+  return mismatches;
+}
 
 describe("corpus: a path and a buffer reach the verdict their bytes earn", () => {
   const CORPORA: Array<[string, Array<[string, string, string]>]> = [
@@ -500,15 +525,7 @@ describe("corpus: a path and a buffer reach the verdict their bytes earn", () =>
 
   for (const [corpus, rows] of CORPORA) {
     it(`[wasi] ${corpus}, ${rows.length} fixtures, both forms`, async () => {
-      for (const [path, expectedPath, expectedBuffer] of rows) {
-        expect(await openVerdict("wasi", path), `path: ${path}`).toStrictEqual(
-          expectedPath,
-        );
-        expect(
-          await openVerdict("wasi", new Uint8Array(readFileSync(path))),
-          `buffer: ${path}`,
-        ).toStrictEqual(expectedBuffer);
-      }
+      expect(await corpusMismatches("wasi", rows)).toStrictEqual([]);
     });
   }
 
@@ -527,16 +544,9 @@ describe("corpus: a path and a buffer reach the verdict their bytes earn", () =>
   });
 
   it("[emscripten] tests/test-files, both forms", async () => {
-    for (const [path, expectedPath, expectedBuffer] of OWN_CORPUS_EMSCRIPTEN) {
-      expect(
-        await openVerdict("emscripten", path),
-        `path: ${path}`,
-      ).toStrictEqual(expectedPath);
-      expect(
-        await openVerdict("emscripten", new Uint8Array(readFileSync(path))),
-        `buffer: ${path}`,
-      ).toStrictEqual(expectedBuffer);
-    }
+    expect(
+      await corpusMismatches("emscripten", OWN_CORPUS_EMSCRIPTEN),
+    ).toStrictEqual([]);
   });
 });
 
@@ -622,9 +632,13 @@ describe("a path outside every preopen", () => {
         await import("../src/runtime/wasi-host-loader.ts");
       const { WasiToTagLibAdapter } =
         await import("../src/runtime/wasi-adapter/adapter.ts");
+      const { toWasiPath } = await import("../src/taglib/open-audio-file.ts");
+      // The virtual path must be the one this platform's host path maps to:
+      // on Windows a host path becomes a drive-prefixed WASI path (/C/...).
+      const mapped = toWasiPath(TEMP_DIR);
       using wasi = await loadWasiHost({
         wasmPath: resolve("build/taglib-wasi.wasm"),
-        preopens: { "/mapped": TEMP_DIR },
+        preopens: { [mapped]: TEMP_DIR },
       });
       const adapter = new WasiToTagLibAdapter(wasi);
       (adapter as { isWasi?: boolean }).isWasi = true;
@@ -632,13 +646,13 @@ describe("a path outside every preopen", () => {
 
       await expectRejects(
         () => instance.open("/outside/nothing.mp3"),
-        FileOperationError,
-        "outside the WASI preopens",
+        "PATH_OUTSIDE_SANDBOX",
+        "/outside/nothing.mp3",
       );
       await expectRejects(
-        () => instance.open("/mapped/junk.mp3"),
-        InvalidFormatError,
-        "corrupted or in an unsupported format",
+        () => instance.open(join(TEMP_DIR, "junk.mp3")),
+        "INVALID_FORMAT",
+        "junk.mp3",
       );
     },
   );

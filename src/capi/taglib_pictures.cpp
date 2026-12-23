@@ -9,6 +9,7 @@
 #include <tlist.h>
 #include <tmap.h>
 #include <mp4file.h>
+#include <tpicturetype.h>
 #include <mpack/mpack.h>
 
 #include <array>
@@ -17,112 +18,31 @@
 #include <string>
 #include <vector>
 
-struct PictureTypeEntry {
-    const char* name;
-    uint32_t value;
-};
-
-static const std::array<PictureTypeEntry, 21> PICTURE_TYPES = {{
-    {"Artist",             8},
-    {"Back Cover",         4},
-    {"Band",               10},
-    {"Band Logo",          19},
-    {"Coloured Fish",      17},
-    {"Composer",           11},
-    {"Conductor",          9},
-    {"During Performance", 15},
-    {"During Recording",   14},
-    {"File Icon",          1},
-    {"Front Cover",        3},
-    {"Illustration",       18},
-    {"Lead Artist",        7},
-    {"Leaflet Page",       5},
-    {"Lyricist",           12},
-    {"Media",              6},
-    {"Movie Screen Capture", 16},
-    {"Other",              0},
-    {"Other File Icon",    2},
-    {"Publisher Logo",     20},
-    {"Recording Location", 13},
-}};
-
-static uint32_t picture_type_to_int(const TagLib::String& name) {
-    std::string utf8 = name.to8Bit(true);
-    for (const auto& entry : PICTURE_TYPES) {
-        if (utf8 == entry.name) return entry.value;
-    }
-    return 0;
-}
-
-static const char* picture_type_to_string(uint32_t value) {
-    for (const auto& entry : PICTURE_TYPES) {
-        if (entry.value == value) return entry.name;
-    }
-    return "Other";
-}
-
-uint32_t count_pictures(const TagLib::File* file) {
-    auto pictures = file->complexProperties("PICTURE");
-    return static_cast<uint32_t>(pictures.size());
+uint32_t count_pictures(TagLib::File* file) {
+    return static_cast<uint32_t>(taglib_wasm::shown_pictures(file).size());
 }
 
 void encode_pictures(mpack_writer_t* writer, TagLib::File* file) {
-    auto pictures = file->complexProperties("PICTURE");
-    if (pictures.isEmpty()) return;
+    const auto pictures = taglib_wasm::shown_pictures(file);
+    if (pictures.empty()) return;
+    const auto write_text = [&](const char* key, const TagLib::String& text) {
+        const std::string utf8 = text.to8Bit(true);
+        mpack_write_cstr(writer, key);
+        mpack_write_str(writer, utf8.c_str(), static_cast<uint32_t>(utf8.size()));
+    };
 
     mpack_write_cstr(writer, "pictures");
     mpack_start_array(writer, static_cast<uint32_t>(pictures.size()));
 
-    for (const auto& pic : pictures) {
+    for (const auto& picture : pictures) {
         mpack_start_map(writer, 4);
-
-        // mimeType
-        mpack_write_cstr(writer, "mimeType");
-        if (auto mimeIt = pic.find("mimeType"); mimeIt != pic.end()) {
-            std::string mime = mimeIt->second.toString().to8Bit(true);
-            mpack_write_str(writer, mime.c_str(),
-                            static_cast<uint32_t>(mime.size()));
-        } else {
-            mpack_write_cstr(writer, "application/octet-stream");
-        }
-
-        // data
+        write_text("mimeType", picture.mimeType);
         mpack_write_cstr(writer, "data");
-        if (auto dataIt = pic.find("data"); dataIt != pic.end()) {
-            TagLib::ByteVector bv = dataIt->second.toByteVector();
-            mpack_write_bin(writer, bv.data(),
-                            static_cast<uint32_t>(bv.size()));
-        } else {
-            mpack_write_bin(writer, "", 0);
-        }
-
-        // type
+        mpack_write_bin(writer, picture.data.data(),
+                        static_cast<uint32_t>(picture.data.size()));
         mpack_write_cstr(writer, "type");
-        if (auto typeIt = pic.find("pictureType"); typeIt != pic.end()) {
-            mpack_write_uint(writer, picture_type_to_int(
-                typeIt->second.toString()));
-        } else if (dynamic_cast<TagLib::MP4::File*>(file) != nullptr) {
-            // taglib-cvr: an MP4 covr atom has no per-atom picture type, so
-            // TagLib's MP4::Tag::complexProperties("PICTURE") emits no
-            // "pictureType" key. covr is album art by definition; read it back
-            // as Front Cover to match the Emscripten backend's getPictures()
-            // (type 3, "FrontCover" for MP4) and every other format's
-            // convention (ID3v2/FLAC/Xiph/ASF/APE all emit a real type).
-            mpack_write_uint(writer, picture_type_to_int("Front Cover"));
-        } else {
-            mpack_write_uint(writer, 0);
-        }
-
-        // description
-        mpack_write_cstr(writer, "description");
-        if (auto descIt = pic.find("description"); descIt != pic.end()) {
-            std::string desc = descIt->second.toString().to8Bit(true);
-            mpack_write_str(writer, desc.c_str(),
-                            static_cast<uint32_t>(desc.size()));
-        } else {
-            mpack_write_cstr(writer, "");
-        }
-
+        mpack_write_uint(writer, static_cast<uint32_t>(picture.type));
+        write_text("description", picture.description);
         mpack_finish_map(writer);
     }
 
@@ -220,52 +140,87 @@ static PictureParse parse_picture_entry(mpack_reader_t* reader,
     return Ok;
 }
 
-static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
-                           const ParsedPicture& parsed) {
+static TagLib::VariantMap picture_variant(const ParsedPicture& parsed) {
     TagLib::VariantMap picture;
     picture["data"] = parsed.data;
-    picture["mimeType"] =
-        taglib_wasm::normalize_picture_mime(parsed.mimeType);
-    picture["pictureType"] = TagLib::String(
-        picture_type_to_string(parsed.type), TagLib::String::UTF8);
+    picture["mimeType"] = parsed.mimeType;
+    TagLib::String typeName = TagLib::Utils::pictureTypeToString(
+        static_cast<int>(parsed.type));
+    picture["pictureType"] = typeName.isEmpty() ? TagLib::String("Other")
+                                                : typeName;
     picture["description"] = parsed.description;
-    pictures.append(picture);
+    return picture;
+}
+
+static void append_picture(TagLib::List<TagLib::VariantMap>& pictures,
+                           const ParsedPicture& parsed) {
+    pictures.append(picture_variant(parsed));
+}
+
+static tl_error_code parse_add_picture(mpack_reader_t* reader,
+                                       TagLib::File* file) {
+    if (mpack_peek_tag(reader).type != mpack_type_map) {
+        taglib_wasm::discard_value(reader);
+        return TL_SUCCESS;
+    }
+    const uint32_t fields = mpack_expect_map(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
+
+    ParsedPicture parsed;
+    if (parse_picture_entry(reader, fields, parsed) != Ok) {
+        return TL_ERROR_INTERNAL;
+    }
+    taglib_wasm::add_picture(file, picture_variant(parsed));
+    return TL_SUCCESS;
+}
+
+static tl_error_code parse_replace_picture(mpack_reader_t* reader,
+                                           TagLib::File* file) {
+    if (mpack_peek_tag(reader).type != mpack_type_map) {
+        taglib_wasm::discard_value(reader);
+        return TL_SUCCESS;
+    }
+    const uint32_t fields = mpack_expect_map(reader);
+    if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
+
+    ParsedPicture parsed;
+    if (parse_picture_entry(reader, fields, parsed) != Ok) {
+        return TL_ERROR_INTERNAL;
+    }
+    return taglib_wasm::replace_picture_by_type(file, picture_variant(parsed))
+               ? TL_SUCCESS
+               : TL_ERROR_WRONG_FORMAT;
 }
 
 static tl_error_code parse_picture_array(mpack_reader_t* reader,
-                                         TagLib::File* file) {
+                                        TagLib::File* file, bool* changed) {
     uint32_t count = mpack_expect_array(reader);
     TagLib::List<TagLib::VariantMap> pictures;
 
     for (uint32_t i = 0; i < count; i++) {
         uint32_t fields = mpack_expect_map(reader);
-        if (mpack_reader_error(reader) != mpack_ok) {
-            taglib_wasm::set_pictures(file, pictures);
-            return TL_ERROR_PARSE_FAILED;
-        }
+        if (mpack_reader_error(reader) != mpack_ok) return TL_ERROR_INTERNAL;
 
+        // The list replaces every picture, so it is applied whole or not at all.
         ParsedPicture parsed;
-        PictureParse result = parse_picture_entry(reader, fields, parsed);
-        if (result == Malformed) {
-            return TL_ERROR_PARSE_FAILED;
-        }
+        if (parse_picture_entry(reader, fields, parsed) != Ok) return TL_ERROR_INTERNAL;
         append_picture(pictures, parsed);
-        if (result == ReaderError) {
-            // Match the old parser: apply the completed list plus the partial
-            // entry, then fail.
-            taglib_wasm::set_pictures(file, pictures);
-            return TL_ERROR_PARSE_FAILED;
-        }
     }
 
     mpack_done_array(reader);
-    taglib_wasm::set_pictures(file, pictures);
+    taglib_wasm::set_pictures(file, pictures, changed);
     return TL_SUCCESS;
 }
 
 tl_error_code apply_pictures_from_msgpack(
-    TagLib::File* file, std::span<const uint8_t> data)
+    TagLib::File* file, std::span<const uint8_t> data, bool* changed)
 {
+    // Whatever fails to say otherwise changed the file: an add or a replace
+    // always does, a list as set_pictures tells.
+    bool unused = true;
+    if (changed == nullptr) changed = &unused;
+    *changed = true;
+    bool any = false;
     mpack_reader_t reader;
     mpack_reader_init_data(
         &reader, reinterpret_cast<const char*>(data.data()), data.size());
@@ -273,7 +228,7 @@ tl_error_code apply_pictures_from_msgpack(
     uint32_t map_count = mpack_expect_map(&reader);
     if (mpack_reader_error(&reader) != mpack_ok) {
         mpack_reader_destroy(&reader);
-        return TL_ERROR_PARSE_FAILED;
+        return TL_ERROR_INTERNAL;
     }
 
     bool found = false;
@@ -283,12 +238,32 @@ tl_error_code apply_pictures_from_msgpack(
         if (mpack_reader_error(&reader) != mpack_ok) break;
         if (klen >= key.size()) {
             mpack_reader_destroy(&reader);
-            return TL_ERROR_PARSE_FAILED;
+            return TL_ERROR_INTERNAL;
         }
         mpack_read_bytes(&reader, key.data(), klen);
         mpack_done_str(&reader);
         key[klen] = '\0';
 
+        if (std::strcmp(key.data(), "_addPicture") == 0) {
+            found = true;
+            any = true;
+            if (tl_error_code result = parse_add_picture(&reader, file);
+                result != TL_SUCCESS) {
+                mpack_reader_destroy(&reader);
+                return result;
+            }
+            continue;
+        }
+        if (std::strcmp(key.data(), "_replacePictureByType") == 0) {
+            found = true;
+            any = true;
+            if (tl_error_code result = parse_replace_picture(&reader, file);
+                result != TL_SUCCESS) {
+                mpack_reader_destroy(&reader);
+                return result;
+            }
+            continue;
+        }
         if (std::strcmp(key.data(), "pictures") != 0) {
             taglib_wasm::discard_value(&reader);
             continue;
@@ -301,16 +276,20 @@ tl_error_code apply_pictures_from_msgpack(
             continue;
         }
 
-        if (tl_error_code result = parse_picture_array(&reader, file);
+        bool listed = true;
+        if (tl_error_code result = parse_picture_array(&reader, file, &listed);
             result != TL_SUCCESS) {
             mpack_reader_destroy(&reader);
             return result;
         }
+        any = any || listed;
     }
 
     mpack_done_map(&reader);
     mpack_error_t error = mpack_reader_destroy(&reader);
 
     if (!found) return TL_SUCCESS;
-    return (error == mpack_ok) ? TL_SUCCESS : TL_ERROR_PARSE_FAILED;
+    if (error != mpack_ok) return TL_ERROR_INTERNAL;
+    *changed = any;
+    return TL_SUCCESS;
 }

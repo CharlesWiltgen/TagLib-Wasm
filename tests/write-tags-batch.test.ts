@@ -12,9 +12,18 @@
  */
 
 import { beforeAll, describe, expect, it } from "vite-plus/test";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import fc from "fast-check";
+import { writeFileSync } from "node:fs";
+import {
+  link,
+  mkdtemp,
+  readFile,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { expectRejects } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
 import {
@@ -22,6 +31,7 @@ import {
   readTags,
   writeTagsBatch,
 } from "../src/simple/index.ts";
+import type { PropertyMap, TagInput } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 
@@ -40,6 +50,17 @@ async function makeTempFiles(): Promise<TempFiles> {
   await writeFile(flac, new Uint8Array(await readFile(FIXTURE_PATH.flac)));
   await writeFile(corrupt, new Uint8Array(4096)); // not audio
   return { mp3, flac, corrupt };
+}
+
+/** The properties stored in the file at `path`. */
+async function withFile(path: string): Promise<PropertyMap> {
+  const tl = await TagLib.initialize();
+  const file = await tl.open(path);
+  try {
+    return file.properties();
+  } finally {
+    file.dispose();
+  }
 }
 
 async function bytesOf(path: string): Promise<Uint8Array> {
@@ -61,6 +82,33 @@ function runScenarios(): void {
     const flacTags = await readTags(flac);
     expect(mp3Tags.title).toStrictEqual(["New Title"]);
     expect(flacTags.artist).toStrictEqual(["New Artist"]);
+  });
+
+  it("writeTagsBatch takes tags read from the file as applyTagsToFile does", async () => {
+    const { mp3 } = await makeTempFiles();
+    await writeTagsBatch([
+      {
+        path: mp3,
+        properties: {
+          TRACKNUMBER: ["03/09"],
+          DISCNUMBER: ["01/02"],
+          BPM: ["127.53"],
+          DATE: ["1999-02-03"],
+        },
+      },
+    ]);
+    const tags = await readTags(mp3);
+    const after = async (edit: Partial<TagInput>) => {
+      const result = await writeTagsBatch([{ path: mp3, tags: edit }]);
+      expect(result.items[0].status).toStrictEqual("ok");
+      const { trackNumber, discNumber, bpm, date } = await withFile(mp3);
+      return [trackNumber, discNumber, bpm, date];
+    };
+    const same = [["03/09"], ["01/02"], ["127.53"], ["1999-02-03"]];
+    expect([
+      await after({ ...tags, album: ["New"] }),
+      await after({ ...tags, track: 4 }),
+    ]).toStrictEqual([same, [["4/09"], ...same.slice(1)]]);
   });
 
   it("onProgress reports processed/total with the current file", async () => {
@@ -150,6 +198,39 @@ function runScenarios(): void {
     const flacTags = await readTags(flac);
     expect(mp3Tags.title).toStrictEqual(["Mutated"]);
     expect(flacTags.title).toStrictEqual(["Mutated"]);
+  });
+
+  it("editTagsBatch saves once an async mutator has finished", async () => {
+    const { mp3, flac } = await makeTempFiles();
+    const mine = new RangeError("late");
+    const { items } = await editTagsBatch([mp3, flac], async (file, path) => {
+      file.tag().setTitle("First");
+      await Promise.resolve();
+      if (path === flac) throw mine;
+      file.tag().setArtist("Second");
+    });
+    expect(items.map(({ status }) => status)).toStrictEqual(["ok", "error"]);
+    expect(items[1]).toStrictEqual({
+      status: "error",
+      path: flac,
+      error: mine,
+    });
+    const saved = await readTags(mp3);
+    expect([saved.title, saved.artist]).toStrictEqual([["First"], ["Second"]]);
+    expect((await readTags(flac)).title).not.toStrictEqual(["First"]);
+  });
+
+  it("editTagsBatch gives back what the mutator threw", async () => {
+    const { mp3 } = await makeTempFiles();
+    const mine = new RangeError("mine");
+    const mutator = (): never => {
+      throw mine;
+    };
+    const { items } = await editTagsBatch([mp3], mutator);
+    expect(items).toStrictEqual([{ status: "error", path: mp3, error: mine }]);
+    await expect(
+      editTagsBatch([mp3], mutator, { continueOnError: false }),
+    ).rejects.toBe(mine);
   });
 
   it("empty input returns an empty result", async () => {
@@ -268,6 +349,167 @@ function runScenarios(): void {
     expect(props.title).toStrictEqual(["Combined"]);
     expect(props.barcode).toStrictEqual(["X1"]);
     expect(props.compilation).toStrictEqual(undefined);
+  });
+
+  // Owner decision (2026-12-15): entries for the same file apply in input
+  // order and all report ok.
+  // The default concurrency is 4: same-file entries must still serialize.
+  for (const concurrency of [1, 4]) {
+    it(`duplicate paths apply in input order and all report ok (concurrency ${concurrency})`, async () => {
+      const { mp3, flac } = await makeTempFiles();
+      const progress: Array<[number, number, string]> = [];
+      const result = await writeTagsBatch(
+        [
+          { path: mp3, tags: { title: "First", artist: "Kept" } },
+          { path: flac, tags: { title: "Other" } },
+          { path: mp3, tags: { title: "Last" } },
+        ],
+        {
+          concurrency,
+          onProgress: (processed, total, file) =>
+            progress.push([processed, total, file]),
+        },
+      );
+      expect(result.items.map((item) => item.status)).toStrictEqual([
+        "ok",
+        "ok",
+        "ok",
+      ]);
+      expect(result.items.map((item) => item.path)).toStrictEqual([
+        mp3,
+        flac,
+        mp3,
+      ]);
+      expect((await readTags(mp3)).title).toStrictEqual(["Last"]);
+      expect((await readTags(mp3)).artist).toStrictEqual(["Kept"]);
+      expect((await readTags(flac)).title).toStrictEqual(["Other"]);
+      expect(progress.map(([, total]) => total)).toStrictEqual([3, 3, 3]);
+      expect(
+        progress.map(([processed]) => processed).sort((a, b) => a - b),
+      ).toStrictEqual([1, 2, 3]);
+      expect(progress.filter(([, , file]) => file === mp3)).toHaveLength(2);
+      expect(progress.filter(([, , file]) => file === flac)).toHaveLength(1);
+    });
+  }
+
+  it("a change by another program between two entries for one file is kept", async () => {
+    const { mp3, flac } = await makeTempFiles();
+    const intruder = await bytesOf(flac);
+    const { items } = await writeTagsBatch(
+      [
+        { path: mp3, tags: { title: "First" } },
+        { path: mp3, tags: { title: "Second" } },
+      ],
+      {
+        concurrency: 1,
+        onProgress: (processed) => {
+          if (processed === 1) writeFileSync(mp3, intruder);
+        },
+      },
+    );
+    expect([items.map((item) => item.status), await bytesOf(mp3)]).toEqual([
+      ["ok", "error"],
+      intruder,
+    ]);
+  });
+
+  it("a failed entry changes nothing, and the next one for the file applies", async () => {
+    const { mp3 } = await makeTempFiles();
+    let call = 0;
+    const { items } = await editTagsBatch([mp3, mp3, mp3], (file) => {
+      call++;
+      file.setProperty(`ENTRY${call}`, "x");
+      if (call === 2) throw new Error("the second fails");
+    });
+    const { ENTRY1, ENTRY2, ENTRY3 } = await withFile(mp3);
+    expect([
+      items.map((item) => item.status),
+      ENTRY1,
+      ENTRY2,
+      ENTRY3,
+    ]).toStrictEqual([["ok", "error", "ok"], ["x"], undefined, ["x"]]);
+  });
+
+  it("entries behind a failed one for the file do not run with continueOnError=false", async () => {
+    const { mp3 } = await makeTempFiles();
+    let calls = 0;
+    await expectRejects(
+      () =>
+        editTagsBatch(
+          [mp3, mp3, mp3],
+          () => {
+            calls++;
+            throw new Error("the first fails");
+          },
+          { continueOnError: false },
+        ),
+      Error,
+      "the first fails",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(calls).toStrictEqual(1);
+  });
+
+  it("a batch leaves what its entries leave one by one", async () => {
+    const entry = fc.record({
+      name: fc.constantFrom(
+        "song1.mp3",
+        "./song1.mp3",
+        "link.mp3",
+        "song2.flac",
+      ),
+      key: fc.constantFrom("title", "artist", "album"),
+      value: fc.stringMatching(/^[a-z]{1,8}$/),
+    });
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(entry, { minLength: 2, maxLength: 8 }),
+        fc.integer({ min: 1, max: 6 }),
+        fc.boolean(),
+        async (entries, concurrency, linked) => {
+          const { mp3, flac } = await makeTempFiles();
+          const dir = dirname(mp3);
+          // Windows allows a symlink only to an administrator.
+          const alias = linked || process.platform === "win32" ? link : symlink;
+          await alias(mp3, join(dir, "link.mp3"));
+          const expected = new Map([
+            [mp3, { ...(await readTags(mp3)) }],
+            [flac, { ...(await readTags(flac)) }],
+          ]);
+          for (const { name, key, value } of entries) {
+            const tags = expected.get(name === "song2.flac" ? flac : mp3);
+            Object.assign(tags ?? {}, { [key]: [value] });
+          }
+          const { items } = await writeTagsBatch(
+            entries.map(({ name, key, value }) => ({
+              path: `${dir}/${name}`,
+              tags: { [key]: value },
+            })),
+            { concurrency },
+          );
+          expect([
+            items.filter((item) => item.status !== "ok"),
+            await readTags(mp3),
+            await readTags(flac),
+          ]).toStrictEqual([[], expected.get(mp3), expected.get(flac)]);
+          await rm(dir, { recursive: true, force: true });
+        },
+      ),
+      { numRuns: 60 }, // each run opens and saves up to eight files
+    );
+  });
+
+  it("duplicate paths do not reject with continueOnError=false", async () => {
+    const { mp3 } = await makeTempFiles();
+    const result = await writeTagsBatch(
+      [
+        { path: mp3, tags: { title: "First" } },
+        { path: mp3, tags: { title: "Second" } },
+      ],
+      { concurrency: 1, continueOnError: false },
+    );
+    expect(result.items.map((item) => item.status)).toStrictEqual(["ok", "ok"]);
+    expect((await readTags(mp3)).title).toStrictEqual(["Second"]);
   });
 
   it("writeTagsBatch properties take precedence over tags for the same key", async () => {

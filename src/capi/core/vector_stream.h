@@ -6,7 +6,7 @@
  * shared references, so when save() calls insert() -> truncate() -> resize() ->
  * detach(), the stream must deep-copy the entire file buffer.
  *
- * VectorStream::readBlock() constructs ByteVectors from raw pointers instead,
+ * VectorStream::read() constructs ByteVectors from raw pointers instead,
  * producing independent copies of only the small metadata blocks. Extracted
  * from build/taglib_embind.cpp so both backends use the same stream
  * (taglib-d3c).
@@ -14,8 +14,10 @@
 #pragma once
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include <taglib.h>
@@ -23,9 +25,11 @@
 #include <tfile.h>
 #include <tiostream.h>
 
+#include "live_stream.h"
+
 namespace taglib_wasm {
 
-class VectorStream : public TagLib::IOStream {
+class VectorStream : public LiveStream {
 public:
     explicit VectorStream(std::span<const char> data)
         : buf_(data.begin(), data.end()) {}
@@ -35,7 +39,7 @@ public:
 
     TagLib::FileName name() const override { return ""; }
 
-    TagLib::ByteVector readBlock(size_t length) override {
+    TagLib::ByteVector read(size_t length) override {
         if (length == 0 || position_ < 0 ||
             position_ >= static_cast<TagLib::offset_t>(buf_.size()))
             return TagLib::ByteVector();
@@ -113,6 +117,14 @@ public:
     const char* bufData() const { return buf_.data(); }
     size_t bufSize() const { return buf_.size(); }
 
+    /** Transfer the backing storage out; the stream is left empty at 0. */
+    std::vector<char> takeBuffer() {
+        position_ = 0;
+        std::vector<char> out = std::move(buf_);
+        buf_.clear();
+        return out;
+    }
+
 private:
     size_t clampToSize(TagLib::offset_t offset) const {
         return static_cast<size_t>(std::min<unsigned long long>(
@@ -120,6 +132,98 @@ private:
     }
 
     std::vector<char> buf_;
+    TagLib::offset_t position_ = 0;
+};
+
+/**
+ * A partial file's header and footer at their REAL file offsets, with an
+ * opaque gap between them. `length()` is the true source size and tail bytes
+ * live at [total - tail.size(), total), so TagLib's position/length-based
+ * measurements (FLAC bitrate, Ogg last-page granule and bitrate, trailing tag
+ * locations) are truthful without reading the middle. Every read that touches
+ * a window returns the whole logical range it spans: head bytes, zero-filled
+ * gap bytes, and tail bytes at their real offsets, so a backward search that
+ * starts in the head can reach the tail. A read wholly inside the gap returns
+ * nothing so a forward scan stops instead of walking the hole.
+ *
+ * Read-only: a partial handle is never saved natively (its edits are replayed
+ * on a fresh full handle).
+ */
+class WindowStream : public LiveStream {
+public:
+    WindowStream(std::span<const char> head, std::span<const char> tail,
+                 TagLib::offset_t totalSize)
+        : head_(head.begin(), head.end()),
+          tail_(tail.begin(), tail.end()),
+          totalSize_(totalSize) {}
+
+    WindowStream(std::vector<char>&& head, std::vector<char>&& tail,
+                 TagLib::offset_t totalSize)
+        : head_(std::move(head)),
+          tail_(std::move(tail)),
+          totalSize_(totalSize) {}
+
+    TagLib::FileName name() const override { return ""; }
+
+    TagLib::ByteVector read(size_t length) override {
+        if (length == 0 || position_ < 0) return {};
+        const uint64_t total = static_cast<uint64_t>(totalSize_);
+        const uint64_t pos = static_cast<uint64_t>(position_);
+        if (pos >= total) return {};
+        const uint64_t headLen = head_.size();
+        const uint64_t tailStart = total - tail_.size();
+        const uint64_t end =
+            std::min<uint64_t>(total, pos + static_cast<uint64_t>(length));
+        // A read wholly inside the opaque gap yields nothing; forward scans
+        // stop at the gap instead of walking a multi-megabyte hole.
+        if (pos >= headLen && end <= tailStart) return {};
+        const uint64_t size = end - pos;
+        TagLib::ByteVector v(static_cast<unsigned int>(size), 0);
+        if (pos < headLen) {
+            const uint64_t headBytes =
+                std::min<uint64_t>(size, headLen - pos);
+            std::memcpy(v.data(), head_.data() + pos,
+                        static_cast<size_t>(headBytes));
+        }
+        if (end > tailStart) {
+            const uint64_t copyStart = std::max<uint64_t>(pos, tailStart);
+            const uint64_t tailOffset = copyStart - tailStart;
+            const uint64_t copyLen = std::min<uint64_t>(
+                end - copyStart, tail_.size() - tailOffset);
+            if (copyLen > 0) {
+                std::memcpy(v.data() + (copyStart - pos),
+                            tail_.data() + tailOffset,
+                            static_cast<size_t>(copyLen));
+            }
+        }
+        position_ = static_cast<TagLib::offset_t>(end);
+        return v;
+    }
+
+    void writeBlock(const TagLib::ByteVector&) override {}
+    void insert(const TagLib::ByteVector&, TagLib::offset_t = 0,
+                size_t = 0) override {}
+    void removeBlock(TagLib::offset_t = 0, size_t = 0) override {}
+    bool readOnly() const override { return true; }
+    bool isOpen() const override { return true; }
+
+    void seek(TagLib::offset_t offset, Position p = Beginning) override {
+        switch (p) {
+        case Beginning: position_ = offset; break;
+        case Current:   position_ += offset; break;
+        case End:       position_ = totalSize_ + offset; break;
+        }
+    }
+
+    void clear() override {}
+    TagLib::offset_t tell() const override { return position_; }
+    TagLib::offset_t length() override { return totalSize_; }
+    void truncate(TagLib::offset_t) override {}
+
+private:
+    std::vector<char> head_;
+    std::vector<char> tail_;
+    TagLib::offset_t totalSize_;
     TagLib::offset_t position_ = 0;
 };
 

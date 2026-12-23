@@ -125,7 +125,7 @@ const metadata = await readTags(audioBuffer);
 console.log(metadata);
 
 // Write tags
-const modifiedBuffer = await applyTags(audioBuffer, {
+const { bytes: modifiedBuffer } = await applyTags(audioBuffer, {
   title: "New Title",
   artist: "New Artist",
   album: "New Album",
@@ -140,13 +140,13 @@ across different formats:
 ```typescript
 // Works the same for MP3, FLAC, M4A, etc.
 const tags = {
-  MUSICBRAINZ_TRACKID: "550e8400-e29b-41d4-a716-446655440000",
-  REPLAYGAIN_TRACK_GAIN: "-6.5 dB",
-  ACOUSTID_ID: "12345678-1234-1234-1234-123456789012",
+  musicbrainzTrackId: "550e8400-e29b-41d4-a716-446655440000",
+  replayGainTrackGain: "-6.5 dB",
+  acoustidId: "12345678-1234-1234-1234-123456789012",
 };
 
 // TagLib automatically maps to the correct format-specific fields
-const modifiedBuffer = await applyTags(audioBuffer, tags);
+const { bytes: modifiedBuffer } = await applyTags(audioBuffer, tags);
 ```
 
 ## Import Paths

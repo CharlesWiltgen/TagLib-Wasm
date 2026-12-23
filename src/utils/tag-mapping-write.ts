@@ -1,247 +1,286 @@
 /**
- * Write half of the typed PropertyMap bridge (taglib-saq6 split): TagInput
- * normalization and read-modify-write merges.
+ * Write half of the typed PropertyMap bridge: public field -> property key
+ * mapping. Callers submit only the fields they change; the shared handle
+ * merge preserves every untouched native spelling.
  */
 
+import { invalidArgument } from "../errors/argument-error.ts";
+import { propertyNotStored, type TagLibError } from "../errors/base.ts";
+import {
+  canonicalPropertyKey,
+  fromTagLibKey,
+} from "../constants/properties.ts";
+import type { UnsyncedLyrics } from "../constants/complex-properties.ts";
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
-import type { PropertyMap, TagInput } from "../types.ts";
-import { BASIC_FIELDS, NUMERIC_FIELDS } from "./tag-mapping-shared.ts";
+import type { PropertyMap, PropertyWriteOptions, TagInput } from "../types.ts";
+import { legacyKeyRemoval } from "./basic-tag.ts";
+import { sameValue } from "./same-value.ts";
+import {
+  mapPropertiesToExtendedTag,
+  NUMBERS_WITH_TOTAL,
+} from "./tag-mapping-read.ts";
+import {
+  fieldMeantBy,
+  type ResolvedField,
+  resolveField,
+} from "./tag-mapping-shared.ts";
 
-/**
- * Reconcile one track/disc pair against the value the file already has. See
- * {@link reconcilePairFields} for the two rules this encodes.
- */
-function reconcilePair(
-  currentProps: PropertyMap,
-  newProps: Record<string, string[] | undefined>,
-  input: Partial<TagInput>,
-  rawKey: "trackNumber" | "discNumber",
-  totalKey: "totalTracks" | "totalDiscs",
-  numericKey: "track" | "discNumber",
-): void {
-  const incoming = newProps[rawKey]?.[0];
+/** Typed fields, and raw properties that win over them. */
+export interface TagUpdate {
+  readonly tags?: Partial<TagInput>;
+  readonly properties?: Readonly<Record<string, string[]>>;
+}
 
-  if (incoming?.includes("/")) {
-    // The incoming pair is authoritative, so the separate total must be
-    // REMOVED, not merely omitted: under WASI's merge model an absent key means
-    // "unchanged", so dropping it would leave the file's stale total in place
-    // to contradict the new pair. An empty list is the explicit clear.
-    newProps[totalKey] = [];
-    return;
-  }
-
-  // A typed total replaces a denominator the file already states. The raw value
-  // must go out as the numerator alone, or the int-pair fold (MP3/MP4) keeps
-  // the pair's own denominator and the typed total is silently ignored. A raw
-  // pair supplied in the SAME call still wins (handled above).
-  if (
-    input[totalKey] !== undefined &&
-    input[rawKey as keyof TagInput] === undefined
-  ) {
-    const existing = currentProps[rawKey]?.[0];
-    const numerator =
-      input[numericKey] !== undefined
-        ? String(input[numericKey])
-        : existing?.split("/")[0];
-    if (numerator !== undefined && numerator !== "") {
-      newProps[rawKey] = [numerator];
-    }
-    return;
-  }
-
-  // Only the bare number was given, so inherit the total the file already has.
-  const numericOnly =
-    input[numericKey] !== undefined &&
-    input[rawKey as keyof TagInput] === undefined;
-  if (!numericOnly || incoming === undefined) return;
-  const existing = currentProps[rawKey]?.[0];
-  const slash = existing?.indexOf("/") ?? -1;
-  if (existing !== undefined && slash !== -1) {
-    newProps[rawKey] = [`${incoming}${existing.slice(slash)}`];
-  }
+/** One field that the caller gave, and what it stands for. */
+interface GivenField extends ResolvedField {
+  readonly field: string;
+  readonly value: unknown;
+  /** Whether it is what readTags() gives for the file, so no edit. */
+  readonly isAsRead: boolean;
 }
 
 /**
- * Reconcile the two ways a track/disc pair can be expressed, against the value
- * the file already has. Only this function has all three inputs — the current
- * properties, the normalized update, and the caller's original intent — which
- * is why neither `normalizeTagInput` (a pure transform, blind to the file) nor
- * the `tag()` surface (blind to the update) can do it.
- *
- * Two rules, both learned from getting them wrong:
- *
- *  - Setting only the NUMBER preserves an existing total. `tag().setTrack(5)`
- *    on a "3/12" yields "5/12", and `applyTags({track: 5})` used to yield "5" —
- *    the same intent producing different files.
- *  - A new raw pair supersedes any existing separate total. Spreading
- *    `currentProps` first meant a stale `totalTracks` of 5 could survive next
- *    to a new "3/12" and contradict it.
+ * Write `update` as one property edit. Returns what the file does not have afterwards,
+ * by the names the caller used and in that order: what no tag of it can hold, a name that
+ * is no tag field ("ALBUM", a misspelling), and a field that loses against another one of
+ * its property (a year beside a date of another year). In strict mode it throws with them
+ * instead, and `file` must be dropped, for it has the edit.
  */
-function reconcilePairFields(
-  currentProps: PropertyMap,
-  newProps: Record<string, string[] | undefined>,
-  input: Partial<TagInput>,
-): void {
-  const pairs = [
-    ["trackNumber", "totalTracks", "track"],
-    ["discNumber", "totalDiscs", "discNumber"],
-  ] as const;
-
-  for (const [rawKey, totalKey, numericKey] of pairs) {
-    reconcilePair(currentProps, newProps, input, rawKey, totalKey, numericKey);
+export function writeTagUpdate(
+  file: AudioFile,
+  { tags = {}, properties = {} }: TagUpdate,
+  options?: PropertyWriteOptions,
+): string[] {
+  const raw = Object.entries(properties).filter(([, v]) => v !== undefined);
+  const rawProperties = new Set(raw.map(([key]) => canonicalPropertyKey(key)));
+  const fields = givenFields(tags, file.properties()).filter(
+    ({ property }) => !rawProperties.has(property),
+  );
+  const edited = fields.filter((f) => !f.isAsRead);
+  const changed = normalizeTagInput(inputOf(edited));
+  const typed = {
+    ...normalizeTagInput(
+      inputOf(totalsToKeep([...Object.entries(changed), ...raw], fields)),
+    ),
+    ...changed,
+  };
+  const refused = new Set(
+    file.setProperties({ ...typed, ...Object.fromEntries(raw) }),
+  );
+  const written = mapPropertiesToExtendedTag(typed) as Record<string, unknown>;
+  const refusedProperties = new Set([...refused].map(canonicalPropertyKey));
+  const isLost = ({ field, value, property, kind }: GivenField): boolean => {
+    if (kind !== "text") return !isToldElsewhere(kind, tags);
+    return (
+      refusedProperties.has(property) ||
+      (isOtherForm(field) && stated(value) !== stated(written[field]))
+    );
+  };
+  const lost = edited.filter(isLost);
+  const notStored = [
+    ...lost.map(({ field }) => field),
+    ...raw.map(([key]) => key).filter((key) => refused.has(key)),
+  ];
+  if (options?.strict === true && notStored.length > 0) {
+    const reasons = lost
+      .filter(({ property }) => !refusedProperties.has(property))
+      .map(reasonOf);
+    throw propertyNotStored(notStored, file.getFormat(), reasons);
   }
+  return notStored;
 }
 
+const inputOf = (fields: readonly GivenField[]): Partial<TagInput> =>
+  Object.fromEntries(fields.map(({ field, value }) => [field, value]));
+
 /**
- * The property changes typed tag input makes to a file whose current map is
- * `currentProps`, WITHOUT touching the file. Only the changes: setProperties
- * merges on both backends, and re-sending an untouched field rewrites it under
- * its canonical spelling, which deleted an alias such as ORGANIZATION or EAN
- * (decision taglib-ry0r). Shared by {@link mergeTagUpdates} and the batch
- * writer, which folds raw wire-key entries into the same map so one
- * `setProperties` call carries every change (taglib-pmhp review).
+ * The totals given beside a number that one of `edits` removes. A file can store both as
+ * one, so the total would go with the number, though the caller says that there is one.
  */
-export function mergeTagUpdatesInto(
-  currentProps: PropertyMap,
+function totalsToKeep(
+  edits: readonly (readonly [property: string, values: unknown])[],
+  fields: readonly GivenField[],
+): GivenField[] {
+  const removed = new Set(
+    edits
+      .filter(([, values]) => Array.isArray(values) && !values.some(Boolean))
+      .map(([property]) => canonicalPropertyKey(property)),
+  );
+  const totals: string[] = NUMBERS_WITH_TOTAL.filter(([number]) =>
+    removed.has(canonicalPropertyKey(number)),
+  ).map(([, total]) => total);
+  return fields.filter((f) => totals.includes(f.field));
+}
+
+function givenFields(
   tags: Partial<TagInput>,
-): PropertyMap {
-  const newProps = normalizeTagInput(tags);
-  reconcilePairFields(currentProps, newProps, tags);
-  // The typed surface resolves the DATE-then-YEAR fallback (taglib-7ru2);
-  // writing the canonical date back must not leave the legacy YEAR field
-  // behind — same "authoritative incoming value" rule as the pair fields. An
-  // empty list is the explicit clear (taglib-nc5).
-  if (newProps.date !== undefined || newProps.year !== undefined) {
-    newProps.YEAR = [];
+  current: PropertyMap,
+): GivenField[] {
+  const read = mapPropertiesToExtendedTag(current) as Record<string, unknown>;
+  return Object.entries(tags)
+    .filter(([, value]) => value !== undefined)
+    .map(([field, value]) => ({
+      ...resolveField(field),
+      field,
+      value,
+      isAsRead: Object.hasOwn(read, field) && sameValue(value, read[field]),
+    }));
+}
+
+/** What a year, a track number or an advisory says: "" for none, and a number as text. */
+function stated(value: unknown): unknown {
+  if (value === undefined || value === 0 || value === "unspecified") return "";
+  return typeof value === "number" ? String(value) : value;
+}
+
+/** What is wrong with a field that no tag refused. */
+function reasonOf({ field, kind }: GivenField): string {
+  if (kind === "ratings" || kind === "chapters") {
+    return `${field} states ${kind} as text, which only setProperty() writes`;
   }
-  return newProps;
+  if (kind === "text") {
+    return `${field} differs from ${propertyName(field)}, which counts`;
+  }
+  const meant = fieldMeantBy(field);
+  return meant === undefined
+    ? `${field} is no tag field`
+    : `${field} is named ${meant} here`;
+}
+
+/**
+ * Whether a caller knows without a report that a field of this kind is not written. The
+ * text of a rating or of chapters needs none beside `ratings` or `chapters`, which have
+ * methods of their own.
+ */
+function isToldElsewhere(
+  kind: Exclude<ResolvedField["kind"], "text">,
+  tags: Record<string, unknown>,
+): boolean {
+  if (kind !== "ratings" && kind !== "chapters") return kind === "elsewhere";
+  const given = tags[kind];
+  return Array.isArray(given) && given.length > 0;
 }
 
 export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
-): void {
-  file.setProperties(mergeTagUpdatesInto(file.properties(), tags));
+  options?: PropertyWriteOptions,
+): string[] {
+  return writeTagUpdate(file, { tags }, options);
 }
 
-/** Apply the basic text fields. */
-function applyBasicInput(
-  input: Partial<TagInput>,
-  props: Record<string, string[]>,
-): void {
-  for (const field of [
-    "title",
-    "artist",
-    "album",
-    "comment",
-    "genre",
-  ] as const) {
-    const val = input[field];
-    if (val === undefined) continue;
-    props[field] = Array.isArray(val) ? val : [val];
-  }
+const wrongType = (field: string, expected: string): TagLibError =>
+  invalidArgument(field, `The field ${field} is ${expected}`, {
+    operation: "write",
+  });
+
+/** A field that is a number, as text. Its text is taken as well. */
+function numberText(field: string, value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Number.isFinite(value)) return String(value);
+  throw wrongType(field, "a number");
 }
 
-/** Year/date and the numeric/raw track pair, with raw values winning. */
-function applyDateAndTrack(
-  input: Partial<TagInput>,
-  props: Record<string, string[]>,
-): void {
-  if (input.year !== undefined) {
-    props.date = [String(input.year)];
+/** Decibels as the number that RFC 7845 stores. */
+function r128Text(field: string, value: unknown): string {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    throw wrongType(field, "a number of decibels, or a list of raw values");
   }
-  // `date` carries full precision and wins over the numeric `year` when both
-  // are set (taglib-bk7).
-  if (input.date !== undefined) {
-    props.date = Array.isArray(input.date) ? input.date : [input.date];
-  }
-  if (input.track !== undefined) {
-    props.trackNumber = [String(input.track)];
-  }
-  // `trackNumber` carries the raw string ("03", "3/12") and wins over the
-  // numeric `track` when both are set, exactly as `date` wins over `year`.
-  // Explicit rather than relying on the generic loop below running later.
-  if (input.trackNumber !== undefined) {
-    props.trackNumber = Array.isArray(input.trackNumber)
-      ? input.trackNumber
-      : [input.trackNumber];
-  }
+  return String(Math.round(value * 256));
 }
 
-/** Apply one non-basic input field with its typed-to-wire conversion. */
-function applyExtendedField(
-  field: string,
-  val: unknown,
-  props: Record<string, string[]>,
-): void {
-  if (field === "compilation") {
-    props[field] = [val ? "1" : "0"];
-  } else if (field === "advisory") {
-    // Tri-state -> ITUNESADVISORY (taglib-an30): "unspecified" is an explicit
-    // clear via the empty-list semantics (taglib-nc5). Anything else at
-    // runtime is ignored — never guess destructively.
-    if (val === "explicit") props.itunesAdvisory = ["1"];
-    else if (val === "clean") props.itunesAdvisory = ["2"];
-    else if (val === "unspecified") props.itunesAdvisory = [];
-  } else if (field === "bpm") {
-    // The typed surface treats BPM as an integer: the read side narrows any
-    // wire value to its leading integer (parseLeadingInt), so a fractional
-    // typed write would not round-trip — ID3v2 TBPM stores "120.5" verbatim
-    // while MP4's tmpo atom int-converts, producing format-divergent files
-    // from one input (taglib-ory8). Truncate toward zero here to mirror the
-    // read-side narrowing, and every format agrees. The raw wire surface is
-    // untouched: a raw setProperties({ BPM: ["120.5"] }) still stores the
-    // decimal verbatim on text frames (ID3v2, Vorbis).
-    props[field] = [String(Math.trunc(val as number))];
-  } else if (Object.hasOwn(NUMERIC_FIELDS, field)) {
-    props[field] = [String(val)];
-  } else if (field === "r128TrackGain" || field === "r128AlbumGain") {
-    // A number is decibels -> Q7.8 (dB x 256, rounded); a string[] is the raw
-    // wire integer and passes through verbatim.
-    props[field] = Array.isArray(val)
-      ? (val as string[])
-      : [String(Math.round((val as number) * 256))];
-  } else if (typeof val === "string") {
-    props[field] = [val];
-  } else if (Array.isArray(val)) {
-    props[field] = val as string[];
-  }
+function bpmText(value: unknown): string {
+  const text = numberText("bpm", value).trim();
+  if (text === "") return "";
+  const bpm = Math.trunc(Number(text));
+  if (!Number.isFinite(bpm)) throw wrongType("bpm", "a number");
+  return String(bpm);
 }
 
-/** Apply every non-basic input field. */
-function applyExtendedInput(
-  input: Partial<TagInput>,
-  props: Record<string, string[]>,
-): void {
-  for (const [field, val] of Object.entries(input)) {
-    if (Object.hasOwn(BASIC_FIELDS, field) || val === undefined) continue;
-    // Read-only output of includeProperties (taglib-3s1f): a readTags() ->
-    // applyTags() round-trip must not invent an EXTRAPROPERTIES wire key.
-    if (field === "extraProperties") continue;
-    applyExtendedField(field, val, props);
+const ADVISORIES: Readonly<Record<string, string[]>> = {
+  explicit: ["1"],
+  clean: ["2"],
+  unspecified: [],
+};
+
+function lyricText(lyric: string | UnsyncedLyrics | null): string {
+  const text = typeof lyric === "string" ? lyric : lyric?.text;
+  if (typeof text !== "string") {
+    throw wrongType("lyrics", "a text, or a list of texts or lyrics");
   }
+  return text;
 }
 
-/** Raw "n/total" already carries the total; never emit the derived field too. */
-function suppressDerivedTotals(props: Record<string, string[]>): void {
-  for (const [rawField, totalField] of [
-    ["trackNumber", "totalTracks"],
-    ["discNumber", "totalDiscs"],
-  ] as const) {
-    if (props[rawField]?.[0]?.includes("/")) delete props[totalField];
-  }
-}
+const numberValue = (field: string, value: unknown) => [
+  numberText(field, value),
+];
 
+/** 0 says that there is none, as in the setters of a year and a track. */
+const numberOrNone = (field: string, value: unknown) =>
+  value === 0 ? [] : numberValue(field, value);
+
+const r128Value = (field: string, value: unknown) =>
+  Array.isArray(value) ? (value as string[]) : [r128Text(field, value)];
+
+/** The fields that are not given as text, or not only. */
+const CONVERSIONS: Readonly<
+  Record<string, (field: string, value: unknown) => string[]>
+> = {
+  year: numberOrNone,
+  track: numberOrNone,
+  discNumber: numberValue,
+  totalTracks: numberValue,
+  totalDiscs: numberValue,
+  bpm: (_field, value) => [bpmText(value)],
+  r128TrackGain: r128Value,
+  r128AlbumGain: r128Value,
+  compilation(field, value) {
+    if (typeof value !== "boolean") throw wrongType(field, "true or false");
+    return [value ? "1" : "0"];
+  },
+  advisory(field, value) {
+    if (typeof value !== "string" || !Object.hasOwn(ADVISORIES, value)) {
+      throw wrongType(field, "explicit, clean or unspecified");
+    }
+    return ADVISORIES[value];
+  },
+  lyrics: (_field, value) =>
+    Array.isArray(value) ? value.map(lyricText) : textValue(value),
+};
+
+/** setProperties() refuses what is no text. */
+const textValue = (value: unknown): string[] =>
+  typeof value === "string" ? [value] : (value as string[]);
+
+/** The name of a property in a property map. */
+const propertyName = (field: string) =>
+  fromTagLibKey(resolveField(field).property);
+
+/** Whether `field` is another form of a property, as year is of date. */
+const isOtherForm = (field: string) => propertyName(field) !== field;
+
+/**
+ * The property edit that `input` makes. Where it has a property and another form of it,
+ * the property itself counts: a date says more than a year. An edit of the date or the
+ * track also removes its old copy (basic-tag.ts LEGACY_SCALAR_KEYS).
+ */
 export function normalizeTagInput(input: Partial<TagInput>): PropertyMap {
   const props: Record<string, string[]> = {};
-  applyBasicInput(input, props);
-  applyDateAndTrack(input, props);
-  applyExtendedInput(input, props);
-  // A raw "n/total" already carries the total, so do NOT also emit the derived
-  // `totalTracks`/`totalDiscs`: that would store the total twice (in the pair
-  // AND in a separate tag) on a readTags() -> applyTags() round-trip, since the
-  // typed read derives them. Raw wins, as it does for date-over-year
-  // (taglib-asg).
-  suppressDerivedTotals(props);
+  const given = Object.entries(input).filter(
+    ([field, value]) =>
+      value !== undefined && resolveField(field).kind === "text",
+  );
+  const forms = given.filter(([field]) => isOtherForm(field));
+  const properties = given.filter(([field]) => !isOtherForm(field));
+  for (const [field, value] of [...forms, ...properties]) {
+    const convert = Object.hasOwn(CONVERSIONS, field)
+      ? CONVERSIONS[field]
+      : undefined;
+    props[propertyName(field)] = convert?.(field, value) ?? textValue(value);
+  }
+  if (props.date !== undefined) Object.assign(props, legacyKeyRemoval("year"));
+  if (props.trackNumber !== undefined) {
+    Object.assign(props, legacyKeyRemoval("track"));
+  }
   return props;
 }

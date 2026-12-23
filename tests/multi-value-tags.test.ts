@@ -72,7 +72,7 @@ describe("applyTags with TagInput", () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     const input: Partial<TagInput> = { title: "New Title" };
 
-    const modified = await applyTags(new Uint8Array(original), input);
+    const modified = (await applyTags(new Uint8Array(original), input)).bytes;
     expectDefined(modified);
 
     const tags = await readTags(modified);
@@ -85,7 +85,7 @@ describe("applyTags with TagInput", () => {
       artist: ["Artist One", "Artist Two"],
     };
 
-    const modified = await applyTags(new Uint8Array(original), input);
+    const modified = (await applyTags(new Uint8Array(original), input)).bytes;
     expectDefined(modified);
 
     const tags = await readTags(modified);
@@ -94,9 +94,11 @@ describe("applyTags with TagInput", () => {
 
   it("should clear field when writing empty array", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      artist: [],
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        artist: [],
+      })
+    ).bytes;
     const tags = await readTags(modified);
 
     const isEmpty = (val: string[] | undefined) =>
@@ -107,9 +109,11 @@ describe("applyTags with TagInput", () => {
   it("should roundtrip many values in a single field", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
     const artists = Array.from({ length: 20 }, (_, i) => `Artist ${i + 1}`);
-    const modified = await applyTags(new Uint8Array(original), {
-      artist: artists,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        artist: artists,
+      })
+    ).bytes;
     const tags = await readTags(modified);
     expect(tags.artist).toStrictEqual(artists);
   });
@@ -122,7 +126,7 @@ describe("applyTags with TagInput", () => {
       year: 2025,
     };
 
-    const modified = await applyTags(new Uint8Array(original), input);
+    const modified = (await applyTags(new Uint8Array(original), input)).bytes;
     const tags = await readTags(modified);
 
     expect(tags.title).toStrictEqual(["Single Title"]);
@@ -149,11 +153,13 @@ describe("clearTags", () => {
 describe("applyTags with extended fields", () => {
   it("should roundtrip extended string fields via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      albumArtist: "Various Artists",
-      composer: ["Bach", "Handel"],
-      conductor: "Karajan",
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        albumArtist: "Various Artists",
+        composer: ["Bach", "Handel"],
+        conductor: "Karajan",
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -165,13 +171,15 @@ describe("applyTags with extended fields", () => {
 
   it("should roundtrip extended numeric and boolean fields via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      bpm: 128,
-      discNumber: 2,
-      totalTracks: 12,
-      totalDiscs: 3,
-      compilation: true,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        bpm: 128,
+        discNumber: 2,
+        totalTracks: 12,
+        totalDiscs: 3,
+        compilation: true,
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -185,9 +193,11 @@ describe("applyTags with extended fields", () => {
 
   it("should roundtrip compilation false via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      compilation: false,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        compilation: false,
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -197,10 +207,12 @@ describe("applyTags with extended fields", () => {
 
   it("should roundtrip MusicBrainz and ReplayGain fields via simple API", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      musicbrainzTrackId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-      replayGainTrackGain: "-6.54 dB",
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        musicbrainzTrackId: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        replayGainTrackGain: "-6.54 dB",
+      })
+    ).bytes;
 
     const taglib = await getTagLib();
     using audioFile = await taglib.open(modified);
@@ -213,13 +225,15 @@ describe("applyTags with extended fields", () => {
 
   it("should not drop extended fields when mixed with basic fields", async () => {
     const original = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(new Uint8Array(original), {
-      title: "Test Title",
-      artist: "Test Artist",
-      albumArtist: "Album Artist",
-      bpm: 140,
-      year: 2025,
-    });
+    const modified = (
+      await applyTags(new Uint8Array(original), {
+        title: "Test Title",
+        artist: "Test Artist",
+        albumArtist: "Album Artist",
+        bpm: 140,
+        year: 2025,
+      })
+    ).bytes;
 
     const tags = await readTags(modified);
     expect(tags.title).toStrictEqual(["Test Title"]);
@@ -236,13 +250,10 @@ describe("applyTags with extended fields", () => {
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 
-// Formats whose multi-value genre must round-trip in EXACT order. wma is
-// covered by a write-side rotation compensation for TagLib's ASF render
-// (taglib-ilrg): the render splits a multi-value attribute across the
-// Extended Content Description and Metadata Library objects, which parse
-// back as a left rotation; the shim applies the inverse on write. If a
-// TagLib bump ever fixes the render, the wma instances here go red and the
-// compensation must be removed.
+// Formats whose multi-value genre must round-trip in EXACT order. TagLib's ASF
+// render splits a multi-value attribute across the Extended Content
+// Description and Metadata Library objects, which parse back rotated
+// (src/capi/taglib_asf_value_order.h).
 const ORDER_PRESERVING_FORMATS = [
   "mp3",
   "m4a",
@@ -282,7 +293,7 @@ describe("multi-genre round-trip per format (parity)", () => {
   }
 });
 
-describe("ASF multi-value rotation compensation (taglib-ilrg)", () => {
+describe("ASF multi-value order survives a save (taglib-ilrg)", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] wma 3-value genre round-trips in exact order`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
@@ -299,13 +310,13 @@ describe("ASF multi-value rotation compensation (taglib-ilrg)", () => {
       const reopened = await tlR.open(buf);
       const props = reopened.properties() as Record<string, string[]>;
       reopened.dispose();
-      // TagLib's ASF render+parse left-rotates multi-value attributes by one
-      // ([A,B,C] -> [B,C,A]); the write-side compensation must restore the
-      // exact order. A naive reversal would give [A,C,B] here.
+      // TagLib's ASF render+parse rotates multi-value attributes; the exact
+      // order must survive. A naive reversal would give [A,C,B] here.
       expect(props.genre).toStrictEqual(["Pop", "Rock", "Jazz"]);
     });
 
-    it(`[${backend}] wma no-op save keeps multi-value order stable`, async () => {
+    // Each save reverses the two, so the order after both alone would look right.
+    it(`[${backend}] wma saves keep multi-value order stable`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
       const file = await tl.open(new Uint8Array(src));
@@ -318,7 +329,9 @@ describe("ASF multi-value rotation compensation (taglib-ilrg)", () => {
         forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
       });
       const second = await tl2.open(once);
-      second.save(); // no-op: no property changed
+      const first = second.getProperty("genre");
+      second.setProperty("composer", "Edited");
+      second.save();
       const twice = second.getFileBuffer();
       second.dispose();
 
@@ -326,44 +339,43 @@ describe("ASF multi-value rotation compensation (taglib-ilrg)", () => {
         forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
       });
       const third = await tl3.open(twice);
-      const props = third.properties() as Record<string, string[]>;
+      const last = third.getProperty("genre");
       third.dispose();
-      expect(props.genre).toStrictEqual(["Pop", "Rock"]);
+      expect([first, last]).toStrictEqual([
+        ["Pop", "Rock"],
+        ["Pop", "Rock"],
+      ]);
     });
   }
 });
 
-describe("embedded-null single-string multi-value (taglib-ktfn)", () => {
-  it("'Pop\\0Rock' via setProperty writes byte-identical TCON on both backends and reads back both values", async () => {
-    const written: Uint8Array[] = [];
+// 'Pop\0Rock' in one string (taglib-ktfn) was two values on MP3 and only
+// "Pop" on FLAC. It is now rejected on every format (taglib-mfmy.28,
+// tests/thin6-text-boundary.test.ts); the list form is the one way to write
+// several values, and stores the same bytes.
+describe("several values are written as a list, never NUL-joined", () => {
+  it("a genre list writes the NUL-separated TCON on both backends; the joined string is rejected", async () => {
     for (const backend of BACKENDS) {
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const src = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-      const file = await tl.open(new Uint8Array(src));
-      file.setProperty("genre", "Pop\u0000Rock");
-      file.save();
-      const buf = file.getFileBuffer();
-      const tcon = file.getId3v2Frames("TCON");
-      const body =
-        tcon.length === 1 ? new Uint8Array(tcon[0].data) : new Uint8Array(0);
-      file.dispose();
-      written.push(body);
-      expect(
-        new TextDecoder().decode(body),
-        `${backend} truncated the value after the embedded null`,
-      ).toStrictEqual("\u0003Pop\u0000Rock");
-      // The saved file must read back BOTH values (cross-backend read).
-      const tlR = await TagLib.initialize({
-        forceWasmType: backend === "wasi" ? "emscripten" : "wasi",
-      });
-      const reopened = await tlR.open(buf);
-      const props = reopened.properties() as Record<string, string[]>;
-      reopened.dispose();
-      expect(props.genre).toStrictEqual(["Pop", "Rock"]);
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
+      );
+      try {
+        expect(() => file.setProperty("genre", "Pop\u0000Rock")).toThrow(
+          "write several values as separate list entries",
+        );
+        file.setProperties({ genre: ["Pop", "Rock"] });
+        file.save();
+        expect(
+          file
+            .getId3v2Frames("TCON")
+            .map((frame) => new TextDecoder().decode(frame.data)),
+          backend,
+        ).toStrictEqual(["\u0003Pop\u0000Rock"]);
+        expect(file.properties().genre, backend).toStrictEqual(["Pop", "Rock"]);
+      } finally {
+        file.dispose();
+      }
     }
-    expect(
-      written[0],
-      "backends produced different TCON bytes for the same input",
-    ).toStrictEqual(written[1]);
   });
 });

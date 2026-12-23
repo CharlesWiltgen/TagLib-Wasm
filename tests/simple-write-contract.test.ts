@@ -2,8 +2,8 @@
  * @fileoverview Simple-API write contract (taglib-chrs): the byte-returning
  * writers take a PATH as an input, never as a write target — `applyTagsToFile`
  * and the batch writers are the disk surfaces. The WASI path-mode branch broke
- * that: the handle kept the path, so `save()` reached `writeTagsToWasmPath` and
- * rewrote the caller's file while the call promised only "the modified buffer".
+ * that: the handle kept the path, so `save()` wrote the caller's file in place
+ * while the call promised only "the modified buffer".
  *
  * All four writers (`applyTags`, `clearTags`, and the picture writers) share
  * one helper, `withAudioFileSave`, so the contract is pinned here through two
@@ -48,7 +48,7 @@ function runScenarios() {
     const path = await tempCopy("mp3");
     const before = new Uint8Array(await readFile(path));
 
-    const returned = await applyTags(path, { genre: "Probe Genre" });
+    const returned = (await applyTags(path, { genre: "Probe Genre" })).bytes;
 
     // The defect this pins: the path-mode handle wrote the tagged bytes to the
     // source instead of only returning them.
@@ -67,6 +67,17 @@ function runScenarios() {
     expect(new Uint8Array(await readFile(path))).toStrictEqual(before);
     expect(returned).not.toStrictEqual(before);
     expect((await readTags(returned)).title).toStrictEqual(undefined);
+  });
+
+  it("takes a year or a track of 0 for none, as setYear() and setTrack() do", async () => {
+    const path = await tempCopy("flac");
+    await applyTagsToFile(path, { year: 1999, track: 5 });
+    const { bytes, notStored } = await applyTags(path, { year: 0, track: 0 });
+    const { year, date, track, trackNumber } = await readTags(bytes);
+    expect([notStored, year, date, track, trackNumber]).toStrictEqual([
+      [],
+      ...Array.from({ length: 4 }, () => undefined),
+    ]);
   });
 
   it("applyTagsToFile(path) is the surface that writes in place", async () => {

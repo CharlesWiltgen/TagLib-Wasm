@@ -105,23 +105,25 @@ describe("RELEASETYPE multi-value round-trip (taglib-ecy4)", () => {
 describe("RELEASETYPE typed simple-API round-trip (taglib-ecy4)", () => {
   it("applyTags(string) -> readTags returns [string]", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.opus));
-    const modified = await applyTags(src, { releaseType: "single" });
+    const modified = (await applyTags(src, { releaseType: "single" })).bytes;
     const tags = await readTags(modified);
     expect(tags.releaseType).toStrictEqual(["single"]);
   });
 
   it("applyTags(string[]) -> readTags returns the array verbatim", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-    const modified = await applyTags(src, { releaseType: ["album", "EP"] });
+    const modified = (await applyTags(src, { releaseType: ["album", "EP"] }))
+      .bytes;
     const tags = await readTags(modified);
     expect(tags.releaseType).toStrictEqual(["album", "EP"]);
   });
 
   it("readTags -> applyTags round-trips multi-value losslessly", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.opus));
-    const withType = await applyTags(src, { releaseType: ["album", "EP"] });
+    const withType = (await applyTags(src, { releaseType: ["album", "EP"] }))
+      .bytes;
     const tags = await readTags(withType);
-    const back = await applyTags(withType, tags);
+    const back = (await applyTags(withType, tags)).bytes;
     expect((await readTags(back)).releaseType).toStrictEqual(["album", "EP"]);
   });
 });

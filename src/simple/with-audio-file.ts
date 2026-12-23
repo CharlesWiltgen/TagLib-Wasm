@@ -1,59 +1,104 @@
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import type { AudioFileInput, OpenOptions } from "../types.ts";
-import { FileOperationError, InvalidFormatError } from "../errors.ts";
-import { readFileData } from "../utils/file.ts";
+import { bindPath, readFileAcquisition } from "../utils/file.ts";
+import type { FileIdentity } from "../utils/file-identity.ts";
+import {
+  openPrivateBufferWithHint,
+  openWithDestinationExpectation,
+} from "../taglib/taglib-class.ts";
+import { saveToDestination } from "../taglib/audio-file-impl.ts";
+import type { SaveDestination } from "../utils/save-destinations.ts";
 import { getTagLib } from "./config.ts";
 
-export async function withAudioFile<T>(
-  file: AudioFileInput,
+async function usingAudioFile<T>(
+  audioFile: AudioFile,
   fn: (audioFile: AudioFile) => T | Promise<T>,
-  options?: OpenOptions,
 ): Promise<T> {
-  const taglib = await getTagLib();
-  const audioFile = await taglib.open(file, options);
   try {
-    if (!audioFile.isValid()) {
-      throw new InvalidFormatError(
-        "File may be corrupted or in an unsupported format",
-      );
-    }
     return await fn(audioFile);
   } finally {
     audioFile.dispose();
   }
 }
 
+export async function withAudioFile<T>(
+  file: AudioFileInput,
+  fn: (audioFile: AudioFile) => T | Promise<T>,
+  options?: OpenOptions,
+): Promise<T> {
+  // Bind before the first await (including initialization): a cwd change while
+  // getTagLib() is pending must not redirect the open to another file.
+  const bound = bindPath(file);
+  const taglib = await getTagLib();
+  return usingAudioFile(await taglib.open(bound, options), fn);
+}
+
+/**
+ * Opens a file that was noted before the first await, and only that version of it.
+ */
+export async function withNotedAudioFile<T>(
+  boundPath: string,
+  noted: SaveDestination,
+  fn: (audioFile: AudioFile) => T | Promise<T>,
+  options?: OpenOptions,
+): Promise<T> {
+  const taglib = await getTagLib();
+  const audioFile = await openWithDestinationExpectation(
+    taglib,
+    boundPath,
+    noted.expectation(),
+    options,
+  );
+  return usingAudioFile(audioFile, fn);
+}
+
 export async function withAudioFileSave(
   file: AudioFileInput,
-  fn: (audioFile: AudioFile) => void,
+  fn: (audioFile: AudioFile) => unknown,
+  expectedIdentity?: FileIdentity,
 ): Promise<Uint8Array> {
   // A path is an input here, never a write target (taglib-chrs): these writers
   // promise the modified buffer and nothing else, while a path-mode handle
-  // makes save() reach writeTagsToWasmPath and rewrite the caller's file. The
-  // disk surfaces are applyTagsToFile and the batch writers.
-  const input = typeof file === "string" ? await readFileData(file) : file;
+  // saves in place and rewrites the caller's file. The disk surfaces are
+  // applyTagsToFile and the batch writers.
+  const bound = bindPath(file);
+  if (typeof bound === "string") {
+    const acquired = await readFileAcquisition(bound, expectedIdentity);
+    const taglib = await getTagLib();
+    // Private bytes with the original path hint: extension-assisted parsing
+    // works, the acquisition generation is carried, and no in-place save
+    // destination is attached.
+    const audioFile = openPrivateBufferWithHint(
+      taglib,
+      acquired.data,
+      bound,
+      acquired.identity ?? expectedIdentity,
+    );
+    return usingAudioFile(audioFile, async (audioFile) => {
+      await fn(audioFile);
+      audioFile.save();
+      return audioFile.getFileBuffer();
+    });
+  }
   return withAudioFile(
-    input,
-    (audioFile) => {
-      fn(audioFile);
-      if (!audioFile.save()) {
-        throw new FileOperationError(
-          "save",
-          "Failed to save metadata changes. The file may be read-only or corrupted.",
-        );
-      }
+    bound,
+    async (audioFile) => {
+      await fn(audioFile);
+      audioFile.save();
       return audioFile.getFileBuffer();
     },
     { partial: false },
   );
 }
 
+/** Edits a file in place that was noted before the first await. */
 export async function withAudioFileSaveToFile(
-  file: string,
-  fn: (audioFile: AudioFile) => void,
+  bound: string,
+  fn: (audioFile: AudioFile) => unknown,
+  destination: SaveDestination,
 ): Promise<void> {
-  return withAudioFile(file, async (audioFile) => {
-    fn(audioFile);
-    await audioFile.saveToFile(file);
+  return withNotedAudioFile(bound, destination, async (audioFile) => {
+    await fn(audioFile);
+    await saveToDestination(audioFile, bound, destination);
   });
 }

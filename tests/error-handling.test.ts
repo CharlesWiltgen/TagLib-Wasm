@@ -12,19 +12,7 @@ import {
   readTags,
   setBufferMode,
 } from "../src/simple/index.ts";
-import {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  type isFileOperationError,
-  isInvalidFormatError,
-  type isMetadataError,
-  isTagLibError,
-  isUnsupportedFormatError,
-  type MetadataError,
-  type TagLibInitializationError,
-  UnsupportedFormatError,
-} from "../src/errors.ts";
+import { isTagLibError } from "../src/errors.ts";
 import { expectRejects, expectThrows } from "./_assert-helpers.ts";
 
 setBufferMode(true);
@@ -37,7 +25,7 @@ describe("Error Handling", () => {
 
     await expectRejects(
       async () => await taglib.open(tinyBuffer.buffer),
-      InvalidFormatError,
+      "INVALID_FORMAT",
       "100 bytes",
     );
 
@@ -48,8 +36,8 @@ describe("Error Handling", () => {
 
     await expectRejects(
       async () => await taglib.open(corruptedBuffer.buffer),
-      InvalidFormatError,
-      "Buffer size: 4.9 KB",
+      "INVALID_FORMAT",
+      "5000 bytes",
     );
   });
 
@@ -65,13 +53,13 @@ describe("Error Handling", () => {
     try {
       expectThrows(
         () => file.getMP4Item("----:com.apple.iTunes:iTunNORM"),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
         "MP3",
       );
 
       expectThrows(
         () => file.setMP4Item("test", "value"),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
         "MP3",
       );
     } finally {
@@ -82,21 +70,21 @@ describe("Error Handling", () => {
   it("file operation errors include operation context", async () => {
     await expectRejects(
       async () => await readTags("/non/existent/file.mp3"),
-      FileOperationError,
+      "FILE_NOT_FOUND",
       "/non/existent/file.mp3",
     );
 
     await expectRejects(
       async () => await readTags(123 as unknown as string),
-      FileOperationError,
-      "Invalid file input type",
+      "INVALID_ARGUMENT",
+      "The file is a path",
     );
   });
 
   it("environment errors indicate missing features", async () => {
     // Hiding every runtime global simulates an unsupported embedder: the
     // detector falls through to the browser-shaped tail, so filesystem access
-    // must throw EnvironmentError and readTags must reject. With the globals
+    // must throw ENVIRONMENT and readTags must reject. With the globals
     // intact (and the memoized platform IO reset) the same fixture read
     // succeeds, so these assertions can fail. Measured: readTags on the hidden
     // path rejects while intact it resolves.
@@ -113,8 +101,8 @@ describe("Error Handling", () => {
 
       expectThrows(
         () => getPlatformIO(),
-        EnvironmentError,
-        "does not support filesystem operations",
+        "ENVIRONMENT",
+        "has no access to files",
       );
 
       await expectRejects(
@@ -142,13 +130,10 @@ describe("Error Handling", () => {
       await taglib.open(new Uint8Array(50).buffer);
     } catch (error) {
       expect(isTagLibError(error)).toStrictEqual(true);
-      expect(isInvalidFormatError(error)).toStrictEqual(true);
-      expect(isUnsupportedFormatError(error)).toStrictEqual(false);
-
-      if (isInvalidFormatError(error)) {
-        expect(error.bufferSize).toStrictEqual(50);
-        expect(error.code).toStrictEqual("INVALID_FORMAT");
-      }
+      expect(isTagLibError(error, "UNSUPPORTED_OPERATION")).toBe(false);
+      expect(
+        isTagLibError(error, "INVALID_FORMAT") && error.details,
+      ).toStrictEqual({ bufferSize: 50 });
     }
   });
 
@@ -216,8 +201,6 @@ describe("Error Handling", () => {
         switch (error.code) {
           case "INVALID_FORMAT":
             expect(error.code).toStrictEqual("INVALID_FORMAT");
-            break;
-          case "UNSUPPORTED_FORMAT":
             break;
           default:
             throw new Error("Unexpected error code");

@@ -29,14 +29,15 @@ Import, export, and copy cover art by file path:
 ```typescript
 import { copyCoverArt, exportCoverArt, importCoverArt } from "taglib-wasm";
 
-// Export cover art to a file
-await exportCoverArt("song.mp3", "cover.jpg");
+// Export cover art to a file; undefined when there is none
+const written = await exportCoverArt("song.mp3", "cover.jpg");
+console.log(written?.mimeType, written?.size);
 
 // Import cover art from file (modifies audio file in place)
 await importCoverArt("song.mp3", "new-cover.jpg");
 
-// Copy cover art between files
-await copyCoverArt("source.mp3", "target.mp3");
+// Copy cover art between files; 0 when the source has none
+const copied = await copyCoverArt("source.mp3", "target.mp3");
 ```
 
 ## Browser/Canvas Integration
@@ -141,7 +142,10 @@ Different audio formats have varying levels of picture support:
 
 - **MP3 (ID3v2)**: Full support for all picture types. An MP3 carrying only an
   ID3v1 tag gets an ID3v2 tag created on the first picture write.
-- **FLAC**: Full support via PICTURE blocks
+- **FLAC**: Full support via PICTURE blocks. A FLAC can also hold pictures in
+  its Vorbis comment or in an ID3v2 tag that another program added, and an MP3 in an
+  APEv2 tag. These are shown and edited too; see
+  [Files with multiple tags](../concepts/files-with-multiple-tags.md#pictures-and-ratings).
 - **MP4/M4A**: Multiple `covr` atoms allowed, but the atom carries no picture
   type or description, so every picture reads back as `"FrontCover"` with no
   description (matching the other formats' convention); BackCover/Media
@@ -163,12 +167,13 @@ Different audio formats have varying levels of picture support:
   BackCover or other type fills its slot only when empty and is discarded when
   occupied. `setPictures()` subjects its whole list to the same two-slot rule
 - **Matroska**: Pictures are attachments; attachments carry no picture type, so
-  every picture reads back as `"Other"`. `addPicture()` rewrites the attachment
-  list: every picture's bytes survive, but attachment filenames and UIDs are
-  regenerated
+  every picture reads back as `"Other"`. `setPictures()` replaces the
+  attachment list; `addPicture()` appends one attachment to the existing list
+  (every picture's bytes survive), assigning the new attachment a generated
+  filename and UID
 
 Formats without a picture-capable tag (MOD, S3M, XM, IT and SHN) reject a
-non-empty `setPictures()`/`addPicture()` with `UnsupportedFormatError` at the
+non-empty `setPictures()`/`addPicture()` with `UNSUPPORTED_OPERATION` at the
 call on both backends. `removePictures()` and `setPictures([])` are no-ops that
 are not rejected — a format whose save is unsupported for an unrelated reason
 can still fail at `save()` (SHN).
@@ -179,13 +184,13 @@ GIF and BMP; every other MIME type reads back as `"image/"`.
 
 ### Staged vs saved reads
 
-`getPictures()` before `save()` is not contractual: WASI returns the staged
-list, while Emscripten returns TagLib's normalized view. Read pictures after
-reopening the saved bytes when the MIME type, picture type or description
-matters. Storage normalizes per format: APEv2 has no MIME field and keeps at
-most a front and a back picture; Matroska attachments carry no picture type;
-MP4 `covr` carries no type or description and supports only the four MIME types
-above.
+`getPictures()` before `save()` is not contractual: it reports the live TagLib
+object's view (WASI projects the live object, Emscripten returns TagLib's
+normalized view). Read pictures after reopening the saved bytes when the MIME
+type, picture type or description matters. Storage normalizes per format: APEv2
+has no MIME field and keeps at most a front and a back picture; Matroska
+attachments carry no picture type; MP4 `covr` carries no type or description
+and supports only the four MIME types above.
 
 ## Example: Album Art Manager
 
@@ -320,7 +325,7 @@ function canvasToPicture(
 #### dataURLToPicture()
 
 Parses a `data:<mime>;base64,...` URL into a `Picture`; throws
-`InvalidFormatError` on a malformed URL.
+`INVALID_ARGUMENT` on a malformed URL.
 
 ```typescript
 function dataURLToPicture(
@@ -441,15 +446,23 @@ function exportAllPictures(
 
 #### exportPictureByType()
 
-Extracts a single picture of the given type to an image file; throws if no
-picture of that type exists.
+Extracts a single picture of the given type to an image file, and tells what it wrote.
+When there is no picture of that type, it writes nothing and resolves `undefined`.
+`exportCoverArt()` does the same for the front cover, or the first picture without one.
 
 ```typescript
 function exportPictureByType(
   audioPath: string,
   imagePath: string,
   type: PictureType,
-): Promise<void>;
+): Promise<ExportedPicture | undefined>;
+
+interface ExportedPicture {
+  path: string; // as you wrote it
+  mimeType: string;
+  type: PictureType;
+  size: number; // bytes
+}
 ```
 
 #### importPictureWithType()

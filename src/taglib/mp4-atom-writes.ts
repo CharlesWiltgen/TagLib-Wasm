@@ -1,50 +1,11 @@
 /**
- * Shared MP4 write helpers used by both backends (ADR-010): the raw freeform
- * group diff a list write records, the RATING atom the rating channel mirrors,
- * and the property entries a typed `tag()` setter records for a rebuild.
+ * Shared MP4 write helpers used by both backends: the exact-atom edits a raw
+ * freeform-list write implies.
  *
  * Everything here is pure; the backends keep their own state and write paths.
  */
 
-import type { BasicTagData, RawMP4FreeformItem } from "../types/tags.ts";
-import { canonicalField, type AtomEditLog } from "./mp4-atom-edits.ts";
-import { renderItemValue } from "./mp4-item-render.ts";
-
-/** The RATING freeform atom the ratings channel writes. */
-export const RATING_ATOM = "----:com.apple.iTunes:RATING";
-
-/** The pair atom and the raw property field it folds into. */
-const PAIR_RAW_FIELDS = [
-  ["trkn", "trackNumber"],
-  ["disk", "discNumber"],
-] as const;
-
-/**
- * The folded raw pair values a write supersedes, by field (null = removal).
- *
- * A property write materializes and then drops a pending `trkn`/`disk` edit,
- * so only its own total survives in the written-value record; a rebuild then
- * replays the total against the file's original pair and loses the edit (I1).
- * Record the folded raw pair instead. A write that names the field itself
- * already records its own value and is skipped.
- */
-export function foldedPairWrites(
-  before: AtomEditLog,
-  after: AtomEditLog,
-  entries: Readonly<Record<string, readonly string[] | undefined>>,
-): Map<string, readonly string[] | null> {
-  const named = new Set(Object.keys(entries).map(canonicalField));
-  const folded = new Map<string, readonly string[] | null>();
-  for (const [atom, raw] of PAIR_RAW_FIELDS) {
-    const edit = before.get(atom);
-    if (edit === undefined || after.has(atom) || named.has(raw)) continue;
-    folded.set(
-      raw,
-      edit.values.length === 0 ? null : [renderItemValue(atom, edit)],
-    );
-  }
-  return folded;
-}
+import type { RawMP4FreeformItem } from "../types/tags.ts";
 
 /** Group raw freeform items by their full `----:mean:name` atom key. */
 export function groupByAtom(
@@ -78,37 +39,31 @@ export function sameGroup(
   });
 }
 
-/** The property entries a `setTagData` write records, with its pair rule. */
-export interface BasicTagWrite {
-  /** The values the write carried; `""`/`0` are clears. */
-  readonly entries: Record<string, string[]>;
-  /** A typed track clear also clears the sibling total. */
-  readonly clearingTrack: boolean;
+/** One atom's value group changed between two raw freeform lists. */
+export interface FreeformAtomEdit {
+  readonly atom: string;
+  readonly type: number;
+  readonly values: Uint8Array[];
 }
 
-/** One typed setter value as its property entries (`""`/`0` are clears). */
-function entryValue(value: string | number | undefined): string[] {
-  if (typeof value === "number") return value > 0 ? [String(value)] : [];
-  if (typeof value === "string" && value !== "") return [value];
-  return [];
-}
-
-/**
- * The property entries a typed `tag()` setter records: numbers as decimal
- * strings, `""`/`0` as clears. A typed track clear removes the WHOLE pair, so
- * it extends to the pending total; without that clear the recorded total
- * outlives the cleared number and a rebuild replays it as `0/total`
- * (Emscripten's live `setTrack(0)` removes `trkn`).
- */
-export function basicTagWriteEntries(
-  data: Partial<BasicTagData>,
-): BasicTagWrite {
-  const entries: Record<string, string[]> = {};
-  for (const key of Object.keys(data) as (keyof BasicTagData)[]) {
-    const value = data[key];
-    entries[key] = entryValue(value);
+/** The exact-atom edits a full freeform-list write implies. */
+export function freeformAtomEdits(
+  previousItems: readonly RawMP4FreeformItem[],
+  nextItems: readonly RawMP4FreeformItem[],
+): FreeformAtomEdit[] {
+  const previous = groupByAtom(previousItems);
+  const next = groupByAtom(nextItems);
+  const edits: FreeformAtomEdit[] = [];
+  for (const atom of new Set([...previous.keys(), ...next.keys()])) {
+    const was = previous.get(atom) ?? [];
+    const now = next.get(atom) ?? [];
+    if (sameGroup(was, now)) continue;
+    const type = now[0]?.type ?? was[0]?.type ?? 1;
+    edits.push({
+      atom,
+      type,
+      values: now.map((item) => new Uint8Array(item.value)),
+    });
   }
-  const clearingTrack = data.track !== undefined && data.track <= 0;
-  if (clearingTrack) entries.totalTracks = [];
-  return { entries, clearingTrack };
+  return edits;
 }

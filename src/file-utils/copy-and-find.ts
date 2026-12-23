@@ -1,13 +1,12 @@
-import { MetadataError } from "../errors/classes.ts";
 import type { Picture } from "../types.ts";
+import { coverOf } from "../simple/picture-operations.ts";
 import {
-  applyCoverArt,
-  applyPictures,
-  readCoverArt,
-  readPictures,
-} from "../simple/index.ts";
-import { readFileData } from "../utils/file.ts";
-import { writeFileData } from "../utils/write.ts";
+  withAudioFileSaveToFile,
+  withNotedAudioFile,
+} from "../simple/with-audio-file.ts";
+import { editInTurn } from "../utils/save-destinations.ts";
+import { readFileData, resolveAbsolutePath } from "../utils/file.ts";
+import { joinDisplayPath, joinHostPath, splitHostPath } from "../utils/path.ts";
 
 /**
  * Copy cover art from one audio file to another
@@ -15,8 +14,8 @@ import { writeFileData } from "../utils/write.ts";
  * @param sourcePath - Path to source audio file
  * @param targetPath - Path to target audio file (modified in place)
  * @param options - Copy options
- * @returns Promise that resolves when cover art is copied
- * @throws Error if source has no cover art
+ * @returns How many pictures the target now holds from the copy. With `0` there was
+ *   nothing to copy, or the target cannot hold it, and the target is as it was
  *
  * @example
  * ```typescript
@@ -33,34 +32,39 @@ export async function copyCoverArt(
   options: {
     copyAll?: boolean;
   } = {},
-): Promise<void> {
-  if (options.copyAll) {
-    const pictures = await readPictures(sourcePath);
-    if (pictures.length === 0) {
-      throw new MetadataError("read", `No pictures found. Path: ${sourcePath}`);
-    }
-    const modifiedBuffer = await applyPictures(targetPath, pictures);
-    await writeFileData(targetPath, modifiedBuffer);
-  } else {
-    const coverData = await readCoverArt(sourcePath);
-    if (!coverData) {
-      throw new MetadataError(
-        "read",
-        `No cover art found. Path: ${sourcePath}`,
-      );
-    }
-
-    const pictures = await readPictures(sourcePath);
-    const coverPicture =
-      pictures.find((p: Picture) => p.type === "FrontCover") ?? pictures[0];
-
-    const modifiedBuffer = await applyCoverArt(
-      targetPath,
-      coverData,
-      coverPicture.mimeType,
+): Promise<number> {
+  // Both are bound and noted before the first await, so neither can be swapped meanwhile.
+  // They may not be there yet: an edit asked for before can be making them.
+  const boundSource = resolveAbsolutePath(sourcePath);
+  const boundTarget = resolveAbsolutePath(targetPath);
+  return editInTurn([boundSource, boundTarget], async (source, target) => {
+    // Open the source by path (filename hint preserved); anonymous buffer bytes would
+    // lose extension-assisted parsing and materialize the source on WASI.
+    const pictures = await withNotedAudioFile(
+      boundSource,
+      source,
+      (audioFile) => audioFile.getPictures(),
+      { partial: false },
     );
-    await writeFileData(targetPath, modifiedBuffer);
-  }
+    const copied = options.copyAll ? pictures : asFrontCover(coverOf(pictures));
+    if (copied.length === 0) return 0;
+    let held = 0;
+    await withAudioFileSaveToFile(
+      boundTarget,
+      (audioFile) => {
+        audioFile.setPictures(copied);
+        held = audioFile.getPictures().length;
+      },
+      target,
+    );
+    return held;
+  });
+}
+
+function asFrontCover(cover: Picture | undefined): Picture[] {
+  if (cover === undefined) return [];
+  const { mimeType, data } = cover;
+  return [{ mimeType, data, type: "FrontCover", description: "Front Cover" }];
 }
 
 async function fileExists(path: string): Promise<boolean> {
@@ -73,15 +77,18 @@ async function fileExists(path: string): Promise<boolean> {
 }
 
 async function findCoverFile(
-  dir: string,
+  displayDir: string,
+  boundDir: string,
   names: string[],
   extensions: string[],
 ): Promise<string | undefined> {
   for (const name of names) {
     for (const ext of extensions) {
-      const path = `${dir}${name}.${ext}`;
-      if (await fileExists(path)) {
-        return path;
+      const filename = `${name}.${ext}`;
+      if (await fileExists(joinHostPath(boundDir, filename))) {
+        // The returned path keeps the caller's "/"-style spelling (display
+        // path), independent of the platform separator used for I/O.
+        return joinDisplayPath(displayDir, filename);
       }
     }
   }
@@ -110,28 +117,37 @@ export async function findCoverArtFiles(audioPath: string): Promise<{
   folder?: string;
   [key: string]: string | undefined;
 }> {
-  const dir = audioPath.substring(0, audioPath.lastIndexOf("/") + 1);
+  const bound = resolveAbsolutePath(audioPath);
+  const displayDir = splitHostPath(audioPath).parent;
+  const boundDir = splitHostPath(bound).parent;
   const extensions = ["jpg", "jpeg", "png", "gif", "webp"];
   const found: Record<string, string> = {};
 
   const frontPath = await findCoverFile(
-    dir,
+    displayDir,
+    boundDir,
     ["cover", "front", "Cover", "Front"],
     extensions,
   );
   if (frontPath) found.front = frontPath;
 
-  const folderPath = await findCoverFile(dir, ["folder", "Folder"], extensions);
+  const folderPath = await findCoverFile(
+    displayDir,
+    boundDir,
+    ["folder", "Folder"],
+    extensions,
+  );
   if (folderPath) found.folder = folderPath;
 
   const otherNames = ["album", "artwork", "Album", "Artwork"];
   for (const name of otherNames) {
-    const path = await findCoverFile(dir, [name], extensions);
+    const path = await findCoverFile(displayDir, boundDir, [name], extensions);
     if (path) found[name.toLowerCase()] = path;
   }
 
   const backPath = await findCoverFile(
-    dir,
+    displayDir,
+    boundDir,
     ["back", "Back", "back-cover", "Back-Cover"],
     extensions,
   );

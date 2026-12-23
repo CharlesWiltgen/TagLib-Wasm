@@ -31,3 +31,5 @@ export { discFolderInfo } from "./folder-disc.ts";
 export { groupAlbums } from "./album-grouping.ts";
 
 export { scanForAlbums, type ScanForAlbumsOptions } from "./scan-for-albums.ts";
+export { isTagLibError } from "../errors.ts";
+export type { TagLibErrorCategory, TagLibErrorCode } from "../errors.ts";

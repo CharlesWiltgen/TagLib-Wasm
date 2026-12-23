@@ -15,12 +15,7 @@ import {
   readTags,
   setBufferMode,
 } from "../src/simple/index.ts";
-import {
-  FileOperationError,
-  InvalidFormatError,
-  type MetadataError,
-  type TagLibInitializationError,
-} from "../src/errors.ts";
+import { isTagLibError } from "../src/errors.ts";
 import { TEST_FILES } from "./test-utils.ts";
 
 // Force Emscripten backend for Simple API calls
@@ -42,8 +37,8 @@ describe("EdgeCases", () => {
 
       await expectRejects(
         async () => await taglib.open(smallBuffer.buffer),
-        InvalidFormatError,
-        `${size} bytes`,
+        "INVALID_FORMAT",
+        size === 0 ? "empty" : `${size} bytes`,
       );
     }
   });
@@ -67,14 +62,14 @@ describe("EdgeCases", () => {
     // Test Simple API
     await expectRejects(
       async () => await readTags(null as unknown as AudioFileInput),
-      FileOperationError,
-      "Invalid file input",
+      "INVALID_ARGUMENT",
+      "The file is a path",
     );
 
     await expectRejects(
       async () => await readTags(undefined as unknown as AudioFileInput),
-      FileOperationError,
-      "Invalid file input",
+      "INVALID_ARGUMENT",
+      "The file is a path",
     );
   });
 
@@ -92,14 +87,14 @@ describe("EdgeCases", () => {
       if (type === "String") {
         await expectRejects(
           async () => await readTags(value as unknown as AudioFileInput),
-          FileOperationError,
+          "FILE_NOT_FOUND",
           undefined,
         );
       } else {
         await expectRejects(
           async () => await readTags(value as unknown as AudioFileInput),
-          FileOperationError,
-          "Invalid file input",
+          "INVALID_ARGUMENT",
+          "The file is a path",
         );
       }
     }
@@ -113,8 +108,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(emptyBuffer.buffer),
-      InvalidFormatError,
-      "0 bytes",
+      "INVALID_FORMAT",
+      "empty",
     );
 
     // Test empty ArrayBuffer
@@ -122,8 +117,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(emptyArrayBuffer),
-      InvalidFormatError,
-      "0 bytes",
+      "INVALID_FORMAT",
+      "empty",
     );
   });
 
@@ -137,8 +132,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(paddedText.buffer),
-      InvalidFormatError,
-      "Invalid audio",
+      "INVALID_FORMAT",
+      "Not an audio file",
     );
 
     // Test with definitely non-audio data (avoid random chance of matching audio signatures)
@@ -151,8 +146,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(nonAudioData.buffer),
-      InvalidFormatError,
-      "Invalid audio",
+      "INVALID_FORMAT",
+      "Not an audio file",
     );
 
     // Test with PNG signature
@@ -161,8 +156,8 @@ describe("EdgeCases", () => {
 
     await expectRejects(
       async () => await taglib.open(pngData.buffer),
-      InvalidFormatError,
-      "Invalid audio",
+      "INVALID_FORMAT",
+      "Not an audio file",
     );
   });
 
@@ -315,7 +310,7 @@ describe("EdgeCases", () => {
     } catch (error) {
       // Either opening failed or properties failed - both are acceptable
       expect(
-        error instanceof InvalidFormatError || error instanceof Error,
+        isTagLibError(error, "INVALID_FORMAT"),
         "Should throw an error for corrupted data",
       ).toBeTruthy();
     }

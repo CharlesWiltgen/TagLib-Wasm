@@ -5,7 +5,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
-import { expectDefined } from "./_assert-helpers.ts";
+import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
 import { RatingUtils } from "../src/utils/rating.ts";
 import type { Rating } from "../src/constants/complex-properties.ts";
@@ -203,13 +203,52 @@ describe("getRating/setRating cross-backend parity (taglib-86z)", () => {
     );
   });
 
+  it("refuses a rating that is no number, and keeps the one that is there", async () => {
+    for (const backend of ["wasi", "emscripten"] as const) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using file = await tl.open(
+        new Uint8Array(await readFile(TEST_FILES.flac)),
+      );
+      file.setRating(1);
+      for (const value of [undefined, null, "1", Number.NaN]) {
+        expectThrows(
+          () => file.setRating(value as unknown as number),
+          "INVALID_ARGUMENT",
+        );
+      }
+      expect(file.getRating()).toBe(1);
+    }
+  });
+
+  it("takes a whole play counter of up to 32 bits, and the same rating from somebody else", async () => {
+    for (const backend of ["wasi", "emscripten"] as const) {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using file = await tl.open(
+        new Uint8Array(await readFile(TEST_FILES.mp3)),
+      );
+      const most = { rating: 1, email: "a@example.com", counter: 2 ** 32 - 1 };
+      file.setRatings([most]);
+      for (const counter of [2 ** 32, 1.5, -1, Number.NaN]) {
+        expectThrows(
+          () => file.setRatings([{ ...most, counter }]),
+          "INVALID_ARGUMENT",
+          "from 0 to 4294967295",
+        );
+      }
+      expect(file.getRatings()).toStrictEqual([most]);
+      file.setRating(1, "b@example.com");
+      expect(file.getRatings()).toStrictEqual([
+        { rating: 1, email: "b@example.com" },
+      ]);
+    }
+  });
+
   // Asserts on a REOPENED file: on WASI the saving handle answers from its JS
   // cache, so a same-handle read cannot see what C++ persisted.
   it("persists integral, non-finite and out-of-range ratings clamped to 0..1 on both backends", async () => {
     const cases = [
       { input: 1, expected: 1 },
       { input: 0, expected: 0 },
-      { input: Number.NaN, expected: 0 },
       { input: Number.POSITIVE_INFINITY, expected: 1 },
       { input: Number.NEGATIVE_INFINITY, expected: 0 },
       { input: 1e9, expected: 1 },

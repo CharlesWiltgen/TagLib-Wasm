@@ -72,7 +72,7 @@ for (const file of result.items) {
 ```typescript
 type FolderScanItem =
   | ({ status: "ok" } & AudioFileMetadata)
-  | { status: "error"; path: string; error: Error };
+  | { status: "error"; path: string; error: TagLibError };
 
 interface FolderScanResult {
   items: FolderScanItem[]; // All processed files (ok or error)

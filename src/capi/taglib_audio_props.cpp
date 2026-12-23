@@ -49,7 +49,7 @@
 #include <matroska/matroskaproperties.h>
 
 // Read the first frame and parse the LAME extension for bitrate-mode detection.
-static void fill_mpeg_lame(ExtendedAudioInfo& info, TagLib::MPEG::File* f,
+static void fill_mpeg_lame(AudioPropertiesData& info, TagLib::MPEG::File* f,
                            const TagLib::MPEG::Properties* props)
 {
     long const firstFrame = f->firstFrameOffset();
@@ -68,18 +68,29 @@ static void fill_mpeg_lame(ExtendedAudioInfo& info, TagLib::MPEG::File* f,
     }
 }
 
-static void fill_mpeg(ExtendedAudioInfo& info, TagLib::MPEG::File* f)
+static void fill_mpeg(AudioPropertiesData& info, TagLib::MPEG::File* f)
 {
     auto const* props = f->audioProperties();
     if (props) {
-        info.mpegVersion =
-            props->version() == TagLib::MPEG::Header::Version1 ? 1 : 2;
+        switch (props->version()) {
+            case TagLib::MPEG::Header::Version1:
+                info.mpegVersion = 1.0;
+                break;
+            case TagLib::MPEG::Header::Version2:
+                info.mpegVersion = 2.0;
+                break;
+            case TagLib::MPEG::Header::Version2_5:
+                info.mpegVersion = 2.5;
+                break;
+            case TagLib::MPEG::Header::Version4:
+                info.mpegVersion = 4.0;
+                break;
+        }
         info.mpegLayer = props->layer();
         fill_mpeg_lame(info, f, props);
     }
     // ADTS (raw .aac) also parses through MPEG::File (MPEG::Header::isADTS,
-    // mpegheader.cpp) — label the stream, not the file class. Twin of the
-    // check in build/taglib_embind.cpp — keep in sync.
+    // mpegheader.cpp) — label the stream, not the file class.
     if (props && props->isADTS()) {
         info.codec = "AAC";
         info.container = "ADTS";
@@ -89,7 +100,7 @@ static void fill_mpeg(ExtendedAudioInfo& info, TagLib::MPEG::File* f)
     }
 }
 
-static void fill_flac(ExtendedAudioInfo& info, const TagLib::FLAC::File* f)
+static void fill_flac(AudioPropertiesData& info, const TagLib::FLAC::File* f)
 {
     if (auto const* props = f->audioProperties())
         info.bitsPerSample = props->bitsPerSample();
@@ -98,15 +109,14 @@ static void fill_flac(ExtendedAudioInfo& info, const TagLib::FLAC::File* f)
     info.isLossless = true;
 }
 
-static void fill_mp4(ExtendedAudioInfo& info, const TagLib::MP4::File* f)
+static void fill_mp4(AudioPropertiesData& info, const TagLib::MP4::File* f)
 {
     if (auto const* props = f->audioProperties()) {
         info.bitsPerSample = props->bitsPerSample();
         info.isEncrypted = props->isEncrypted();
         info.codecId = props->codecId().to8Bit(true);
         // TagLib 2.3.2 detects AC-3/E-AC-3/FLAC/DTS/Opus sample entries in
-        // MP4 (previously all non-ALAC tracks read as AAC). Twin of the
-        // switch in build/taglib_embind.cpp — keep in sync.
+        // MP4 (previously all non-ALAC tracks read as AAC).
         switch (props->codec()) {
             case TagLib::MP4::Properties::AAC:
                 info.codec = "AAC";
@@ -139,13 +149,13 @@ static void fill_mp4(ExtendedAudioInfo& info, const TagLib::MP4::File* f)
     info.container = "MP4";
 }
 
-static void fill_vorbis(ExtendedAudioInfo& info)
+static void fill_vorbis(AudioPropertiesData& info)
 {
     info.codec = "Vorbis";
     info.container = "OGG";
 }
 
-static void fill_opus(ExtendedAudioInfo& info, const TagLib::Ogg::Opus::File* f)
+static void fill_opus(AudioPropertiesData& info, const TagLib::Ogg::Opus::File* f)
 {
     if (auto const* props = f->audioProperties()) {
         // TagLib returns the raw Q7.8 fixed-point value; dB = raw / 256.0.
@@ -156,7 +166,7 @@ static void fill_opus(ExtendedAudioInfo& info, const TagLib::Ogg::Opus::File* f)
     info.container = "OGG";
 }
 
-static void fill_ogg_flac(ExtendedAudioInfo& info,
+static void fill_ogg_flac(AudioPropertiesData& info,
                           const TagLib::Ogg::FLAC::File* f)
 {
     if (auto const* props =
@@ -167,13 +177,13 @@ static void fill_ogg_flac(ExtendedAudioInfo& info,
     info.isLossless = true;
 }
 
-static void fill_speex(ExtendedAudioInfo& info)
+static void fill_speex(AudioPropertiesData& info)
 {
     info.codec = "Speex";
     info.container = "OGG";
 }
 
-static void fill_wav(ExtendedAudioInfo& info, const TagLib::RIFF::WAV::File* f)
+static void fill_wav(AudioPropertiesData& info, const TagLib::RIFF::WAV::File* f)
 {
     auto* props = f->audioProperties();
     if (props) info.bitsPerSample = props->bitsPerSample();
@@ -215,7 +225,7 @@ static std::string aiff_compression_type(
     return type;
 }
 
-static void apply_aiff_codec(ExtendedAudioInfo& info, std::string_view type)
+static void apply_aiff_codec(AudioPropertiesData& info, std::string_view type)
 {
     if (type.empty() || type == "NONE" || type == "SOWT") {
         info.codec = "PCM";
@@ -232,7 +242,7 @@ static void apply_aiff_codec(ExtendedAudioInfo& info, std::string_view type)
     }
 }
 
-static void fill_aiff(ExtendedAudioInfo& info,
+static void fill_aiff(AudioPropertiesData& info,
                       const TagLib::RIFF::AIFF::File* f)
 {
     auto* props = f->audioProperties();
@@ -241,15 +251,14 @@ static void fill_aiff(ExtendedAudioInfo& info,
     // AIFF-C's COMM chunk names the codec in a 4CC: a plain AIFF (empty
     // type) or NONE/sowt AIFF-C is uncompressed PCM, fl32/fl64 are IEEE
     // float, ulaw/alaw are G.711 (lossy). Anything else is a compressed
-    // AIFF-C codec this layer cannot name. Twin of build/taglib_embind.cpp
-    // codec() - keep both in sync (taglib-e2cg).
+    // AIFF-C codec this layer cannot name (taglib-e2cg).
     apply_aiff_codec(
         info,
         aiff_compression_type(
             dynamic_cast<TagLib::RIFF::AIFF::Properties*>(props)));
 }
 
-static void fill_asf(ExtendedAudioInfo& info, const TagLib::ASF::File* f)
+static void fill_asf(AudioPropertiesData& info, const TagLib::ASF::File* f)
 {
     if (auto const* props = f->audioProperties()) {
         info.bitsPerSample = props->bitsPerSample();
@@ -264,7 +273,7 @@ static void fill_asf(ExtendedAudioInfo& info, const TagLib::ASF::File* f)
     info.container = "ASF";
 }
 
-static void fill_ape(ExtendedAudioInfo& info, const TagLib::APE::File* f)
+static void fill_ape(AudioPropertiesData& info, const TagLib::APE::File* f)
 {
     if (auto const* props = f->audioProperties()) {
         info.bitsPerSample = props->bitsPerSample();
@@ -275,7 +284,7 @@ static void fill_ape(ExtendedAudioInfo& info, const TagLib::APE::File* f)
     info.isLossless = true;
 }
 
-static void fill_dsf(ExtendedAudioInfo& info, const TagLib::DSF::File* f)
+static void fill_dsf(AudioPropertiesData& info, const TagLib::DSF::File* f)
 {
     if (auto const* props = f->audioProperties())
         info.bitsPerSample = props->bitsPerSample();
@@ -284,7 +293,7 @@ static void fill_dsf(ExtendedAudioInfo& info, const TagLib::DSF::File* f)
     info.isLossless = true;
 }
 
-static void fill_dsdiff(ExtendedAudioInfo& info, const TagLib::DSDIFF::File* f)
+static void fill_dsdiff(AudioPropertiesData& info, const TagLib::DSDIFF::File* f)
 {
     if (auto const* props = f->audioProperties())
         info.bitsPerSample = props->bitsPerSample();
@@ -293,7 +302,7 @@ static void fill_dsdiff(ExtendedAudioInfo& info, const TagLib::DSDIFF::File* f)
     info.isLossless = true;
 }
 
-static void fill_wavpack(ExtendedAudioInfo& info,
+static void fill_wavpack(AudioPropertiesData& info,
                          const TagLib::WavPack::File* f)
 {
     if (auto const* props = f->audioProperties()) {
@@ -305,7 +314,7 @@ static void fill_wavpack(ExtendedAudioInfo& info,
     info.container = "WavPack";
 }
 
-static void fill_mpc(ExtendedAudioInfo& info, const TagLib::MPC::File* f)
+static void fill_mpc(AudioPropertiesData& info, const TagLib::MPC::File* f)
 {
     if (auto const* props = f->audioProperties())
         info.version = props->mpcVersion();
@@ -313,7 +322,7 @@ static void fill_mpc(ExtendedAudioInfo& info, const TagLib::MPC::File* f)
     info.container = "MPC";
 }
 
-static void fill_tta(ExtendedAudioInfo& info, const TagLib::TrueAudio::File* f)
+static void fill_tta(AudioPropertiesData& info, const TagLib::TrueAudio::File* f)
 {
     if (auto const* props = f->audioProperties()) {
         info.bitsPerSample = props->bitsPerSample();
@@ -324,7 +333,7 @@ static void fill_tta(ExtendedAudioInfo& info, const TagLib::TrueAudio::File* f)
     info.isLossless = true;
 }
 
-static void fill_shorten(ExtendedAudioInfo& info,
+static void fill_shorten(AudioPropertiesData& info,
                          const TagLib::Shorten::File* f)
 {
     if (auto const* props = f->audioProperties()) {
@@ -336,31 +345,31 @@ static void fill_shorten(ExtendedAudioInfo& info,
     info.isLossless = true;
 }
 
-static void fill_mod(ExtendedAudioInfo& info)
+static void fill_mod(AudioPropertiesData& info)
 {
     info.codec = "MOD";
     info.container = "MOD";
 }
 
-static void fill_s3m(ExtendedAudioInfo& info)
+static void fill_s3m(AudioPropertiesData& info)
 {
     info.codec = "S3M";
     info.container = "S3M";
 }
 
-static void fill_it(ExtendedAudioInfo& info)
+static void fill_it(AudioPropertiesData& info)
 {
     info.codec = "IT";
     info.container = "IT";
 }
 
-static void fill_xm(ExtendedAudioInfo& info)
+static void fill_xm(AudioPropertiesData& info)
 {
     info.codec = "XM";
     info.container = "XM";
 }
 
-static void apply_matroska_codec(ExtendedAudioInfo& info,
+static void apply_matroska_codec(AudioPropertiesData& info,
                                  std::string_view name)
 {
     if (name.find("OPUS") != std::string_view::npos) info.codec = "Opus";
@@ -372,7 +381,7 @@ static void apply_matroska_codec(ExtendedAudioInfo& info,
     else if (name.find("MPEG") != std::string_view::npos) info.codec = "MP3";
 }
 
-static void fill_matroska(ExtendedAudioInfo& info,
+static void fill_matroska(AudioPropertiesData& info,
                           const TagLib::Matroska::File* f)
 {
     // Matroska::File::audioProperties() already returns Properties*.
@@ -387,10 +396,19 @@ static void fill_matroska(ExtendedAudioInfo& info,
     info.container = "Matroska";
 }
 
-ExtendedAudioInfo get_extended_audio_info(
-    TagLib::File* file, TagLib::AudioProperties* /* audio */)
+AudioPropertiesData read_audio_properties(
+    TagLib::File* file, const TagLib::AudioProperties* audio)
 {
-    ExtendedAudioInfo info = {0, "", "", false, 0, 0, false, 0, nullptr, 0.0, false};
+    AudioPropertiesData info;
+    if (audio == nullptr && file != nullptr) audio = file->audioProperties();
+    if (audio != nullptr) {
+        info.lengthInSeconds = audio->lengthInSeconds();
+        info.lengthInMilliseconds = audio->lengthInMilliseconds();
+        info.bitrate = audio->bitrate();
+        info.sampleRate = audio->sampleRate();
+        info.channels = audio->channels();
+    }
+    if (file == nullptr) return info;
 
     if (auto* f = dynamic_cast<TagLib::MPEG::File*>(file)) {
         fill_mpeg(info, f);
@@ -604,7 +622,7 @@ static void encode_mpeg(mpack_writer_t* writer,
     mpack_finish_map(writer);
 }
 
-uint32_t count_extended_audio_fields(const ExtendedAudioInfo& info) {
+uint32_t count_extended_audio_fields(const AudioPropertiesData& info) {
     uint32_t count = 0;
     if (info.bitsPerSample > 0) count++;
     if (info.codec[0] != '\0') count++;
@@ -622,7 +640,7 @@ uint32_t count_extended_audio_fields(const ExtendedAudioInfo& info) {
 }
 
 uint32_t encode_extended_audio(
-    mpack_writer_t* writer, const ExtendedAudioInfo& info)
+    mpack_writer_t* writer, const AudioPropertiesData& info)
 {
     uint32_t written = 0;
 
@@ -650,7 +668,12 @@ uint32_t encode_extended_audio(
 
     if (info.mpegVersion > 0) {
         mpack_write_cstr(writer, "mpegVersion");
-        mpack_write_uint(writer, static_cast<uint32_t>(info.mpegVersion));
+        if (info.mpegVersion == static_cast<int>(info.mpegVersion)) {
+            mpack_write_uint(writer,
+                             static_cast<uint32_t>(info.mpegVersion));
+        } else {
+            mpack_write_double(writer, info.mpegVersion);
+        }
         written++;
     }
 

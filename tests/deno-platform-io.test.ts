@@ -20,7 +20,7 @@ Deno.test("Deno PlatformIO writes, stats, and reads a file", async () => {
 
     assertEquals((await io.stat(path)).size, data.byteLength);
     assertEquals(
-      new TextDecoder().decode(await io.readFile(path)),
+      new TextDecoder().decode((await io.readFile(path)).data),
       "hello deno",
     );
   } finally {
@@ -66,7 +66,7 @@ Deno.test("Deno PlatformIO readPartial returns a whole small file", async () => 
     // whole-file shortcut is the only correct path.
     const part = await readPartial(path, 8, 8);
 
-    assertEquals(new TextDecoder().decode(part), "0123456789");
+    assertEquals(new TextDecoder().decode(part.data), "0123456789");
   } finally {
     await Deno.remove(path);
   }
@@ -85,10 +85,11 @@ Deno.test("Deno PlatformIO readPartial splices header and footer", async () => {
     // must seek to the footer instead of returning the whole file.
     const part = await readPartial(path, 10, 10);
 
-    assertEquals(part.byteLength, 20);
+    assertEquals(part.fileSize, 100);
+    assertEquals(part.data.byteLength, 20);
     for (let i = 0; i < 10; i++) {
-      assertEquals(part[i], data[i]);
-      assertEquals(part[10 + i], data[90 + i]);
+      assertEquals(part.data[i], data[i]);
+      assertEquals(part.data[10 + i], data[90 + i]);
     }
   } finally {
     await Deno.remove(path);

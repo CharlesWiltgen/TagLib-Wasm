@@ -333,11 +333,11 @@ function decodeString(bytes: Uint8Array, encoding = "utf-8"): string {
 **Solutions**:
 
 ```typescript
-// 1. Check ID3 version
+// 1. Choose the ID3 version
 using file = await taglib.open(mp3Buffer);
 
-// Force ID3v2.4 for better compatibility
-// (TagLib handles this internally)
+// An edit writes ID3v2.4, the recommended version. For an older device:
+file.save({ id3v2Version: 3 });
 
 // 2. Handle both ID3v1 and ID3v2
 if (file.getFormat() === "MP3") {
@@ -345,20 +345,9 @@ if (file.getFormat() === "MP3") {
   const tags = file.tag(); // Merged ID3v1 + ID3v2
 }
 
-// 3. Clean up malformed tags
-async function cleanMP3Tags(buffer: Uint8Array): Promise<Uint8Array> {
-  // This is handled internally by TagLib
-  const taglib = await TagLib.initialize();
-  using file = await taglib.open(buffer);
-
-  if (file.isValid()) {
-    // Re-save to clean up
-    file.save();
-    return file.getFileBuffer();
-  }
-
-  return buffer;
-}
+// 3. Write a damaged tag anew. A save without an edit changes nothing, so ask
+// for the version. Only the frames before the damage are kept.
+file.save({ id3v2Version: 4 });
 ```
 
 ### M4A/MP4 Atom Issues
@@ -398,12 +387,13 @@ using file = await taglib.open(flacBuffer);
 // Standard fields work automatically
 file.tag().setTitle("Title");
 
-// For multiple values (FLAC supports this)
-// taglib-wasm currently uses the first value
+// Several values: tag() joins them ("Alice / Bob"); the property map keeps
+// them apart
+file.setProperties({ ARTIST: ["Alice", "Bob"] });
+file.properties().artist; // ["Alice", "Bob"]
 
-// Preserve existing comments
+// Writing back what tag() reads changes nothing, so this keeps both artists
 const tag = file.tag();
-tag.setTitle(newTitle || tag.title);
 tag.setArtist(newArtist || tag.artist);
 ```
 
@@ -696,7 +686,7 @@ Use `file.getFileBuffer()` and write the result to disk using your platform's
 file API. (Files opened from a path on the WASI backend are the exception:
 there `save()` writes directly to the source path.)
 
-Note that `getFileBuffer()` throws `FileOperationError` if the data lives on
+Note that `getFileBuffer()` throws an error of the category `file` if the data lives on
 disk (WASI path mode) and cannot be read back — it never returns an empty
 buffer on failure. If you catch that error after calling `save()`, the save
 itself has already been written to disk; only the read-back failed.

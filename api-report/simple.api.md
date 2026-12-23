@@ -10,16 +10,21 @@
 export function addPicture(file: AudioFileInput, picture: Picture): Promise<Uint8Array>;
 
 // @public
+export interface AppliedTags extends TagWriteResult {
+    bytes: Uint8Array;
+}
+
+// @public
 export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array>;
 
 // @public
 export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array>;
 
 // @public
-export function applyTags(file: AudioFileInput, tags: Partial<TagInput>): Promise<Uint8Array>;
+export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<AppliedTags>;
 
 // @public
-export function applyTagsToFile(file: string, tags: Partial<TagInput>): Promise<void>;
+export function applyTagsToFile(file: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
 
 // @public
 export interface AudioProperties {
@@ -47,34 +52,32 @@ export interface AudioProperties {
 }
 
 // @public
-export type BatchItem<T> = {
+export type BatchItem<T, E extends Error = TagLibError> = {
     status: "ok";
     path: string;
     data: T;
 } | {
     status: "error";
     path: string;
-    error: Error;
+    error: E;
 };
 
 // @public
 export interface BatchOptions {
-    // (undocumented)
     concurrency?: number;
     // (undocumented)
     continueOnError?: boolean;
     includeProperties?: string[];
-    // (undocumented)
     onProgress?: (processed: number, total: number, currentFile: string) => void;
     signal?: AbortSignal;
 }
 
 // @public
-export interface BatchResult<T> {
+export interface BatchResult<T, E extends Error = TagLibError> {
     // (undocumented)
     duration: number;
     // (undocumented)
-    items: BatchItem<T>[];
+    items: BatchItem<T, E>[];
 }
 
 // @public
@@ -92,10 +95,12 @@ export function clearTags(file: AudioFileInput): Promise<Uint8Array>;
 // Warning: (ae-forgotten-export) The symbol "AudioFile" needs to be exported by the entry point simple.d.ts
 //
 // @public
-export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => void, options?: BatchOptions): Promise<BatchResult<void>>;
+export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => unknown, options?: BatchOptions): Promise<BatchResult<void, Error>>;
 
+// Warning: (ae-forgotten-export) The symbol "OtherTextField" needs to be exported by the entry point simple.d.ts
+//
 // @public
-export interface ExtendedTag extends Tag {
+export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField, string[]>>> {
     readonly acoustidFingerprint?: string[];
     readonly acoustidId?: string[];
     readonly advisory?: "explicit" | "clean" | "unspecified";
@@ -120,7 +125,6 @@ export interface ExtendedTag extends Tag {
     readonly discNumber?: number;
     readonly encodedBy?: string[];
     readonly extraProperties?: Record<string, string[]>;
-    id3v2Frames?: Record<string, Uint8Array[]>;
     readonly isrc?: string[];
     readonly itunesAdvisory?: string[];
     readonly ixml?: string;
@@ -180,9 +184,12 @@ export function findPictureByType(pictures: Picture[], type: PictureType): Pictu
 export function getTagLib(): Promise<TagLib>;
 
 // @public
+export function isTagLibError<C extends TagLibErrorCode = TagLibErrorCode>(error: unknown, ...codes: C[]): error is TagLibErrorOf<C>;
+
+// @public
 export function isValidAudioFile(file: AudioFileInput): Promise<boolean>;
 
-// @public (undocumented)
+// @public
 export type MediaChecksum = {
     source: "audio-payload" | "file";
     algorithm: "sha256";
@@ -217,6 +224,11 @@ export const PICTURE_TYPE_VALUES: Record<PictureType, number>;
 
 // @public
 export type PictureType = "Other" | "FileIcon" | "OtherFileIcon" | "FrontCover" | "BackCover" | "LeafletPage" | "Media" | "LeadArtist" | "Artist" | "Conductor" | "Band" | "Composer" | "Lyricist" | "RecordingLocation" | "DuringRecording" | "DuringPerformance" | "MovieScreenCapture" | "ColouredFish" | "Illustration" | "BandLogo" | "PublisherLogo";
+
+// @public
+export interface PropertyWriteOptions {
+    strict?: boolean;
+}
 
 // @public
 export function readCoverArt(file: AudioFileInput): Promise<Uint8Array | undefined>;
@@ -265,6 +277,28 @@ export function readTagsBatch(files: AudioFileInput[], options?: BatchOptions): 
 // @public
 export function replacePictureByType(file: AudioFileInput, newPicture: Picture): Promise<Uint8Array>;
 
+// @public
+export interface SerializedTagLibError {
+    // (undocumented)
+    readonly category: TagLibErrorCategory;
+    // (undocumented)
+    readonly cause?: unknown;
+    // (undocumented)
+    readonly code: string;
+    // (undocumented)
+    readonly details: Readonly<Record<string, unknown>>;
+    // (undocumented)
+    readonly message: string;
+    // (undocumented)
+    readonly name: "TagLibError";
+    // (undocumented)
+    readonly operation?: string;
+    // (undocumented)
+    readonly path?: string;
+    // (undocumented)
+    readonly stack?: string;
+}
+
 // @public (undocumented)
 export function setBufferMode(enabled: boolean): void;
 
@@ -280,7 +314,7 @@ export interface Tag {
 }
 
 // @public
-export interface TagInput {
+export interface TagInput extends Readonly<Partial<Record<OtherTextField, string | string[]>>> {
     // (undocumented)
     readonly acoustidFingerprint?: string | string[];
     // (undocumented)
@@ -293,8 +327,6 @@ export interface TagInput {
     readonly albumArtistSort?: string | string[];
     // (undocumented)
     readonly albumSort?: string | string[];
-    // (undocumented)
-    readonly appleGaplessInfo?: string | string[];
     // (undocumented)
     readonly appleSoundCheck?: string | string[];
     readonly artist?: string | string[];
@@ -325,6 +357,7 @@ export interface TagInput {
     readonly label?: string | string[];
     // (undocumented)
     readonly lyricist?: string | string[];
+    readonly lyrics?: string | string[] | UnsyncedLyrics[];
     // (undocumented)
     readonly musicbrainzArtistId?: string | string[];
     // (undocumented)
@@ -371,7 +404,93 @@ export interface TagInput {
 }
 
 // @public
-export function writeTagsBatch(updates: WriteTagUpdate[], options?: BatchOptions): Promise<BatchResult<void>>;
+export class TagLibError extends Error {
+    // Warning: (ae-forgotten-export) The symbol "ErrorFields" needs to be exported by the entry point simple.d.ts
+    //
+    // @internal
+    constructor(
+    code: TagLibErrorCode, message: string, category: TagLibErrorCategory, input?: ErrorFields);
+    readonly category: TagLibErrorCategory;
+    readonly code: TagLibErrorCode;
+    readonly details: Readonly<Record<string, unknown>>;
+    static from(value: unknown): TagLibError;
+    readonly operation?: string;
+    readonly path?: string;
+    toJSON(): SerializedTagLibError;
+}
+
+// @public
+export type TagLibErrorCategory =
+/** Skip or report this file. */
+"input"
+/** Check the path or the permissions; reopen after another program's change. */
+| "file"
+/** The save was not completed; the code says whether anything was written. */
+| "save"
+/** Reopen the file. */
+| "handle"
+/** The calling code is wrong. */
+| "argument"
+/** This environment cannot do it. */
+| "runtime"
+/** A defect in TagLib-Wasm: please report it. */
+| "internal";
+
+// @public
+export type TagLibErrorCode = keyof TagLibErrorDetails;
+
+// @public
+export interface TagLibErrorDetails {
+    // Warning: (ae-forgotten-export) The symbol "NoDetails" needs to be exported by the entry point simple.d.ts
+    AMBIGUOUS_FORMAT: NoDetails;
+    ENVIRONMENT: NoDetails;
+    FILE_CHANGED: NoDetails;
+    // (undocumented)
+    FILE_NOT_FOUND: NoDetails;
+    HANDLE_DISPOSED: NoDetails;
+    HANDLE_INVALIDATED: NoDetails;
+    INITIALIZATION: NoDetails;
+    INTERNAL: NoDetails;
+    // (undocumented)
+    INVALID_ARGUMENT: {
+        readonly argument: string;
+        readonly received?: string;
+    };
+    INVALID_FORMAT: {
+        readonly bufferSize?: number;
+    };
+    IO_FAILED: NoDetails;
+    // (undocumented)
+    OUT_OF_MEMORY: NoDetails;
+    PATH_OUTSIDE_SANDBOX: NoDetails;
+    PERMISSION_DENIED: NoDetails;
+    PROPERTY_NOT_STORED: {
+        readonly keys: readonly string[];
+        readonly format: string;
+    };
+    SAVE_FAILED: NoDetails;
+    SAVE_REFUSED: {
+        readonly reason: SaveRefusal;
+    };
+    UNSUPPORTED_OPERATION: {
+        readonly format: string;
+        readonly supportedFormats: readonly string[];
+    };
+}
+
+// @public
+export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown ? TagLibError & {
+    readonly code: C;
+    readonly details: TagLibErrorDetails[C];
+} : never;
+
+// @public
+export interface TagWriteResult {
+    notStored: string[];
+}
+
+// @public
+export function writeTagsBatch(updates: WriteTagUpdate[], options?: BatchOptions & PropertyWriteOptions): Promise<BatchResult<TagWriteResult>>;
 
 // @public
 export interface WriteTagUpdate {
@@ -379,6 +498,10 @@ export interface WriteTagUpdate {
     properties?: Record<string, string[]>;
     tags?: Partial<TagInput>;
 }
+
+// Warnings were encountered during analysis:
+//
+// src/errors/catalog.ts:63:5 - (ae-forgotten-export) The symbol "SaveRefusal" needs to be exported by the entry point simple.d.ts
 
 // (No @packageDocumentation comment for this package)
 

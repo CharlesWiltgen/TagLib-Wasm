@@ -13,19 +13,30 @@ namespace TagLib {
   class AudioProperties;
 }
 
-struct ExtendedAudioInfo {
-    int bitsPerSample;
-    const char* codec;
-    const char* container;
-    bool isLossless;
+/**
+ * One native interpretation of a file's audio properties, shared by the WASI
+ * snapshot encoder and the Emscripten wrapper. Bindings only transport these
+ * fields; codec/container/lossless decisions live here once.
+ */
+struct AudioPropertiesData {
+    int lengthInSeconds = 0;
+    int lengthInMilliseconds = 0;
+    int bitrate = 0;
+    int sampleRate = 0;
+    int channels = 0;
+    int bitsPerSample = 0;
+    const char* codec = "";
+    const char* container = "";
+    bool isLossless = false;
     // Format-specific extended fields (0/"" = not set)
-    int mpegVersion;     // MPEG::Properties: 1 or 2
-    int mpegLayer;       // MPEG::Properties: 1, 2, or 3
-    bool isEncrypted;    // MP4, ASF
-    int version;         // APE, WavPack, MPC, TTA, Shorten version
-    const char* bitrateMode;  // "CBR" | "VBR" | "ABR" | nullptr (MP3 only)
-    double outputGainDb;      // OpusHead output gain in dB (valid iff outputGainValid)
-    bool outputGainValid;     // true for Ogg::Opus files (even when the gain is 0)
+    // MPEG::Header::Version mapped explicitly: 1, 2, 2.5, or 4 (ADTS).
+    double mpegVersion = 0.0;
+    int mpegLayer = 0;       // MPEG::Properties: 1, 2, or 3
+    bool isEncrypted = false;    // MP4, ASF
+    int version = 0;         // APE, WavPack, MPC, TTA, Shorten version
+    const char* bitrateMode = nullptr;  // "CBR" | "VBR" | "ABR" | nullptr (MP3 only)
+    double outputGainDb = 0.0;      // OpusHead output gain in dB (valid iff outputGainValid)
+    bool outputGainValid = false;   // true for Ogg::Opus files (even when the gain is 0)
     // Raw MP4 sample-entry four-CC (e.g. "mp4a", "alac", "ec-3", "fLaC").
     // Empty on every other container.
     std::string codecId;
@@ -33,13 +44,13 @@ struct ExtendedAudioInfo {
     taglib_wasm::LameInfo mpegInfo;
 };
 
-ExtendedAudioInfo get_extended_audio_info(TagLib::File* file,
-                                          TagLib::AudioProperties* audio);
+AudioPropertiesData read_audio_properties(
+    TagLib::File* file, const TagLib::AudioProperties* audio);
 
-uint32_t count_extended_audio_fields(const ExtendedAudioInfo& info);
+uint32_t count_extended_audio_fields(const AudioPropertiesData& info);
 
 uint32_t encode_extended_audio(mpack_writer_t* writer,
-                               const ExtendedAudioInfo& info);
+                               const AudioPropertiesData& info);
 
 #endif
 

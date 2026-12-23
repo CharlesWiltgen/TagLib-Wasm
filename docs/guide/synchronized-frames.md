@@ -9,7 +9,7 @@ ID3v2 tags carry two timed frame types that are not text properties:
 
 TagLib-Wasm exposes both as typed frames. Neither is represented in the text
 `PropertyMap`, so they have dedicated accessors on `AudioFile`. They exist only
-on MP3 and ADTS AAC; every other format throws `UnsupportedFormatError`.
+on MP3 and ADTS AAC; every other format throws `UNSUPPORTED_OPERATION`.
 Payloads that TagLib does not model remain reachable through
 `getId3v2Frames("SYLT")` / `getId3v2Frames("ETCO")`.
 
@@ -67,9 +67,8 @@ file.save();
 
 `setSynchronizedLyrics()` replaces **all** SYLT frames (`[]` clears them).
 `setEventTimingCodes()` replaces the tag's single ETCO frame; `null` removes it.
-Writes are staged until `save()` on the WASI backend; the Emscripten backend
-applies them to the open handle immediately. Both backends require `save()` to
-persist them, as with the other `AudioFile` setters.
+Both backends apply the write to the live TagLib object immediately; `save()` is
+still required to persist it to the file, as with the other `AudioFile` setters.
 
 ## Types
 

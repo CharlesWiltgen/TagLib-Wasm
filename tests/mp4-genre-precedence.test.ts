@@ -7,7 +7,7 @@
  * carrying `gnre` BEFORE a differing `©gen` reads the 8-bit table name and
  * every save re-renders `©gen` from that folded value — a bare `save()` with no
  * writes included, because save rebuilds the whole ilst from the parsed map.
- * `src/capi/taglib_mp4_genre.h` resolves the precedence at file open in our own
+ * `src/capi/taglib_mp4_ilst.h` resolves the precedence at file open in our own
  * C++ boundary on both backends.
  *
  * The four fixtures come from `tests/test-files/_gen/make-gnre-first-mp4.py`
@@ -137,14 +137,15 @@ async function withFile<T>(
   }
 }
 
-/** Open, run `mutate` (omitted for a bare save), save, and return the bytes. */
+/** Open, run `mutate` (or edit an unrelated field), save, return the bytes. */
 async function savedBytes(
   backend: Backend,
   bytes: Uint8Array,
-  mutate?: (file: AudioFile) => void,
+  mutate: (file: AudioFile) => void = (file) =>
+    file.setProperty("composer", "Edited"),
 ): Promise<Uint8Array> {
   return await withFile(backend, bytes, (file) => {
-    mutate?.(file);
+    mutate(file);
     expect(file.save(), "save() reported failure").toBeTruthy();
     return file.getFileBuffer();
   });
@@ -168,12 +169,15 @@ for (const backend of BACKENDS) {
       });
     });
 
-    it("a bare save keeps the string and writes no gnre", async () => {
+    it("an unrelated edit keeps the string and the gnre", async () => {
       const bytes = new Uint8Array(
         await readFile(GNRE_GENRE_FIXTURES["before"]),
       );
       const out = await savedBytes(backend, bytes);
-      expect(genreAtoms(out)).toStrictEqual([`${GEN}:${STRING_GENRE}`]);
+      expect(genreAtoms(out)).toStrictEqual([
+        `gnre:0012`,
+        `${GEN}:${STRING_GENRE}`,
+      ]);
       const gen = genAtomBytes(out);
       expectDefined(gen);
       // The data box's type word must be 1 (UTF-8): TagLib's parseText accepts
@@ -196,8 +200,16 @@ for (const backend of BACKENDS) {
       const tags = await readTags(bytes);
       expectDefined(tags.genre);
       expect(tags.genre).toStrictEqual([STRING_GENRE]);
-      const out = await applyTags(bytes, { genre: tags.genre });
-      expect(genreAtoms(out)).toStrictEqual([`${GEN}:${STRING_GENRE}`]);
+      const out = (
+        await applyTags(bytes, {
+          genre: tags.genre,
+          composer: "Edited",
+        })
+      ).bytes;
+      expect(genreAtoms(out)).toStrictEqual([
+        `gnre:0012`,
+        `${GEN}:${STRING_GENRE}`,
+      ]);
       expect((await readTags(out)).genre).toStrictEqual([STRING_GENRE]);
     });
 
@@ -206,8 +218,11 @@ for (const backend of BACKENDS) {
       const bytes = new Uint8Array(
         await readFile(GNRE_GENRE_FIXTURES["before"]),
       );
-      const out = await applyTags(bytes, { title: "Genre Precedence" });
-      expect(genreAtoms(out)).toStrictEqual([`${GEN}:${STRING_GENRE}`]);
+      const out = (await applyTags(bytes, { title: "Genre Precedence" })).bytes;
+      expect(genreAtoms(out)).toStrictEqual([
+        `gnre:0012`,
+        `${GEN}:${STRING_GENRE}`,
+      ]);
       const tags = await readTags(out);
       expect(tags.title).toStrictEqual(["Genre Precedence"]);
       expect(tags.genre).toStrictEqual([STRING_GENRE]);
@@ -239,7 +254,7 @@ for (const backend of BACKENDS) {
         expect(genAtomBytes(out), `${name}: ©gen rewritten`).toStrictEqual(
           before,
         );
-        expect(genreAtoms(out)).toStrictEqual([`${GEN}:${STRING_GENRE}`]);
+        expect(genreAtoms(out)).toStrictEqual(genreAtoms(bytes));
       }
     });
 
@@ -250,11 +265,66 @@ for (const backend of BACKENDS) {
         expect(file.tag().genre).toStrictEqual(TABLE_GENRE);
         expect(file.properties().genre).toStrictEqual([TABLE_GENRE]);
       });
-      // The save rewrites the numeric atom as a string; the value must survive.
       const out = await savedBytes(backend, bytes);
-      expect(genreAtoms(out)).toStrictEqual([`${GEN}:${TABLE_GENRE}`]);
+      expect(genreAtoms(out)).toStrictEqual(["gnre:0012"]);
       await withFile(backend, out.slice(), (file) => {
         expect(file.tag().genre).toStrictEqual(TABLE_GENRE);
+      });
+    });
+
+    // gnre counts from 1, the ID3v1 list from 0, and the read gives the number of
+    // the list, as it does for an MP3 (taglib-mfmy.52).
+    it("shows a gnre number without a name, and keeps it until the genre is edited", async () => {
+      const only = new Uint8Array(await readFile(GNRE_GENRE_FIXTURES["only"]));
+      const at = ilstAtom(only)!;
+      const gnre = childAtoms(only, at.start + 8, at.end).find(
+        (a) => a.name === GNRE,
+      );
+      expectDefined(gnre);
+      const withNumber = (number: number) => {
+        const bytes = only.slice();
+        new DataView(bytes.buffer).setUint16(
+          gnre.start + GENRE_PAYLOAD_OFFSET,
+          number,
+        );
+        return bytes;
+      };
+      const shown = async (bytes: Uint8Array) =>
+        await withFile(backend, bytes.slice(), (file) => [
+          file.tag().genre,
+          file.properties().genre,
+        ]);
+      const bytes = withNumber(200);
+      const read = await shown(bytes);
+      const unrelated = await savedBytes(backend, bytes.slice());
+      const echoed = await savedBytes(backend, bytes.slice(), (file) => {
+        file.tag().setGenre(file.tag().genre);
+        file.setProperties(file.properties());
+      });
+      const edited = await savedBytes(backend, bytes.slice(), (file) =>
+        file.setProperty("genre", "Polka"),
+      );
+      const cleared = await savedBytes(backend, bytes.slice(), (file) =>
+        file.setProperty("genre", ""),
+      );
+      expect({
+        read,
+        largest: await shown(withNumber(65535)),
+        last: await shown(withNumber(192)),
+        none: await shown(withNumber(0)),
+        unrelated: genreAtoms(unrelated),
+        echoed: genreAtoms(echoed),
+        edited: genreAtoms(edited),
+        cleared: genreAtoms(cleared),
+      }).toStrictEqual({
+        read: ["199", ["199"]],
+        largest: ["65534", ["65534"]],
+        last: ["Psybient", ["Psybient"]],
+        none: ["", undefined],
+        unrelated: ["gnre:00c8"],
+        echoed: ["gnre:00c8"],
+        edited: [`${GEN}:Polka`],
+        cleared: [],
       });
     });
 
@@ -284,7 +354,8 @@ for (const backend of BACKENDS) {
         expect(file.properties().genre).toStrictEqual([TABLE_GENRE]);
       });
       const out = await savedBytes(backend, bytes);
-      expect(genreAtoms(out)).toStrictEqual([`${GEN}:${TABLE_GENRE}`]);
+      expect(genreAtoms(out)).toStrictEqual(genreAtoms(bytes));
+      expect((await readTags(out)).genre).toStrictEqual([TABLE_GENRE]);
     });
   });
 }

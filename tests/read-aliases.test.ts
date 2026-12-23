@@ -23,7 +23,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { TagLib } from "../src/taglib.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { applyTags, readTags, writeTagsBatch } from "../src/simple/index.ts";
 import {
@@ -31,6 +31,7 @@ import {
   mergeTagUpdates,
 } from "../src/utils/tag-mapping.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import { patchFlacComments } from "./test-utils.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -168,6 +169,47 @@ describe("legacy-name FLAC read on both backends (taglib-7ru2)", () => {
       file.dispose();
     });
 
+    it(`[${backend}] competing aliases resolve identically for properties() and getProperty()`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const cases: Array<{
+        seed: Array<[string, string]>;
+        expected: string[];
+      }> = [
+        {
+          seed: [
+            ["EAN", "222"],
+            ["UPC", "111"],
+          ],
+          expected: ["111"],
+        },
+        {
+          seed: [
+            ["EAN", "222"],
+            ["UPC", "111"],
+            ["BARCODE", "333"],
+          ],
+          expected: ["333"],
+        },
+      ];
+      for (const { seed, expected } of cases) {
+        const file = await tl.open(
+          patchFlacComments(
+            new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+            seed,
+            [],
+          ),
+        );
+        try {
+          expect(file.getProperty("barcode")).toStrictEqual(expected);
+          expect(
+            (file.properties() as Record<string, string[]>).barcode,
+          ).toStrictEqual(expected);
+        } finally {
+          file.dispose();
+        }
+      }
+    });
+
     it(`[${backend}] YEAR fallback works on a real DATE-less file`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(await yearOnlyFlac());
@@ -183,161 +225,9 @@ describe("legacy-name FLAC read on both backends (taglib-7ru2)", () => {
   }
 });
 
-describe("write normalization (taglib-7ru2)", () => {
-  for (const backend of BACKENDS) {
-    it(`[${backend}] setProperties with an alias name writes the canonical key`, async () => {
-      const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(new Uint8Array(src));
-      file.setProperties({ "ALBUM ARTIST": ["VA"] });
-      file.save();
-      const buf = file.getFileBuffer();
-      file.dispose();
-
-      const text = new TextDecoder().decode(buf);
-      expect(text.includes("ALBUMARTIST=VA")).toBeTruthy();
-      expect(!text.includes("ALBUM ARTIST=VA")).toBeTruthy();
-
-      const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
-      const reopened = await tlR.open(buf);
-      const props = reopened.properties() as Record<string, string[]>;
-      expect(props.albumArtist).toStrictEqual(["VA"]);
-      reopened.dispose();
-    });
-
-    it(`[${backend}] getProperty resolves an alias name`, async () => {
-      const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-      const tl = await TagLib.initialize({ forceWasmType: backend });
-      const file = await tl.open(new Uint8Array(src));
-      file.setProperty("TOTALTRACKS", "12");
-      expect(file.getProperty("TOTALTRACKS")?.[0]).toStrictEqual("12");
-      expect(file.getProperty("totalTracks")?.[0]).toStrictEqual("12");
-      file.dispose();
-    });
-  }
-});
-
-describe("typed write canonicalizes a legacy APEv2-named comment", () => {
-  // Consumer flow: a source FLAC carries the APEv2-style names an older tool
-  // wrote. A typed batch write must leave ONE canonical field, not a
-  // duplicate — no direct raw property write/clear is needed.
-  const CASES = [
-    {
-      legacy: "MUSICBRAINZ_ALBUMTYPE",
-      typed: "releaseType",
-      canonical: "RELEASETYPE",
-      value: "Album",
-    },
-    {
-      legacy: "MUSICBRAINZ_ALBUMSTATUS",
-      typed: "releaseStatus",
-      canonical: "RELEASESTATUS",
-      value: "Official",
-    },
-  ] as const;
-
-  for (const backend of BACKENDS) {
-    for (const { legacy, typed, canonical, value } of CASES) {
-      it(`[${backend}] ${legacy} disappears after a typed ${typed} write`, async () => {
-        const dir = await mkdtemp(join(tmpdir(), "taglib-alias-"));
-        try {
-          const path = join(dir, "legacy.flac");
-          const src = patchFlacComments(
-            new Uint8Array(await readFile(FIXTURE_PATH.flac)),
-            [[legacy, value]],
-            [],
-          );
-          await writeFile(path, src);
-          await TagLib.initialize({ forceWasmType: backend });
-          const tags =
-            typed === "releaseType"
-              ? { releaseType: [value] }
-              : { releaseStatus: [value] };
-          const result = await writeTagsBatch([{ path, tags }], {
-            concurrency: 1,
-          });
-          expect(result.items[0].status).toStrictEqual("ok");
-
-          const buf = new Uint8Array(await readFile(path));
-          const text = new TextDecoder().decode(buf);
-          expect(text.includes(legacy), `${legacy} should be gone`).toBe(false);
-          expect(text.includes(canonical), `${canonical} expected`).toBe(true);
-
-          const readBack = await readTags(buf);
-          expect((readBack as Record<string, unknown>)[typed]).toStrictEqual([
-            value,
-          ]);
-        } finally {
-          await rm(dir, { recursive: true, force: true });
-        }
-      });
-    }
-  }
-});
-
-describe("typed write replaces a pre-existing RELEASETYPE value", () => {
-  // The reported symptom: a FLAC source whose legacy comment reads
-  // RELEASETYPE=Compilation must come back with only the new value. This is
-  // the disk writer; applyTags(path) intentionally returns bytes and never
-  // touches the file, so a caller using it sees the old field survive.
-  for (const backend of BACKENDS) {
-    it(`[${backend}] Compilation is replaced and the APEv2 duplicate removed`, async () => {
-      const dir = await mkdtemp(join(tmpdir(), "taglib-alias-"));
-      try {
-        const path = join(dir, "legacy.flac");
-        const src = patchFlacComments(
-          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
-          [
-            ["RELEASETYPE", "Compilation"],
-            ["MUSICBRAINZ_ALBUMTYPE", "Compilation"],
-          ],
-          [],
-        );
-        await writeFile(path, src);
-        await TagLib.initialize({ forceWasmType: backend });
-        const result = await writeTagsBatch(
-          [{ path, tags: { releaseType: ["Album"] } }],
-          { concurrency: 1 },
-        );
-        expect(result.items[0].status).toStrictEqual("ok");
-
-        const buf = new Uint8Array(await readFile(path));
-        const text = new TextDecoder().decode(buf);
-        expect(text.includes("RELEASETYPE=Album")).toBe(true);
-        expect(text.includes("RELEASETYPE=Compilation")).toBe(false);
-        expect(text.includes("MUSICBRAINZ_ALBUMTYPE")).toBe(false);
-
-        const tags = await readTags(buf);
-        expect(tags.releaseType).toStrictEqual(["Album"]);
-      } finally {
-        await rm(dir, { recursive: true, force: true });
-      }
-    });
-  }
-});
-
-describe("typed round-trip with legacy names (taglib-7ru2)", () => {
-  it("readTags -> applyTags preserves resolved values and canonicalizes YEAR", async () => {
-    const src = await yearOnlyFlac();
-    const tags = await readTags(src);
-    expect(tags.year).toStrictEqual(1986);
-    expect(tags.date).toStrictEqual("1986");
-
-    const back = await applyTags(src, tags);
-    const text = new TextDecoder().decode(back);
-    // The typed surface canonicalizes the fallback: YEAR becomes DATE.
-    expect(text.includes("DATE=1986")).toBeTruthy();
-    expect(!text.includes("YEAR=1986")).toBeTruthy();
-    const reread = await readTags(back);
-    expect(reread.year).toStrictEqual(1986);
-  });
-});
-
 // Embind's raw PropertyMap keeps the file's own spelling (ALBUM ARTIST,
 // ORGANIZATION) while writes arrive canonical (ALBUMARTIST, LABEL), so a merge
-// keyed on spelling could neither remove nor replace an aliased field. Drives
-// AudioFile with forceWasmType: the simple API's cached instance is WASI unless
-// buffer mode is on, so its [emscripten] cases never reached this path.
+// keyed on spelling could neither remove nor replace an aliased field.
 describe("setProperties replaces and removes aliased fields on both backends", () => {
   const ALIASED: Array<[string, string]> = [
     ["ALBUM ARTIST", "Old VA"],
@@ -392,7 +282,6 @@ describe("setProperties replaces and removes aliased fields on both backends", (
       const reopened = await tl.open(saved.slice());
       const label = reopened.properties().label;
       reopened.dispose();
-      // The untouched alias may be rewritten canonically; its value must stay.
       expect({
         stale: count(saved, "ALBUM ARTIST=Old VA"),
         canonical: count(saved, "ALBUMARTIST=New VA"),
@@ -402,9 +291,6 @@ describe("setProperties replaces and removes aliased fields on both backends", (
   }
 });
 
-// Decision taglib-ry0r (option B): a save changes only the fields the caller
-// edited. Untouched keys keep the file's own spelling; editing a field replaces
-// or removes every spelling of it.
 describe("untouched alias spellings survive a merge", () => {
   const enc = new TextEncoder();
   const count = (hay: Uint8Array, s: string): number => {
@@ -468,15 +354,27 @@ describe("untouched alias spellings survive a merge", () => {
       );
       const out = await mkdtemp(join(tmpdir(), "alias-"));
       try {
-        const file = await tl.open(new File([seeded.slice()], "a.flac"), {
-          partial: true,
-          maxHeaderSize: 4096,
-          maxFooterSize: 1024,
-        });
+        // A File input engages partial replay on BOTH backends (a WASI path
+        // open would take full path mode and never exercise the journal).
+        const work = join(out, "a.flac");
+        await writeFile(work, seeded);
+        const file = await tl.open(
+          new File([new Uint8Array(seeded)], "a.flac"),
+          {
+            partial: true,
+            maxHeaderSize: 4096,
+            maxFooterSize: 1024,
+          },
+        );
+        expectThrows(
+          () => file.getFileBuffer(),
+          "INVALID_ARGUMENT",
+          "the start and the end",
+        );
         file.setProperties({ albumArtist: [] });
-        await file.saveToFile(join(out, "a.flac"));
+        await file.saveToFile(work);
         file.dispose();
-        const saved = new Uint8Array(await readFile(join(out, "a.flac")));
+        const saved = new Uint8Array(await readFile(work));
         expect({
           alias: count(saved, "ALBUM ARTIST=VA"),
           canonical: count(saved, "ALBUMARTIST=VA"),
@@ -851,14 +749,457 @@ describe("untouched alias spellings survive a merge", () => {
         [],
       );
       const file = await tl.open(seeded);
+      const kept = () => count(file.getFileBuffer(), "ORGANIZATION=Org");
+      // The label as it was read is no edit (ADR-012).
       file.setProperties({ label: ["Lab"] });
       file.save();
-      const first = count(file.getFileBuffer(), "ORGANIZATION=Org");
+      const unchanged = kept();
+      file.setProperties({ label: ["New"] });
+      file.save();
+      const first = kept();
       file.tag().setTitle("Edited");
       file.save();
-      const second = count(file.getFileBuffer(), "ORGANIZATION=Org");
+      const second = kept();
       file.dispose();
-      expect({ first, second }).toStrictEqual({ first: 0, second: 0 });
+      expect({ unchanged, first, second }).toStrictEqual({
+        unchanged: 1,
+        first: 0,
+        second: 0,
+      });
     });
   }
+});
+
+describe("alias identity folds case after exact public keys", () => {
+  const decLatin1 = new TextDecoder("latin1");
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] lowercase upc replaces competing canonical and alias entries`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["UPC", "111"],
+          ["EAN", "222"],
+          ["BARCODE", "333"],
+        ],
+        [],
+      );
+      const file = await tl.open(seeded);
+      let saved: Uint8Array;
+      try {
+        file.setProperty("upc", "999");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const text = decLatin1.decode(saved);
+      expect(text.includes("BARCODE=999")).toStrictEqual(true);
+      expect(text.includes("UPC=111")).toStrictEqual(false);
+      expect(text.includes("EAN=222")).toStrictEqual(false);
+      expect(text.includes("UPC=999")).toStrictEqual(false);
+
+      const reopened = await tl.open(saved);
+      try {
+        expect(reopened.getProperty("barcode")).toStrictEqual(["999"]);
+        expect(reopened.getProperty("upc")).toStrictEqual(["999"]);
+        expect(reopened.getProperty("UPC")).toStrictEqual(["999"]);
+        expect(
+          (reopened.properties() as Record<string, string[]>).barcode,
+        ).toStrictEqual(["999"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] mixed-case alias album artist writes the canonical key`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [["ALBUM ARTIST", "Old"]],
+        [],
+      );
+      const file = await tl.open(seeded);
+      let saved: Uint8Array;
+      try {
+        file.setProperty("Album Artist", "New");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const text = decLatin1.decode(saved);
+      expect(text.includes("ALBUMARTIST=New")).toStrictEqual(true);
+      expect(text.includes("ALBUM ARTIST=Old")).toStrictEqual(false);
+      expect(text.includes("ALBUM ARTIST=New")).toStrictEqual(false);
+
+      const reopened = await tl.open(saved);
+      try {
+        expect(reopened.getProperty("album artist")).toStrictEqual(["New"]);
+        expect(reopened.getProperty("albumArtist")).toStrictEqual(["New"]);
+        expect(
+          (reopened.properties() as Record<string, string[]>).albumArtist,
+        ).toStrictEqual(["New"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+
+    it(`[${backend}] public year resolves DATE while raw YEAR stays distinct`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const seeded = patchFlacComments(
+        new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+        [
+          ["DATE", "2024"],
+          ["YEAR", "1986"],
+        ],
+        ["DATE", "YEAR"],
+      );
+      const file = await tl.open(seeded);
+      let saved: Uint8Array;
+      try {
+        expect(file.getProperty("year")).toStrictEqual(["2024"]);
+        expect(file.getProperty("YEAR")).toStrictEqual(["1986"]);
+        file.setProperty("year", "2030");
+        expect(file.save()).toStrictEqual(true);
+        saved = file.getFileBuffer();
+      } finally {
+        file.dispose();
+      }
+
+      const reopened = await tl.open(saved);
+      try {
+        const props = reopened.properties() as Record<string, string[]>;
+        expect(reopened.getProperty("date")).toStrictEqual(["2030"]);
+        expect(reopened.getProperty("year")).toStrictEqual(["2030"]);
+        expect(reopened.getProperty("YEAR")).toStrictEqual(["1986"]);
+        expect(props.date).toStrictEqual(["2030"]);
+        expect(props.YEAR).toStrictEqual(["1986"]);
+      } finally {
+        reopened.dispose();
+      }
+    });
+  }
+});
+
+describe("write normalization (taglib-7ru2)", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] setProperties with an alias name writes the canonical key`, async () => {
+      const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new Uint8Array(src));
+      file.setProperties({ "ALBUM ARTIST": ["VA"] });
+      file.save();
+      const buf = file.getFileBuffer();
+      file.dispose();
+
+      const text = new TextDecoder().decode(buf);
+      expect(text.includes("ALBUMARTIST=VA")).toBeTruthy();
+      expect(!text.includes("ALBUM ARTIST=VA")).toBeTruthy();
+
+      const tlR = await TagLib.initialize({ forceWasmType: OTHER[backend] });
+      const reopened = await tlR.open(buf);
+      const props = reopened.properties() as Record<string, string[]>;
+      expect(props.albumArtist).toStrictEqual(["VA"]);
+      reopened.dispose();
+    });
+
+    it(`[${backend}] getProperty resolves an alias name`, async () => {
+      const src = new Uint8Array(await readFile(FIXTURE_PATH.flac));
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(new Uint8Array(src));
+      file.setProperty("TOTALTRACKS", "12");
+      expect(file.getProperty("TOTALTRACKS")?.[0]).toStrictEqual("12");
+      expect(file.getProperty("totalTracks")?.[0]).toStrictEqual("12");
+      file.dispose();
+    });
+  }
+});
+
+describe("typed write canonicalizes a legacy APEv2-named comment", () => {
+  // Consumer flow: a source FLAC carries the APEv2-style names an older tool
+  // wrote. A typed batch write of a new value must leave ONE canonical field, not
+  // a duplicate — no direct raw property write/clear is needed. (The value as it
+  // was read is no edit: ADR-012.)
+  const CASES = [
+    {
+      legacy: "MUSICBRAINZ_ALBUMTYPE",
+      typed: "releaseType",
+      canonical: "RELEASETYPE",
+      value: "Album",
+    },
+    {
+      legacy: "MUSICBRAINZ_ALBUMSTATUS",
+      typed: "releaseStatus",
+      canonical: "RELEASESTATUS",
+      value: "Official",
+    },
+  ] as const;
+
+  for (const backend of BACKENDS) {
+    for (const { legacy, typed, canonical, value } of CASES) {
+      it(`[${backend}] ${legacy} disappears after a typed ${typed} write`, async () => {
+        const dir = await mkdtemp(join(tmpdir(), "taglib-alias-"));
+        try {
+          const path = join(dir, "legacy.flac");
+          const src = patchFlacComments(
+            new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+            [[legacy, value]],
+            [],
+          );
+          await writeFile(path, src);
+          await TagLib.initialize({ forceWasmType: backend });
+          const written = `New ${value}`;
+          const tags =
+            typed === "releaseType"
+              ? { releaseType: [written] }
+              : { releaseStatus: [written] };
+          const result = await writeTagsBatch([{ path, tags }], {
+            concurrency: 1,
+          });
+          expect(result.items[0].status).toStrictEqual("ok");
+
+          const buf = new Uint8Array(await readFile(path));
+          const text = new TextDecoder().decode(buf);
+          expect(text.includes(legacy), `${legacy} should be gone`).toBe(false);
+          expect(text.includes(canonical), `${canonical} expected`).toBe(true);
+
+          const readBack = await readTags(buf);
+          expect((readBack as Record<string, unknown>)[typed]).toStrictEqual([
+            written,
+          ]);
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
+      });
+    }
+  }
+});
+
+describe("typed write replaces a pre-existing RELEASETYPE value", () => {
+  // The reported symptom: a FLAC source whose legacy comment reads
+  // RELEASETYPE=Compilation must come back with only the new value. This is
+  // the disk writer; applyTags(path) intentionally returns bytes and never
+  // touches the file, so a caller using it sees the old field survive.
+  for (const backend of BACKENDS) {
+    it(`[${backend}] Compilation is replaced and the APEv2 duplicate removed`, async () => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-alias-"));
+      try {
+        const path = join(dir, "legacy.flac");
+        const src = patchFlacComments(
+          new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+          [
+            ["RELEASETYPE", "Compilation"],
+            ["MUSICBRAINZ_ALBUMTYPE", "Compilation"],
+          ],
+          [],
+        );
+        await writeFile(path, src);
+        await TagLib.initialize({ forceWasmType: backend });
+        const result = await writeTagsBatch(
+          [{ path, tags: { releaseType: ["Album"] } }],
+          { concurrency: 1 },
+        );
+        expect(result.items[0].status).toStrictEqual("ok");
+
+        const buf = new Uint8Array(await readFile(path));
+        const text = new TextDecoder().decode(buf);
+        expect(text.includes("RELEASETYPE=Album")).toBe(true);
+        expect(text.includes("RELEASETYPE=Compilation")).toBe(false);
+        expect(text.includes("MUSICBRAINZ_ALBUMTYPE")).toBe(false);
+
+        const tags = await readTags(buf);
+        expect(tags.releaseType).toStrictEqual(["Album"]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe("typed round-trip with legacy names (taglib-7ru2)", () => {
+  it("readTags -> applyTags keeps a legacy YEAR, and a new year replaces it", async () => {
+    const src = await yearOnlyFlac();
+    const tags = await readTags(src);
+    expect(tags.year).toStrictEqual(1986);
+    expect(tags.date).toStrictEqual("1986");
+
+    const stored = async (edit: typeof tags) => {
+      const back = (await applyTags(src, edit)).bytes;
+      const text = new TextDecoder().decode(back);
+      return [
+        text.includes("DATE=19"),
+        text.includes("YEAR=1986"),
+        (await readTags(back)).year,
+      ];
+    };
+    expect([
+      // As it was read, it is no edit (ADR-012).
+      await stored(tags),
+      await stored({ ...tags, year: 1987 }),
+    ]).toStrictEqual([
+      [false, true, 1986],
+      [true, false, 1987],
+    ]);
+  });
+
+  it("readTags reads a legacy TRACKNUM as the track, and a typed track write removes it", async () => {
+    // TRACKNUM is the track's legacy copy (basic-tag.ts LEGACY_SCALAR_KEYS),
+    // as YEAR is the year's: tag().track already fell back to it.
+    const src = patchFlacComments(
+      new Uint8Array(await readFile(FIXTURE_PATH.flac)),
+      [["TRACKNUM", "7"]],
+      ["TRACKNUMBER", "TRACKNUM"],
+    );
+    const tags = (await readTags(src)) as Record<string, unknown>;
+    const legacyKeys = Object.keys(tags).filter((k) => /^tracknum$/i.test(k));
+    expect({
+      track: tags.track,
+      trackNumber: tags.trackNumber,
+      legacyKeys,
+    }).toStrictEqual({ track: 7, trackNumber: "7", legacyKeys: [] });
+
+    const text = new TextDecoder().decode(
+      (await applyTags(src, { track: 9 })).bytes,
+    );
+    expect({
+      number: text.includes("TRACKNUMBER=9"),
+      legacy: text.includes("TRACKNUM=7"),
+    }).toStrictEqual({ number: true, legacy: false });
+  });
+});
+
+// One update can name a field twice, under two spellings. An empty entry used
+// to erase the value under the other one (taglib-v7f3).
+describe("one update naming a field under two spellings", () => {
+  const UPDATES: ReadonlyArray<[Record<string, string[]>, string[]]> = [
+    // An empty entry never erases a value under another spelling.
+    [{ ALBUMARTIST: ["A"], "ALBUM ARTIST": [] }, ["A"]],
+    [{ "ALBUM ARTIST": [], ALBUMARTIST: ["A"] }, ["A"]],
+    [{ ALBUMARTIST: [], "ALBUM ARTIST": ["A"] }, ["A"]],
+    [{ ALBUMARTIST: [""], "ALBUM ARTIST": ["A"] }, ["A"]],
+    [{ "ALBUM ARTIST": ["A"], ALBUMARTIST: [""] }, ["A"]],
+    [{ albumArtist: ["A"], "Album Artist": [] }, ["A"]],
+    // Of two values the later one wins, as in any object spread.
+    [{ ALBUMARTIST: ["B"], "ALBUM ARTIST": ["A"] }, ["A"]],
+    [{ "ALBUM ARTIST": ["B"], ALBUMARTIST: ["A"] }, ["A"]],
+    [{ albumArtist: ["B"], ALBUMARTIST: ["A"] }, ["A"]],
+  ];
+  const TWICE = ["mp3", "flac", "m4a", "wv", "wma"] as const;
+
+  for (const backend of ["wasi", "emscripten"] as const) {
+    const edited = async (
+      format: (typeof TWICE)[number],
+      edit: (file: AudioFile) => void,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(
+        new Uint8Array(await readFile(FIXTURE_PATH[format])),
+      );
+      try {
+        edit(file);
+        file.save();
+        const reopened = await tl.open(file.getFileBuffer());
+        const properties = reopened.properties();
+        reopened.dispose();
+        return properties;
+      } finally {
+        file.dispose();
+      }
+    };
+
+    it(`[${backend}] setProperties keeps the value`, async () => {
+      const results: unknown[] = [];
+      const expected: unknown[] = [];
+      for (const format of TWICE) {
+        for (const [update, albumArtist] of UPDATES) {
+          const read = await edited(format, (f) => f.setProperties(update));
+          results.push([format, update, read.albumArtist]);
+          expected.push([format, update, albumArtist]);
+        }
+      }
+      expect(results).toStrictEqual(expected);
+    });
+
+    it(`[${backend}] an edit spread over properties() applies under any spelling`, async () => {
+      const results: unknown[] = [];
+      for (const format of TWICE) {
+        const read = await edited(format, (file) => {
+          file.setProperties({
+            title: ["Old"],
+            albumArtist: ["Old"],
+            barcode: ["1"],
+            totalTracks: ["12"],
+            trackNumber: ["3"],
+          });
+          file.setProperties({
+            ...file.properties(),
+            TITLE: [],
+            "ALBUM ARTIST": ["New"],
+            UPC: ["2"],
+            TRACKTOTAL: ["14"],
+          });
+        });
+        results.push([
+          format,
+          read.title,
+          read.albumArtist,
+          read.barcode,
+          read.totalTracks ?? read.trackNumber?.[0]?.split("/").slice(1),
+        ]);
+      }
+      expect(results).toStrictEqual(
+        TWICE.map((format) => [format, undefined, ["New"], ["2"], ["14"]]),
+      );
+    });
+  }
+
+  it("writeTagsBatch settles them by the same rule", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "taglib-v7f3-"));
+    try {
+      const cases: Array<
+        [Parameters<typeof writeTagsBatch>[0][number], unknown]
+      > = [
+        ...UPDATES.map(
+          ([properties, expected], index) =>
+            [{ path: join(dir, `${index}.flac`), properties }, expected] as [
+              Parameters<typeof writeTagsBatch>[0][number],
+              unknown,
+            ],
+        ),
+        [
+          {
+            path: join(dir, "undefined.flac"),
+            tags: { albumArtist: "A" },
+            properties: { ALBUMARTIST: undefined } as never,
+          },
+          ["A"],
+        ],
+        [
+          {
+            path: join(dir, "channels.flac"),
+            tags: { albumArtist: "B" },
+            properties: { ALBUMARTIST: ["A"] },
+          },
+          ["A"],
+        ],
+      ];
+      const source = await readFile(FIXTURE_PATH.flac);
+      for (const [{ path }] of cases) await writeFile(path, source);
+      const result = await writeTagsBatch(cases.map(([update]) => update));
+      expect(result.items.map((entry) => entry.status)).toStrictEqual(
+        cases.map(() => "ok"),
+      );
+      const read: unknown[] = [];
+      for (const [{ path }] of cases) {
+        read.push((await readTags(path)).albumArtist);
+      }
+      expect(read).toStrictEqual(cases.map(([, expected]) => expected));
+    } finally {
+      await rm(dir, { recursive: true });
+    }
+  });
 });

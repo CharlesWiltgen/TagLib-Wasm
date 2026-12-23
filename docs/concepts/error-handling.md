@@ -1,717 +1,179 @@
-# Error Handling Guide
+# Error Handling
 
-This guide covers error handling best practices and common error scenarios in
-TagLib-Wasm.
-
-## Table of Contents
-
-- [Error Types](#error-types)
-- [Simple API Error Handling](#simple-api-error-handling)
-- [Full API Error Handling](#full-api-error-handling)
-- [Common Error Scenarios](#common-error-scenarios)
-- [Error Recovery Strategies](#error-recovery-strategies)
-- [Debugging Tips](#debugging-tips)
-
-## Error Types
-
-### File Format Errors
-
-Errors related to unsupported or invalid file formats.
+Every error of TagLib-Wasm is a `TagLibError` with a `code`. The code names what
+happened, and each one stands for one thing to do about it. A call that TypeScript refuses,
+such as `setPictures(null)`, can also throw a plain `TypeError` in JavaScript.
 
 ```typescript
-// Unsupported format
-try {
-  using file = await taglib.open(pdfBuffer); // PDF is not an audio file
-} catch (error) {
-  // Error: Unsupported format or corrupted file
-}
+import { isTagLibError, readTags } from "taglib-wasm/simple";
 
-// Corrupted file
-try {
-  using file = await taglib.open(corruptedMp3);
-} catch (error) {
-  // Error: Failed to parse file
-}
-```
-
-### Memory Errors
-
-Errors related to WebAssembly memory allocation.
-
-```typescript
-// Out of memory during processing
-try {
-  using file = await taglib.open(veryLargeFile); // 500MB file
-} catch (error) {
-  // Error: Cannot allocate memory
-}
-```
-
-### Validation Errors
-
-Errors when working with invalid files.
-
-```typescript
-using file = await taglib.open(buffer);
-if (!file.isValid()) {
-  throw new Error("File validation failed");
-}
-```
-
-### Save Errors
-
-Errors when saving modifications.
-
-```typescript
-if (!file.save()) {
-  throw new Error("Failed to save file modifications");
-}
-```
-
-## Simple API Error Handling
-
-The Simple API provides clear error messages for common scenarios.
-
-### Basic Error Handling
-
-```typescript
-import { applyTags, readProperties, readTags } from "taglib-wasm/simple";
-
-// Reading tags
 try {
   const tags = await readTags("song.mp3");
-  console.log(tags);
 } catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  if (message.includes("File not found")) {
-    console.error("Audio file doesn't exist");
-  } else if (message.includes("Unsupported format")) {
-    console.error("File format not supported");
-  } else {
-    console.error("Failed to read tags:", message);
-  }
-}
-
-// Writing tags
-try {
-  const modified = await applyTags("song.mp3", {
-    title: "New Title",
-    artist: "New Artist",
-  });
-  await Deno.writeFile("song-updated.mp3", modified);
-} catch (error) {
-  console.error(
-    "Failed to write tags:",
-    error instanceof Error ? error.message : String(error),
-  );
-}
-
-// Reading properties
-try {
-  const props = await readProperties("song.mp3");
-  console.log(`Duration: ${props.duration}s`);
-} catch (error) {
-  console.error(
-    "Failed to read properties:",
-    error instanceof Error ? error.message : String(error),
-  );
-}
-```
-
-### Handling Multiple Files
-
-```typescript
-async function processBatch(files: string[]) {
-  const results = [];
-
-  for (const file of files) {
-    try {
-      const tags = await readTags(file);
-      results.push({ file, success: true, tags });
-    } catch (error) {
-      results.push({
-        file,
-        success: false,
-        error: error.message,
-      });
-    }
-  }
-
-  return results;
-}
-
-// Usage
-const results = await processBatch([
-  "song1.mp3",
-  "song2.flac",
-  "not-audio.txt", // Will fail
-  "song3.ogg",
-]);
-
-// Check results
-results.forEach((result) => {
-  if (result.success) {
-    console.log(`✓ ${result.file}: ${result.tags.title?.[0]}`);
-  } else {
-    console.log(`✗ ${result.file}: ${result.error}`);
-  }
-});
-```
-
-## Full API Error Handling
-
-The Full API requires more careful error handling due to manual memory
-management.
-
-### Initialization Errors
-
-```typescript
-async function initializeWithRetry(maxAttempts = 3) {
-  let lastError;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const taglib = await TagLib.initialize();
-      return taglib;
-    } catch (error) {
-      lastError = error;
-      console.warn(`Initialization attempt ${attempt} failed:`, error.message);
-
-      // Wait before retry
-      if (attempt < maxAttempts) {
-        await new Promise((resolve) => setTimeout(resolve, 1000));
-      }
-    }
-  }
-
-  throw new Error(
-    `Failed to initialize after ${maxAttempts} attempts: ${lastError.message}`,
-  );
-}
-```
-
-### File Processing with Cleanup
-
-```typescript
-async function processFileWithCleanup(buffer: Uint8Array) {
-  const taglib = await TagLib.initialize();
-  using file = await taglib.open(buffer);
-
-  // Validate
-  if (!file.isValid()) {
-    throw new Error("Invalid audio file");
-  }
-
-  // Process
-  const format = file.getFormat();
-  if (format === "unknown") {
-    throw new Error("Unknown audio format");
-  }
-
-  // Modify
-  file.tag().setTitle("New Title");
-
-  // Save
-  if (!file.save()) {
-    throw new Error("Failed to save modifications");
-  }
-
-  // Return modified buffer
-  return file.getFileBuffer();
-  // file is automatically disposed when scope exits, even on throw
-}
-```
-
-### Batch Processing with Error Recovery
-
-```typescript
-class BatchProcessor {
-  private taglib: TagLib;
-
-  async initialize() {
-    this.taglib = await TagLib.initialize();
-  }
-
-  async processFiles(files: Map<string, Uint8Array>) {
-    const results = new Map();
-
-    for (const [filename, buffer] of files) {
-      const result = await this.processFile(filename, buffer);
-      results.set(filename, result);
-    }
-
-    return results;
-  }
-
-  private async processFile(filename: string, buffer: Uint8Array) {
-    try {
-      using file = await this.taglib.open(buffer);
-
-      if (!file.isValid()) {
-        return {
-          success: false,
-          error: "Invalid file format",
-        };
-      }
-
-      // Read metadata
-      const metadata = {
-        format: file.getFormat(),
-        tags: file.tag(),
-        properties: file.audioProperties(),
-      };
-
-      return {
-        success: true,
-        metadata,
-      };
-    } catch (error) {
-      return {
-        success: false,
-        error: error.message,
-        filename,
-      };
-    }
-  }
-}
-
-// Usage
-const processor = new BatchProcessor();
-await processor.initialize();
-
-const files = new Map([
-  ["song1.mp3", await Deno.readFile("song1.mp3")],
-  ["song2.flac", await Deno.readFile("song2.flac")],
-]);
-
-const results = await processor.processFiles(files);
-```
-
-## Common Error Scenarios
-
-### 1. Unsupported File Format
-
-```typescript
-function isSupportedFormat(filename: string): boolean {
-  const ext = filename.toLowerCase().split(".").pop();
-  const supported = ["mp3", "mp4", "m4a", "flac", "ogg", "wav"];
-  return supported.includes(ext || "");
-}
-
-// Pre-check before processing
-if (!isSupportedFormat(filename)) {
-  throw new Error(`Unsupported file format: ${filename}`);
-}
-```
-
-### 2. Large File Handling
-
-```typescript
-async function processLargeFile(filePath: string) {
-  const stats = await Deno.stat(filePath);
-  const fileSizeMB = stats.size / (1024 * 1024);
-
-  try {
-    const taglib = await TagLib.initialize();
-    const buffer = await Deno.readFile(filePath);
-    using file = await taglib.open(buffer);
-
-    // Process...
-  } catch (error) {
-    if (error.message.includes("memory")) {
-      throw new Error(`File too large (${fileSizeMB}MB): ${error.message}`);
-    }
-    throw error;
-  }
-}
-```
-
-### 3. Concurrent Processing Limits
-
-```typescript
-class ConcurrentProcessor {
-  private concurrency: number;
-  private queue: Array<() => Promise<any>> = [];
-  private running = 0;
-
-  constructor(concurrency = 3) {
-    this.concurrency = concurrency;
-  }
-
-  async process<T>(task: () => Promise<T>): Promise<T> {
-    while (this.running >= this.concurrency) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-
-    this.running++;
-    try {
-      return await task();
-    } finally {
-      this.running--;
-    }
-  }
-}
-
-// Usage
-const processor = new ConcurrentProcessor(3);
-const files = ["file1.mp3", "file2.mp3" /* ... */];
-
-const results = await Promise.all(
-  files.map((file) =>
-    processor.process(async () => {
-      try {
-        return await readTags(file);
-      } catch (error) {
-        return { file, error: error.message };
-      }
-    }),
-  ),
-);
-```
-
-### 4. Network/Buffer Errors
-
-```typescript
-async function fetchAndProcessAudio(url: string) {
-  try {
-    // Fetch with timeout
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000); // 30s timeout
-
-    const response = await fetch(url, { signal: controller.signal });
-    clearTimeout(timeout);
-
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status}: ${response.statusText}`);
-    }
-
-    // Check content type
-    const contentType = response.headers.get("content-type");
-    if (!contentType?.includes("audio")) {
-      throw new Error(`Invalid content type: ${contentType}`);
-    }
-
-    // Process
-    const buffer = new Uint8Array(await response.arrayBuffer());
-    return await readTags(buffer);
-  } catch (error) {
-    if (error.name === "AbortError") {
-      throw new Error("Request timeout");
-    }
-    throw error;
-  }
-}
-```
-
-## Error Recovery Strategies
-
-### 1. Retry with Exponential Backoff
-
-```typescript
-async function retryWithBackoff<T>(
-  operation: () => Promise<T>,
-  maxRetries = 3,
-  initialDelay = 1000,
-): Promise<T> {
-  let lastError;
-
-  for (let i = 0; i < maxRetries; i++) {
-    try {
-      return await operation();
-    } catch (error) {
-      lastError = error;
-
-      if (i < maxRetries - 1) {
-        const delay = initialDelay * Math.pow(2, i);
-        console.warn(`Retry ${i + 1}/${maxRetries} after ${delay}ms`);
-        await new Promise((resolve) => setTimeout(resolve, delay));
-      }
-    }
-  }
-
-  throw lastError;
-}
-
-// Usage
-const tags = await retryWithBackoff(() => readTags("song.mp3"));
-```
-
-### 2. Fallback Strategies
-
-```typescript
-async function readTagsWithFallback(filePath: string) {
-  try {
-    // Try taglib-wasm first
-    return await readTags(filePath);
-  } catch (error) {
-    console.warn("taglib-wasm failed, trying fallback:", error.message);
-
-    // Fallback to basic detection
-    const filename = filePath.split("/").pop() || "";
-    const [artist, title] = filename.replace(/\.\w+$/, "").split(" - ");
-
-    return {
-      title: title || "Unknown",
-      artist: artist || "Unknown Artist",
-      album: "Unknown Album",
-    };
-  }
-}
-```
-
-### 3. Graceful Degradation
-
-```typescript
-interface SafeMetadata {
-  title: string;
-  artist: string;
-  album: string;
-  year?: number;
-  duration?: number;
-  format?: string;
-  error?: string;
-}
-
-async function safeReadMetadata(buffer: Uint8Array): Promise<SafeMetadata> {
-  const defaults: SafeMetadata = {
-    title: "Unknown Title",
-    artist: "Unknown Artist",
-    album: "Unknown Album",
-  };
-
-  try {
-    const taglib = await TagLib.initialize();
-    using file = await taglib.open(buffer);
-
-    if (!file.isValid()) {
-      return { ...defaults, error: "Invalid file" };
-    }
-
-    const tags = file.tag();
-    const props = file.audioProperties();
-
-    return {
-      title: tags.title || defaults.title,
-      artist: tags.artist || defaults.artist,
-      album: tags.album || defaults.album,
-      year: tags.year || undefined,
-      duration: props.duration,
-      format: file.getFormat(),
-    };
-  } catch (error) {
-    return {
-      ...defaults,
-      error: error.message,
-    };
-  }
-}
-```
-
-## Debugging Tips
-
-### 1. Detailed Error Logging
-
-```typescript
-function logError(context: string, error: any, additionalInfo?: any) {
-  console.error(`[${new Date().toISOString()}] ${context}:`, {
-    message: error.message,
-    stack: error.stack,
-    type: error.constructor.name,
-    ...additionalInfo,
-  });
-}
-
-// Usage
-try {
-  using file = await taglib.open(buffer);
-} catch (error) {
-  logError("open", error, {
-    bufferSize: buffer.length,
-    firstBytes: Array.from(buffer.slice(0, 4)),
-  });
-}
-```
-
-### 2. Memory Usage Monitoring
-
-```typescript
-class MemoryMonitor {
-  private taglib: TagLib;
-  private filesProcessed = 0;
-  private startMemory: number;
-
-  constructor(taglib: TagLib) {
-    this.taglib = taglib;
-    this.startMemory = this.getMemoryUsage();
-  }
-
-  private getMemoryUsage(): number {
-    if (typeof process !== "undefined" && process.memoryUsage) {
-      return process.memoryUsage().heapUsed;
-    }
-    return 0;
-  }
-
-  async processFile(buffer: Uint8Array) {
-    const beforeMemory = this.getMemoryUsage();
-
-    {
-      using file = await this.taglib.open(buffer);
-      // Process...
-      this.filesProcessed++;
-    }
-
-    const afterMemory = this.getMemoryUsage();
-    const delta = afterMemory - beforeMemory;
-
-    if (delta > 1024 * 1024) {
-      // 1MB increase
-      console.warn(`Memory increase: ${(delta / 1024 / 1024).toFixed(2)}MB`);
-    }
-
-    return {
-      filesProcessed: this.filesProcessed,
-      memoryDelta: afterMemory - this.startMemory,
-    };
-  }
-}
-```
-
-### 3. File Format Validation
-
-```typescript
-function validateAudioBuffer(buffer: Uint8Array): string | null {
-  if (buffer.length < 4) {
-    return "File too small";
-  }
-
-  // Check magic numbers
-  const magic = Array.from(buffer.slice(0, 4));
-
-  // MP3
-  if (magic[0] === 0xff && (magic[1] & 0xe0) === 0xe0) {
-    return null; // Valid MP3
-  }
-
-  // ID3v2
-  if (magic[0] === 0x49 && magic[1] === 0x44 && magic[2] === 0x33) {
-    return null; // Valid MP3 with ID3
-  }
-
-  // FLAC
-  if (magic.join(",") === "102,76,97,67") {
-    return null; // Valid FLAC
-  }
-
-  // OGG
-  if (magic.join(",") === "79,103,103,83") {
-    return null; // Valid OGG
-  }
-
-  // WAV
-  if (magic.join(",") === "82,73,70,70") {
-    return null; // Valid WAV
-  }
-
-  // MP4/M4A
-  const mp4Magic = Array.from(buffer.slice(4, 8));
-  if (mp4Magic.join(",") === "102,116,121,112") {
-    return null; // Valid MP4/M4A
-  }
-
-  return "Unknown or unsupported format";
-}
-
-// Usage
-const error = validateAudioBuffer(buffer);
-if (error) {
-  throw new Error(error);
-}
-```
-
-## Detailed Error Types
-
-`taglib-wasm` provides specific error types for better debugging and error
-handling:
-
-### Complete Error Type Reference
-
-```typescript
-import {
-  EnvironmentError,
-  FileOperationError,
-  InvalidFormatError,
-  isTagLibError,
-  MemoryError,
-  MetadataError,
-  TagLib,
-  TagLibError,
-  TagLibInitializationError,
-  UnsupportedFormatError,
-} from "taglib-wasm";
-```
-
-#### Error Types and Their Properties
-
-**TagLibInitializationError**
-
-- Thrown when the Wasm module fails to initialize
-- Properties: `code`, `message`, `details`
-
-**InvalidFormatError**
-
-- Thrown when a file is corrupted or invalid
-- Properties: `code`, `bufferSize`
-
-**UnsupportedFormatError**
-
-- Thrown when a file format is valid but not supported
-- Properties: `code`, `format`, `supportedFormats`
-
-**FileOperationError**
-
-- Thrown when file read/write operations fail
-- Properties: `code`, `operation`, `path`
-
-**MetadataError**
-
-- Thrown when tag reading/writing fails
-- Properties: `code`, `field`
-
-**MemoryError**
-
-- Thrown when Wasm memory allocation fails
-- Properties: `code`, `message`, `details`
-
-**EnvironmentError**
-
-- Thrown when runtime environment is incompatible
-- Properties: `code`, `environment`, `reason`, `requiredFeature`
-
-### Using Type Guards
-
-The `isTagLibError` type guard helps identify any TagLib-Wasm error:
-
-```typescript
-try {
-  using file = await taglib.open("song.mp3");
-  // Process file...
-} catch (error) {
-  if (error instanceof InvalidFormatError) {
-    console.error(`Invalid audio file: ${error.message}`);
-    console.error(`Buffer size: ${error.bufferSize} bytes`);
-  } else if (error instanceof UnsupportedFormatError) {
-    console.error(`Unsupported format: ${error.format}`);
-    console.error(`Supported formats: ${error.supportedFormats.join(", ")}`);
-  } else if (error instanceof FileOperationError) {
-    console.error(`File operation failed: ${error.operation}`);
-    console.error(`Path: ${error.path}`);
+  if (isTagLibError(error, "FILE_NOT_FOUND")) {
+    console.error(`There is no ${error.path}`);
   } else if (isTagLibError(error)) {
-    // Catches any other taglib-wasm specific error
-    console.error(`TagLib error: ${error.code} - ${error.message}`);
+    console.error(error.code, error.message);
   } else {
-    // Non-taglib error (e.g., network error, permission denied)
-    console.error(`Unexpected error: ${error}`);
+    throw error;
   }
 }
 ```
+
+`isTagLibError(error, ...codes)` is exported by every entry point. Use it rather than
+`instanceof`, which does not recognize an error from another browser bundle, an iframe
+or a Worker.
+
+## What an error carries
+
+| Field       | What it is                                                                        |
+| ----------- | --------------------------------------------------------------------------------- |
+| `code`      | What happened. A code keeps its meaning, so it is safe to compare.                |
+| `category`  | What to do about it, as a group of codes.                                         |
+| `message`   | A sentence for people: what happened, why, and what helps. Its words can change.  |
+| `path`      | The path of the file: as you wrote it from `open()`, else often the full path.    |
+| `operation` | What was being done, where that helps.                                            |
+| `details`   | What a code says beyond that, such as the property keys that could not be stored. |
+| `cause`     | The error behind it, such as the one of the file system with its own `code`.      |
+
+After `isTagLibError(error, "SAVE_REFUSED")`, TypeScript knows the `details` of that code.
+
+## Codes
+
+### `input`: skip or report this file
+
+| Code                    | When                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------------------- |
+| `INVALID_FORMAT`        | It is not audio that TagLib can read, or it is damaged. `details.bufferSize`, where known.            |
+| `AMBIGUOUS_FORMAT`      | The data is a valid file of two formats. Open it by path, or as `{ name, data }`.                     |
+| `PROPERTY_NOT_STORED`   | With `strict: true`, or from `stripId3Tags()`: `details.keys` cannot be stored. The message says why. |
+| `UNSUPPORTED_OPERATION` | The operation needs a file of one of `details.supportedFormats`, such as `setBext()` on a WAV.        |
+
+### `file`: check the path or the permissions
+
+| Code                   | When                                                                                                                                                                                       |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `FILE_NOT_FOUND`       | There is no such file or folder.                                                                                                                                                           |
+| `PERMISSION_DENIED`    | The system does not allow it. In Deno, also when `--allow-read` or `--allow-write` is missing.                                                                                             |
+| `PATH_OUTSIDE_SANDBOX` | The path is outside the folders that the WASI backend was given.                                                                                                                           |
+| `FILE_CHANGED`         | The file on disk is not the version that was opened: another program changed, replaced or removed it, or another open file here saved to it. Nothing was written: reopen it and try again. |
+| `IO_FAILED`            | Any other failure to read or write. `cause` has the error of the system.                                                                                                                   |
+
+### `save`: the save was not completed
+
+| Code           | When                                                                                                                                                     |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `SAVE_REFUSED` | Nothing was written, and the open file is still usable. `details.reason` says why.                                                                       |
+| `SAVE_FAILED`  | The save stopped, and its target may be half written: check it. `isValid()` says whether the open file is still usable. It is not after a save in place. |
+
+The reasons of `SAVE_REFUSED`:
+
+| `details.reason`     | What helps                                                                             |
+| -------------------- | -------------------------------------------------------------------------------------- |
+| `"partial-load"`     | The file was opened in part. Use `saveToFile()`, or open it with `{ partial: false }`. |
+| `"no-path"`          | The file was opened from data. Give `saveToFile()` a path.                             |
+| `"save-in-progress"` | A `saveToFile()` of this file is not finished. Wait for it first.                      |
+| `"unsafe-content"`   | A save would lose or damage something, or the new content cannot be made.              |
+
+### `handle`: open the file again
+
+| Code                 | When                                                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `HANDLE_DISPOSED`    | You called `dispose()`, or its `using` block ended.                                                                            |
+| `HANDLE_INVALIDATED` | An earlier edit or save of this file broke off, or this one wrote the file but could not keep it open. The message says which. |
+
+### `argument`: the calling code is wrong
+
+| Code               | When                                                                              |
+| ------------------ | --------------------------------------------------------------------------------- |
+| `INVALID_ARGUMENT` | `details.argument` names the argument, option or field, and the message says why. |
+
+### `runtime`: this environment cannot do it
+
+| Code             | When                                                                                                                                               |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `INITIALIZATION` | The Wasm module could not be loaded or started. `cause` has the reason.                                                                            |
+| `ENVIRONMENT`    | The environment lacks something, such as a file system in a browser.                                                                               |
+| `OUT_OF_MEMORY`  | Dispose of files you no longer need, or open large ones by path. After an edit, reopen the file: the edit may be half done, so it cannot be saved. |
+
+### `internal`: a defect in TagLib-Wasm
+
+| Code       | When                                                                                                                         |
+| ---------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `INTERNAL` | Something that should not happen. Please [report it](https://github.com/CharlesWiltgen/TagLib-Wasm/issues) with its `cause`. |
+
+## Results that are no errors
+
+- A file without cover art is no error: `exportCoverArt()` and `exportPictureByType()`
+  resolve `undefined` and write nothing, and `copyCoverArt()` resolves `0`.
+- A property that is not stored is reported, not thrown: `applyTags()` and the other
+  writers return it in `notStored`, and `setProperties()` returns its key. Pass
+  `{ strict: true }` to get `PROPERTY_NOT_STORED` instead.
+- Whatever your own callback throws, such as the one of `edit()`, reaches you unchanged.
+  So does the `AbortError` of a signal you passed.
+
+## Saving
+
+`save()` returns `true` or throws, and so there is no result to check. The code says
+whether the file on disk is as it was:
+
+```typescript
+try {
+  file.save();
+} catch (error) {
+  if (isTagLibError(error, "SAVE_REFUSED")) {
+    // Nothing was written, and `file` still has your edits.
+  } else if (isTagLibError(error, "FILE_CHANGED")) {
+    // Nothing was written. Reopen the file to edit what is there now.
+  } else {
+    throw error;
+  }
+}
+```
+
+After any other code of the category `file`, such as `PERMISSION_DENIED` or a full disk, the
+target is as it was and the open file still has your edits. Try again, or save to another
+path. After `SAVE_FAILED`, check the file that you saved to. After `SAVE_FAILED` in place or
+`OUT_OF_MEMORY`, open the file again.
+
+## Many files
+
+The batch functions and `scanFolder()` give each file its own result, so one bad file
+does not stop the others:
+
+```typescript
+import { readTagsBatch } from "taglib-wasm/simple";
+
+const { items } = await readTagsBatch(paths);
+for (const item of items) {
+  if (item.status === "ok") {
+    console.log(item.path, item.data.title);
+  } else {
+    console.warn(item.path, item.error.code);
+  }
+}
+```
+
+With `continueOnError: false`, the first error is thrown.
+
+## Workers and logs
+
+`postMessage()` and `structuredClone()` keep only the message of an error. Send its plain
+form, and make it an error again on the other side:
+
+```typescript
+// In the Worker
+self.postMessage({ error: error.toJSON() });
+
+// In the page
+const error = TagLibError.from(event.data.error);
+isTagLibError(error, "INVALID_FORMAT"); // works as before
+```
+
+`JSON.stringify(error)` gives the same form with every field, which suits a log.
+
+## Migrating from 2.x
+
+The error classes of 2.x and their guards are gone. [Migrating from 2.x to
+3.0](../guide/migrating-to-3.md#errors-have-codes-instead-of-classes) has the table from old to
+new.

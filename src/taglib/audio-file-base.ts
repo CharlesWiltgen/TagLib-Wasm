@@ -3,22 +3,22 @@ import type {
   AudioProperties,
   FileType,
   MP4FreeformItem,
-  OpenOptions,
+  PropertyInput,
   PropertyMap,
+  PropertyWriteOptions,
 } from "../types.ts";
 import {
+  canonicalPropertyKey,
   fromTagLibKey,
   remapKeysFromTagLib,
-  toTagLibKey,
 } from "../constants/properties.ts";
-import { MetadataError } from "../errors.ts";
+import { isWriteBack } from "../utils/same-value.ts";
+import { propertyValuesFor } from "./property-merge.ts";
+import { invalidArgument } from "../errors/argument-error.ts";
+import { taglibError } from "../errors/base.ts";
 import type { MutableTag } from "./mutable-tag.ts";
-import type { TypedAudioFile } from "./audio-file-interface.ts";
+import type { AudioFile, TypedAudioFile } from "./audio-file-interface.ts";
 import { buildMutableTag } from "./mutable-tag-impl.ts";
-import {
-  setPropertiesOnHandle,
-  setPropertyOnHandle,
-} from "./audio-file-property-writes.ts";
 import {
   getMP4FreeformItemsFromHandle,
   getMP4ItemFromHandle,
@@ -29,16 +29,9 @@ import {
 import { registerAutoDispose, unregisterAutoDispose } from "./auto-dispose.ts";
 
 // Lyrics (ID3v2 USLT / Vorbis LYRICS) is a structured field surfaced through the
-// dedicated get/setLyrics() accessor, like pictures/ratings/chapters. It is
-// excluded from the text properties() map AND preserved across a text-only
-// setProperties, so get/setLyrics() is the single canonical owner and a
-// read-modify-write (applyTags) can never drop it. On Emscripten lyrics ride the
-// Embind PropertyMap; on WASI they live in tagData (already hidden via
-// INTERNAL_KEYS), so the WASI paths below are no-ops.
+// dedicated get/setLyrics() accessor, like pictures/ratings/chapters, and is
+// hidden from the public properties() map.
 const LYRICS_PROPERTY_KEY = "lyrics"; // camelCase
-const LYRICS_WIRE_KEY = toTagLibKey(LYRICS_PROPERTY_KEY); // "LYRICS"
-
-const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
 
 /**
  * Base implementation with core read/property operations.
@@ -48,7 +41,6 @@ const EMPTY_KEY_SET: ReadonlySet<string> = new Set();
  */
 export abstract class BaseAudioFileImpl {
   protected fileHandle: WasmFileHandle | null;
-  protected cachedAudioProperties: AudioProperties | null = null;
   protected readonly sourcePath: string | undefined;
   protected readonly originalSource:
     | string
@@ -56,57 +48,25 @@ export abstract class BaseAudioFileImpl {
     | ArrayBuffer
     | File
     | undefined;
-  /** Fixed at load: saveToFile() never reloads the handle. */
-  protected readonly isPartiallyLoaded: boolean;
-  protected readonly partialLoadOptions: OpenOptions | undefined;
-  /**
-   * Text-property wire keys the partial source holds: those in the header at
-   * load, refreshed when a save rewrites the source in place. Undefined if full.
-   */
-  protected partialSourceKeys: ReadonlySet<string> | undefined;
 
   constructor(
     protected readonly module: TagLibModule,
     fileHandle: WasmFileHandle,
     sourcePath?: string,
     originalSource?: string | Uint8Array | ArrayBuffer | File,
-    isPartiallyLoaded: boolean = false,
-    partialLoadOptions?: OpenOptions,
   ) {
     this.fileHandle = fileHandle;
     this.sourcePath = sourcePath;
     this.originalSource = originalSource;
-    this.isPartiallyLoaded = isPartiallyLoaded;
-    this.partialLoadOptions = partialLoadOptions;
-    this.partialSourceKeys = isPartiallyLoaded
-      ? new Set(Object.keys(fileHandle.getProperties()))
-      : undefined;
     // taglib-t4sn: best-effort release when the wrapper is dropped without an
     // explicit dispose(). dispose() unregisters, so this only fires for
     // forgetful callers.
     registerAutoDispose(this, fileHandle);
   }
 
-  /**
-   * Wire-key text properties the partial source holds but the handle no longer
-   * does — the user deleted them. The partial-load reconstruct subtracts these
-   * from its preserve-the-original merge so a deletion persists without wiping
-   * frames beyond the loaded header (taglib-d14). Lyrics are excluded (they ride
-   * their own reconstruct path); empty for a full load.
-   */
-  protected partialDeletedPropertyKeys(): ReadonlySet<string> {
-    if (!this.partialSourceKeys) return EMPTY_KEY_SET;
-    const current = new Set(Object.keys(this.handle.getProperties()));
-    const deleted = new Set<string>();
-    for (const key of this.partialSourceKeys) {
-      if (key !== LYRICS_WIRE_KEY && !current.has(key)) deleted.add(key);
-    }
-    return deleted;
-  }
-
   protected get handle(): WasmFileHandle {
     if (!this.fileHandle) {
-      throw new MetadataError("read", "File handle has been disposed");
+      throw taglibError("HANDLE_DISPOSED", "dispose() was called", {});
     }
     return this.fileHandle;
   }
@@ -120,55 +80,68 @@ export abstract class BaseAudioFileImpl {
   }
 
   tag(): MutableTag {
-    return buildMutableTag(this.handle);
+    return buildMutableTag(this.handle, this);
   }
 
   audioProperties(): AudioProperties | undefined {
-    this.cachedAudioProperties ??= this.handle.getAudioProperties() ?? null;
-    return this.cachedAudioProperties ?? undefined;
+    return this.handle.getAudioProperties() ?? undefined;
   }
 
   properties(): PropertyMap {
-    const remapped = remapKeysFromTagLib(this.handle.getProperties());
+    const texts = Object.entries(this.handle.getProperties()).filter(
+      ([, values]) => values.length > 0,
+    );
+    const remapped = remapKeysFromTagLib(Object.fromEntries(texts));
     delete (remapped as Record<string, unknown>)[LYRICS_PROPERTY_KEY];
     return remapped;
   }
 
-  setProperties(properties: PropertyMap): void {
-    setPropertiesOnHandle(this.handle, properties);
+  /**
+   * @internal The native key of every property `file` stores, also of one
+   * without text, which `properties()` leaves out.
+   */
+  static storedPropertyKeys(file: AudioFile): string[] {
+    return file instanceof BaseAudioFileImpl
+      ? Object.keys(file.handle.getProperties())
+      : Object.keys(file.properties());
+  }
+
+  setProperties(
+    properties: PropertyInput,
+    options?: PropertyWriteOptions,
+  ): string[] {
+    // Keys go through as the caller spelled them: toNativePropertyPatch
+    // resolves them, and needs every spelling to settle one named twice.
+    return this.handle.setProperties(properties, options);
   }
 
   getProperty(key: string): string[] | undefined {
-    // Alias wire keys normalize to canonical, matching setProperty (taglib-7ru2).
-    const wireKey = toTagLibKey(fromTagLibKey(key));
-    // Tag reads are arrays (taglib-sip2): the map is the wire shape, so this
-    // returns ALL values for the key; `undefined` means absent. The scalar
-    // convenience lives in the typed accessors (tag().title). Materializing
-    // the map per call is consistent with the Simple family's read path.
-    const values = this.handle
-      .getProperties()
-      [wireKey]?.filter((v) => v !== "");
-    if (values !== undefined && values.length > 0) return values;
-    // MP4 only: this is the sole format whose PropertyMap key can differ from our
-    // wire key, and materializing the whole map on every miss would otherwise
-    // turn N absent-property probes into N full map builds — but the direct
-    // lookup above already materialized, so the fallback is cheap here. A
-    // direct wire-key lookup can miss when the format keys the field
-    // differently: MP4 reports the `Acoustid Fingerprint` atom as
-    // "ACOUSTID FINGERPRINT" (space) while our wire key — correct for Vorbis —
-    // is ACOUSTID_FINGERPRINT (underscore). properties() goes through the full
-    // key remap, which resolves both, so fall back to it on a miss (taglib-bnhl).
-    // Empty strings are dropped throughout ("cleared" reads as absent,
-    // taglib-yc1x).
-    if (!this.isMP4()) return undefined;
-    const remapped = (this.properties() as Record<string, string[]>)[
-      key
-    ]?.filter((v) => v !== "");
-    return remapped !== undefined && remapped.length > 0 ? remapped : undefined;
+    // Read by the same field identity the write path uses, against the native
+    // wire map so an alias spelling (ALBUM ARTIST, ORGANIZATION, ...) resolves
+    // identically on reads and removal.
+    const values = propertyValuesFor(this.handle.getProperties(), key);
+    return values !== undefined && values.length > 0 ? values : undefined;
   }
 
-  setProperty(key: string, value: string): void {
-    setPropertyOnHandle(this.handle, key, value);
+  setProperty(key: string, value: string | boolean | number): void {
+    // One value contract before dispatch: the raw PropertyMap stores strings,
+    // so a typed write converts booleans to TagLib's canonical "1"/"0" wire
+    // spelling (which MP4's Bool cpil handler also reads as truthy) instead of
+    // letting each backend stringify the JS value differently.
+    if (
+      typeof value !== "string" &&
+      typeof value !== "boolean" &&
+      !Number.isFinite(value)
+    ) {
+      throw invalidArgument(
+        "value",
+        `The value of ${key} must be a string, a boolean or a finite number: got ${value === null ? "null" : typeof value}`,
+        { operation: "write" },
+      );
+    }
+    const wire =
+      typeof value === "boolean" ? (value ? "1" : "0") : String(value);
+    this.handle.setProperty(canonicalPropertyKey(key), wire);
   }
 
   /**
@@ -201,6 +174,7 @@ export abstract class BaseAudioFileImpl {
   }
 
   setMP4FreeformItems(items: readonly MP4FreeformItem[]): void {
+    if (isWriteBack(items, () => this.getMP4FreeformItems())) return;
     setMP4FreeformItemsOnHandle(this.handle, this.getFormat(), items);
   }
 
@@ -213,7 +187,6 @@ export abstract class BaseAudioFileImpl {
     if (this.fileHandle) {
       this.fileHandle.destroy();
       this.fileHandle = null;
-      this.cachedAudioProperties = null;
     }
   }
 

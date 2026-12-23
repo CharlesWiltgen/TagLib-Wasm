@@ -19,7 +19,7 @@ name is the only genre there is, and the fix must not change it.
 Upstream cause: MP4::ItemFactory folds gnre into the ©gen item
 (mp4itemfactory.cpp parseGnre -> ID3v1::genre(idx - 1)) and
 MP4::Tag::addItem is first-wins (mp4tag.cpp), so the second atom is discarded
-at parse time. The fix is ours, not upstream's: src/capi/taglib_mp4_genre.h
+at parse time. The fix is ours, not upstream's: src/capi/taglib_mp4_ilst.h
 resolves the precedence at file open on both backends, and
 tests/mp4-genre-precedence.test.ts consumes these four fixtures — regenerate
 them with this script, never by hand:

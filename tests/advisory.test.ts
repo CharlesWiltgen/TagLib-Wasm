@@ -262,18 +262,18 @@ describe("MP4 native rtng atom (taglib-an30)", () => {
 describe("advisory typed simple-API round-trips (taglib-an30)", () => {
   it("mp3: TXXX ITUNESADVISORY round-trips explicit", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const modified = await applyTags(src, { advisory: "explicit" });
+    const modified = (await applyTags(src, { advisory: "explicit" })).bytes;
     const tags = await readTags(modified);
     expect(tags.advisory).toStrictEqual("explicit");
     expect(tags.itunesAdvisory).toStrictEqual(["1"]);
     // The typed round-trip preserves the state.
-    const back = await applyTags(modified, tags);
+    const back = (await applyTags(modified, tags)).bytes;
     expect((await readTags(back)).advisory).toStrictEqual("explicit");
   });
 
   it("opus: Vorbis comment carries clean", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.opus));
-    const modified = await applyTags(src, { advisory: "clean" });
+    const modified = (await applyTags(src, { advisory: "clean" })).bytes;
     const tags = await readTags(modified);
     expect(tags.advisory).toStrictEqual("clean");
     expect(
@@ -283,15 +283,16 @@ describe("advisory typed simple-API round-trips (taglib-an30)", () => {
 
   it("wma: ASF attribute path carries explicit (taglib-984r)", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.wma));
-    const modified = await applyTags(src, { advisory: "explicit" });
+    const modified = (await applyTags(src, { advisory: "explicit" })).bytes;
     const tags = await readTags(modified);
     expect(tags.advisory).toStrictEqual("explicit");
   });
 
   it("unspecified clears the representation", async () => {
     const src = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const flagged = await applyTags(src, { advisory: "explicit" });
-    const cleared = await applyTags(flagged, { advisory: "unspecified" });
+    const flagged = (await applyTags(src, { advisory: "explicit" })).bytes;
+    const cleared = (await applyTags(flagged, { advisory: "unspecified" }))
+      .bytes;
     const tags = await readTags(cleared);
     expect(tags.advisory).toStrictEqual(undefined);
     expect(tags.itunesAdvisory).toStrictEqual(undefined);

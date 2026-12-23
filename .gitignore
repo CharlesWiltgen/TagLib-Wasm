@@ -15,9 +15,11 @@ CHANGELOG.md
 
 # Build artifacts
 build/*/
+# Emscripten is byte-reproducible across machines and stays committed; the WASI
+# binary embeds wasi-sdk's absolute paths, so it cannot be (taglib-yk7j) and is
+# built by CI / the publish workflow instead of committed.
 build/*.wasm
 !build/taglib-web.wasm
-!build/taglib-wasi.wasm
 build/*.js
 build/wasi-env.sh
 dist/

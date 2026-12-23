@@ -46,6 +46,10 @@ const PURE_GRAPH = new Set([
   "src/folder-api/disc-name-parse.ts",
   "src/folder-api/folder-disc.ts",
   "src/utils/path.ts",
+  "src/errors.ts",
+  "src/errors/index.ts",
+  "src/errors/base.ts",
+  "src/errors/catalog.ts",
 ]);
 
 /** Text that must not survive into the self-contained bundle. */

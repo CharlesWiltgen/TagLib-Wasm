@@ -16,7 +16,6 @@
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 import { createNodeFsProvider } from "../src/runtime/wasi-fs-node.ts";
-import { FileOperationError } from "../src/errors/classes.ts";
 
 afterAll(cleanupTempFiles);
 
@@ -36,7 +35,7 @@ describe("createNodeFsProvider seekSync", () => {
     const handle = await openWrittenFile();
     try {
       // 6 bytes file, so 6 + (-100) is negative.
-      expect(() => handle.seekSync(-100, 2)).toThrow(FileOperationError);
+      expect(() => handle.seekSync(-100, 2)).toThrow(RangeError);
       expect(handle.seekSync(0, 1)).toBe(6);
       // The end of the file: a real read returns null. Pre-fix the cursor was
       // -94 here and this call threw RangeError from node:fs.
@@ -50,7 +49,7 @@ describe("createNodeFsProvider seekSync", () => {
     const handle = await openWrittenFile();
     try {
       expect(handle.seekSync(2, 0)).toBe(2);
-      expect(() => handle.seekSync(-100, 1)).toThrow(FileOperationError);
+      expect(() => handle.seekSync(-100, 1)).toThrow(RangeError);
       // Pre-fix the cursor was -98 here.
       expect(handle.seekSync(0, 1)).toBe(2);
       const buf = new Uint8Array(2);
@@ -65,7 +64,7 @@ describe("createNodeFsProvider seekSync", () => {
     const handle = await openWrittenFile();
     try {
       expect(handle.seekSync(4, 0)).toBe(4);
-      expect(() => handle.seekSync(-5, 0)).toThrow(FileOperationError);
+      expect(() => handle.seekSync(-5, 0)).toThrow(RangeError);
       // Pre-fix the cursor was -5 here.
       expect(handle.seekSync(0, 1)).toBe(4);
       const buf = new Uint8Array(2);
@@ -74,5 +73,16 @@ describe("createNodeFsProvider seekSync", () => {
     } finally {
       handle.close();
     }
+  });
+});
+
+describe("createNodeFsProvider openSync", () => {
+  // Node opens a folder like a file. On Windows its size is 0, so it was taken for an
+  // empty file, and the error was INVALID_FORMAT.
+  it("refuses a folder", async () => {
+    const fs = await createNodeFsProvider();
+    expect(() => fs.openSync("tests", { read: true, write: false })).toThrow(
+      expect.objectContaining({ code: "EISDIR" }),
+    );
   });
 });

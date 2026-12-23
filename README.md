@@ -37,8 +37,9 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
   QuickTime/Nero), and broadcast metadata (BWF `bext`/iXML for WAV/FLAC)
 - **Value fidelity** – Tag values round-trip verbatim: a `"3/12"` track or a
   zero-padded `"03"` survives in text-based formats, MP4's binary `trkn`
-  normalizes it to `"3"` as TagLib requires, and MP4 freeform atoms keep their
-  exact casing and vendor `mean`, so other tools still recognise them
+  normalizes it to `"3"` as TagLib requires, and exact-atom MP4 freeform writes
+  preserve their vendor `mean` and exact name (PropertyMap writes use TagLib's
+  canonical uppercase mapping), so other tools still recognise them
 - **Self-contained Wasm** – TagLib ships compiled in the package; no native
   modules, system libraries, or post-install download
 - **Cross-backend parity** – The same scenario runs on the WASI and Emscripten
@@ -155,7 +156,7 @@ const tags = await readTags("song.mp3");
 console.log(tags.title?.[0], tags.artist?.[0], tags.album?.[0]);
 
 // Apply tags and get modified buffer (in-memory)
-const modifiedBuffer = await applyTags("song.mp3", {
+const { bytes: modifiedBuffer } = await applyTags("song.mp3", {
   title: "New Title",
   artist: "New Artist",
   album: "New Album",
@@ -344,7 +345,12 @@ reports its `source`. `setChapters()` supports MP3, ADTS/raw AAC and MP4; for MP
 `mp4ChapterStyle` (`"quicktime"` default, `"nero"`, or `"both"`) selects which
 structure(s) to write (the Nero atom is capped at 255 chapters). `endTimeMs` is
 explicit for ID3v2 chapters and inferred for MP4 (the next chapter's start, or
-the track duration for the last chapter).
+the track duration for the last chapter). Timestamps must be finite (`NaN` and
+`Infinity` are rejected); finite values round to integer milliseconds and clamp
+to the requested writer's bound: ID3v2 CHAP and the MP4 QuickTime track (also
+the `"both"` intersection) cap at 4,294,967,295 ms (unsigned 32-bit sample
+ticks), while Nero `chpl` carries signed 64-bit 100-nanosecond units and caps at
+922,337,203,685,477 ms. Chapter titles and IDs cannot contain an embedded NUL.
 
 ### Working with Synchronized Lyrics and Event Timing
 
@@ -383,7 +389,7 @@ file.save();
 returns `EventTimingCodes | null`; `setEventTimingCodes(null)` removes the
 frame. Predefined `SyltType` / `EtcoEventType` names are used for known values,
 and custom ETCO event codes read back as numbers. Both APIs are MP3/ADTS AAC
-only and throw `UnsupportedFormatError` elsewhere. See the
+only and throw `UNSUPPORTED_OPERATION` elsewhere. See the
 [Synchronized Lyrics & Timing Guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/synchronized-frames.html)
 for the full type shapes.
 
@@ -425,7 +431,7 @@ import { TagLib } from "taglib-wasm";
 const taglib = await TagLib.initialize();
 using file = await taglib.open("song.mp3");
 
-// Escape hatch: read/write raw ID3v2 frame bytes by ID (MP3/ADTS AAC)
+// Escape hatch: read/write raw ID3v2 frame bytes by ID (any format with ID3v2)
 const frames = file.getId3v2Frames("TXXX"); // [{ id, data, flags? }]
 const rgadBody = new Uint8Array([/* raw frame body bytes */]);
 file.setId3v2Frames("RGAD", [rgadBody]); // replaces ALL RGAD frames
@@ -434,20 +440,18 @@ file.save();
 ```
 
 `data` is the frame body without the 10-byte header; the caller owns the body
-encoding. Bytes round-trip verbatim for frames TagLib does not model. For
-TagLib-modeled IDs (`TIT2`, `APIC`, …): typed getters see a raw write only
-after `save()`, which re-reads the handle from the bytes it wrote; bytes may be
-normalized by that save or a later one; and raw reads reflect persisted state
-plus pending raw writes — not pending typed edits (backend-dependent). A typed
-write to the same ID as an existing raw write is silently ignored until that
-raw frame is removed or the file is saved — raw writes always win within a
-save. Frames with
-compression/encryption flags are not supported for write (writes emit zero
-flags). `flags` exists on the returned frames for forward compatibility, but
-reads never populate it today — TagLib always blanks header flags when
-re-rendering a frame. On both backends, a raw write to an ID3v1-mapped frame ID
-(`TIT2`, `TPE1`, `TALB`, `COMM`, `TCON`, `TDRC`, `TRCK`) suspends the usual
-ID3v1↔ID3v2 duplicate-sync on `save()` until that raw frame is removed.
+encoding. Frames are built with TagLib's frame factory: an ID TagLib models
+(`TIT2`, `COMM`, `APIC`, …) becomes that real frame type, so typed getters see
+the value immediately and a save renders it through TagLib (the bytes may be
+normalized); an unmodeled ID (`RGAD`, `NCON`, `SYTC`, …) stays an unknown
+frame and its bytes round-trip verbatim. Raw reads report the live tag's
+current frames, including typed edits made before save. Raw and typed writes
+operate on the same live TagLib tag, so for the same frame ID the later write
+wins. `setId3v2Frames()` replaces every frame with that ID (an empty array
+removes them); `removeId3v2Frames()` is the same as `setId3v2Frames(id, [])`.
+`flags` exists on the returned frames for forward compatibility and is not filled in
+on read. A save keeps the flags of untouched ID3v2.4 frames. Frames with
+compression/encryption flags are not supported for write.
 
 ### Container Format and Codec Detection
 
@@ -515,6 +519,7 @@ Supported formats:
 
 - [Installation Guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/installation.html)
 - [Quick Start Tutorial](https://charleswiltgen.github.io/TagLib-Wasm/guide/quick-start.html)
+- [Migrating from 2.x to 3.0](https://charleswiltgen.github.io/TagLib-Wasm/guide/migrating-to-3.html)
 - [All Examples](https://charleswiltgen.github.io/TagLib-Wasm/guide/examples.html)
 
 ### Guides
@@ -559,10 +564,15 @@ authoritative list is the [`SUPPORTED_FORMATS`](src/errors/base.ts) constant
   (`.dsf`/`.dff`), Shorten (`.shn`), the tracker modules
   (`.mod`/`.s3m`/`.it`/`.xm`), and Matroska (`.mka`/`.mkv`/`.webm`)
 
-These open and report their format on both backends. One difference remains: on
-Emscripten, `audioProperties().containerFormat` and `.codec` still report
-`"unknown"` for the formats its sniffer cannot place (APE, DSF, DSDIFF, MPC,
-SHN, and the tracker modules) — their tags and remaining properties load.
+These open and report their format on both backends. Tracker modules select by
+filename extension: open them by path, a browser `File`, or a `NamedAudioInput`
+carrying the extension, since an anonymous `Uint8Array`/`ArrayBuffer` has no
+tracker content detector. Content detection is TagLib's own and runs first, so a
+tracker whose bytes match another format's probe (for example a MOD titled
+`TTA1…`) opens as that probed format. One difference remains: on Emscripten,
+`audioProperties().containerFormat` and `.codec` still report `"unknown"` for
+the formats its sniffer cannot place (APE, DSF, DSDIFF, MPC, SHN, and the tracker
+modules) — their tags and remaining properties load.
 
 ## Performance and Best Practices
 
@@ -599,9 +609,15 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 ### Smart Partial Loading
 
 Reading a large `File` loads only the header and footer windows by default
-(1 MiB at the start, 128 KiB at the end); a file whose metadata overruns them
-falls back to a full read. For a 500MB file that means roughly 1.1MB of file
-data in memory instead of 500MB.
+(1 MiB at the start, 128 KiB at the end); a file whose metadata overruns them,
+or whose windows cannot establish its audio geometry and trailer metadata (for
+example an MPEG file without a Xing/Info/VBRI header and a verified next frame
+header, an Ogg file whose footer cuts into the final page, an MP4 file whose
+top-level media atom headers fall in the gap, or a footer window too small to
+prove an ID3v1 block's trailer: under 128 bytes, or under 160 bytes when
+ID3v1 is present and an APEv2 footer ahead of it cannot be probed), falls back
+to a full read. For a 500MB file that means roughly 1.1MB of file data in
+memory instead of 500MB.
 
 ```typescript
 // Read-only: only the header/footer window is read from the File
@@ -610,14 +626,32 @@ using file = await taglib.open(fileInput);
 // Editing needs the bytes in memory: turn partial loading off
 using editable = await taglib.open(fileInput, { partial: false });
 editable.tag().setTitle("New Title");
+editable.save();
 const updated = editable.getFileBuffer();
 ```
 
 A WASI path open (`taglib.open("/music/track.flac")` on Node.js, Bun or Deno)
-seeks through the file for its tags and ignores `partial` and the window sizes.
-`save()` rewrites that path in place; `saveToFile()` rebuilds the file and can
-write a different path. A partially loaded handle cannot do either: `save()` and
-`getFileBuffer()` throw `FileOperationError`.
+seeks through the file for its tags and ignores `partial` and the window sizes
+unless the path takes the host-buffer fallback (for example a POSIX path with
+`..` or a backslash), where the partial windows do apply.
+`save()` changes the opened file, and `saveToFile()` can write to a different path and
+leaves the source alone. The file is changed where it is, so it keeps its permissions,
+dates, links and other attributes. If another program changed it since it was opened, the
+save throws `FILE_CHANGED` and writes nothing. If the disk has no room for a longer file, it
+stays as it was; a crash or a power cut during the write can leave it half written. A WASI path open
+saves in parts, so also files larger than 2 GB can be edited.
+A partially loaded handle saves with `saveToFile()`: it reads the complete source, makes
+the accepted edits again on that, and writes the result.
+A failure while the file is written invalidates the handle, and later saves reject until
+it is reopened. `save()` (`SAVE_REFUSED`) and `getFileBuffer()`
+(`INVALID_ARGUMENT`) throw on a partial handle because only its windows are in
+memory. Partial loading applies when the metadata is provably inside the
+windows and their real positions and file length establish every measurement
+and trailer: MP4 (faststart, with the top-level media atom headers observable),
+FLAC (with its metadata chain and any trailer inside the windows), Ogg (all
+codec header packets in the header window and a complete final page in the
+footer), and MPEG with a Xing/Info/VBRI header whose first frame chains to a
+verified next frame header inside the window. Other files load in full.
 
 ### Runtime Optimization Tiers
 
@@ -630,7 +664,8 @@ taglib-wasm auto-selects the fastest available backend — no configuration need
 
 On Node.js, Bun, and Deno you get WASI automatically — nothing to configure.
 A WASI path open is already seek-based, so the `partial` window options apply
-to a `File` and to path opens on the Emscripten backend; see the
+to a `File` and to path opens on the Emscripten backend (and to a WASI path that
+falls back to host-buffer I/O); see the
 [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 
 ### Bundle Size and Tree-Shaking
@@ -791,12 +826,18 @@ under every bundler:
 
 - **Memory Usage (browsers)** – By default a `File` reads only the
   header/footer window through `File.slice()`, falling back to the whole file
-  when the metadata overruns that window. A partially loaded handle cannot hand
-  back its bytes or save in place: `getFileBuffer()` and `save()` throw
-  `FileOperationError`, so open with `{ partial: false }` when you need the
-  edited bytes in memory, or use `saveToFile()` on a runtime with a filesystem.
+  when the metadata overruns that window, the windows cannot establish the
+  audio geometry/trailer state, or the format's metadata cannot be proven to
+  fit. A partially loaded handle saves with `saveToFile()` (in place
+  or to a different destination: the complete source is re-read and the
+  accepted edits replayed onto a fresh full handle), but cannot hand back its
+  bytes or use `save()`: `getFileBuffer()` (`INVALID_ARGUMENT`)
+  and `save()` (`SAVE_REFUSED`) throw, so open with `{ partial: false }`
+  when you need the edited bytes in memory.
   On Node.js/Deno, a WASI path open seeks through the file instead and ignores
-  the window options. See the [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
+  the window options unless the path takes the host-buffer fallback (for
+  example a POSIX path with `..` or a backslash). See the
+  [Performance Guide](https://charleswiltgen.github.io/TagLib-Wasm/concepts/performance.html#smart-partial-loading).
 - **Concurrent Access** – Not thread-safe (JavaScript single-threaded nature
   mitigates this)
 

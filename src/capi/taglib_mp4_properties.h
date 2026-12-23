@@ -1,173 +1,340 @@
 /**
- * @fileoverview MP4 written-property application (taglib-6ubi.22).
+ * @fileoverview A property edit applied to an MP4 tag, atom by atom.
  *
- * The save boundary ships a DELTA: only fields the caller explicitly wrote
- * reach this applier. TagLib's `MP4::Tag::setProperties()` is replace-style —
- * it erases every item whose property is absent from the incoming map — so it
- * cannot be used for a delta: an untouched atom would be rewritten or deleted.
- * This applies exactly the named fields (one item each) and leaves every other
- * atom on the file untouched. Exact freeform deltas (case twins, alias
- * deletions, typed-atom replacements) ride the atom-edit log, which replays
- * after this call.
+ * THE TAGLIB BEHAVIOR. MP4::Tag::setProperties() is replace-style: it removes
+ * every item whose property the map does not name, and recreates the rest
+ * through ItemFactory (mp4tag.cpp). A read-modify-write of one field therefore
+ * rewrote or deleted atoms TagLib's map cannot represent: a binary or typed
+ * freeform atom (an integer BARCODE), a mixed-case spelling (Apple's
+ * iTunNORM came back as an ITUNNORM twin), and the native rtng advisory byte,
+ * which the map never reports.
+ *
+ * TagLib-Wasm applies each named key alone, with the atom TagLib's own
+ * ItemFactory builds for it (itemFromProperty), and leaves every other atom
+ * as it is:
+ *   - the destination keeps an existing text atom's spelling (one match in
+ *     the same mean, name compared without case), else the spelling the
+ *     caller's edit names (PropertyEdit::mp4Atom), else the factory's;
+ *   - every other text copy of the field goes, on a set as on a clear: the
+ *     other case spellings of the atom (Mood beside MOOD) and the text atoms
+ *     TagLib reads as the same field (a freeform TITLE beside ©nam). When a
+ *     property is updated, every representation of it is (owner decision,
+ *     2026-12-16, amending ADR-010's field-level typed setters). A typed or
+ *     binary freeform atom is never removed by a property write or clear: the
+ *     exact atom APIs edit those;
+ *   - TRACKTOTAL/DISCTOTAL arrive already folded into the trkn/disk pair
+ *     (taglib_pair_totals.h);
+ *   - ITUNESADVISORY is the native rtng byte, and drops Apple's text
+ *     ITUNESADVISORY atom (a foreign-mean one is another field);
+ *   - a flag (cpil, pcst) written as "true" is yes, which the factory stores as 0;
+ *   - a number is stored by the rules of the exact-atom API (make_exact_mp4_item).
+ *     The factory reads it with String::toInt() and the atom cuts it to its width:
+ *     a BPM of 70000 became 4464, "abc" and track "A1" became 0. An atom that
+ *     cannot hold the new number stays as it is, and the edit is reported.
+ *
+ * A save drops a numeric gnre atom when the genre was edited (taglib_mp4_ilst.h).
+ *
+ * DELETE the rtng guard when tests/capi_taglib_guards.test.cpp reports that
+ * TagLib's property map carries rtng.
  */
 #pragma once
 
-#include <mp4file.h>
+#include "taglib_mp4_freeform.h"
+#include "taglib_mp4_items.h"
+
 #include <mp4item.h>
 #include <mp4itemfactory.h>
 #include <mp4tag.h>
-#include <tfile.h>
 #include <tpropertymap.h>
 #include <tstring.h>
-#include <tstringlist.h>
 
-#include <cctype>
+#include <map>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
-
-#include "taglib_intpair.h"
-#include "taglib_mp4_advisory.h"
-#include "taglib_mp4_atoms.h"
 
 namespace taglib_wasm {
 
-/** The bare NAME of a `----:mean:name` atom, uppercased for comparison. */
-inline std::string freeform_name_upper(const std::string& atom) {
-    const size_t colon = atom.rfind(':');
-    std::string name = colon == std::string::npos ? atom : atom.substr(colon + 1);
-    for (char& ch : name) {
-        ch = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+/** Per-key MP4 atom spellings a property edit names (PropertyEdit::mp4Atom). */
+using Mp4AtomNames = std::map<TagLib::String, std::string>;
+
+namespace mp4_properties_detail {
+
+inline constexpr const char* kAppleMean = "com.apple.iTunes";
+
+inline std::string ascii_upper(std::string value) {
+    for (char& ch : value) {
+        if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 32);
     }
-    return name;
+    return value;
+}
+
+/** A text freeform item, as the read snapshot classifies it. */
+inline bool is_text_item(const TagLib::MP4::Item& item) {
+    if (item.type() != TagLib::MP4::Item::Type::StringList) return false;
+    const auto type = item.atomDataType();
+    return type == TagLib::MP4::TypeUTF8 || type == TagLib::MP4::TypeUndefined;
+}
+
+/** The property key TagLib's factory reads \a atom as, upper-cased. */
+inline std::string atom_field(const TagLib::MP4::ItemFactory* factory,
+                              const TagLib::String& atom) {
+    const TagLib::String key =
+        factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
+    return ascii_upper(key.to8Bit(true));
+}
+
+/** \a atom split into its mean and upper-cased name; false if not freeform. */
+inline bool split_upper(const std::string& atom, std::string& mean,
+                        std::string& upperName) {
+    std::string name;
+    if (!split_mp4_freeform_atom(atom, mean, name)) return false;
+    upperName = ascii_upper(name);
+    return true;
 }
 
 /**
- * Apply ONLY the named property fields to an MP4 tag.
- *
- * - an empty value list removes the atom TagLib maps the property to;
- * - a non-empty list builds the item TagLib's own factory produces and stores
- *   it under that property's exact atom name (pairs, Bool/Int/Byte items and
- *   freeform StringLists all come from the factory, never from guessing);
- * - `TRACKTOTAL`/`DISCTOTAL` fold into the pair's single stored value first;
- * - `ITUNESADVISORY` writes the native `rtng` byte and is never a property;
- * - captured freeform atom names are restored after the writes so a mixed-case
- *   spelling (`Mood`, `iTunNORM`) survives TagLib's upper-casing. Only atoms a
- *   written field can have mangled are restored: an atom of an UNTOUCHED field
- *   is never renamed or merged, which is what keeps a plain save with both
- *   `Mood` and `MOOD` byte-faithful (taglib-6ubi.22).
- *
- * `extra_names` are atom names the caller is creating this save (the
- * `_mp4ItemNames` directive): a new atom's casing cannot be captured from the
- * file.
+ * The spellings one set's destination may take: the factory's \a base, and
+ * the spelling the caller's key table binds to this key (\a named, which the
+ * factory may not know: "Acoustid Fingerprint" for ACOUSTID_FINGERPRINT). An
+ * atom matches either when it is in the same mean and its name differs only
+ * by case.
  */
-/** Carry a total-only write's missing numerator from the file's current pair. */
-inline void carry_written_pair_numbers(TagLib::MP4::Tag* tag,
-                                       TagLib::PropertyMap& props) {
-    const TagLib::PropertyMap current = tag->properties();
-    auto carryPair = [&](const char* numberKey, const char* totalKey) {
-        if (!props.contains(totalKey) || props.contains(numberKey)) return;
-        auto const it = current.find(numberKey);
-        if (it != current.end() && !it->second.isEmpty()) {
-            props[numberKey] = TagLib::StringList(it->second.front());
+struct Spellings {
+    std::string mean;
+    std::vector<std::string> upperNames;
+
+    bool matches(const std::string& atom) const {
+        std::string atomMean;
+        std::string upperName;
+        if (!split_upper(atom, atomMean, upperName) || atomMean != mean) {
+            return false;
         }
-    };
-    carryPair("TRACKNUMBER", "TRACKTOTAL");
-    carryPair("DISCNUMBER", "DISCTOTAL");
+        for (const auto& candidate : upperNames) {
+            if (candidate == upperName) return true;
+        }
+        return false;
+    }
+};
+
+inline bool spellings_of(const TagLib::String& base, const std::string& named,
+                         Spellings& out) {
+    std::string upperName;
+    if (!split_upper(base.to8Bit(true), out.mean, upperName)) return false;
+    out.upperNames = {upperName};
+    std::string namedMean;
+    std::string namedUpper;
+    if (!named.empty() && split_upper(named, namedMean, namedUpper) &&
+        namedMean == out.mean) {
+        out.upperNames.push_back(namedUpper);
+    }
+    return true;
 }
 
-/** The written freeform atoms whose mixed-case spelling must be restored. */
-inline std::vector<std::pair<std::string, std::string>>
-collect_written_freeform_renames(TagLib::File* file,
-                                 const TagLib::PropertyMap& props) {
-    auto const* factory = TagLib::MP4::ItemFactory::instance();
-    std::vector<std::pair<std::string, std::string>> renames;
-    for (const auto& captured : capture_mp4_freeform_names(file)) {
-        const std::string roundtrip = mp4_propertymap_roundtrip_name(captured);
-        const std::string bare = captured.substr(captured.rfind(':') + 1);
-        std::string folded;
-        for (const unsigned char ch : bare) {
-            folded.push_back(std::isalnum(ch)
-                                 ? static_cast<char>(std::toupper(ch))
-                                 : '_');
-        }
-        for (const auto& [key, values] : props) {
-            const auto [createdBytes, createdItem] =
-                factory->itemFromProperty(key, values);
-            (void)createdItem;
-            const std::string created(createdBytes.data(),
-                                      createdBytes.size());
-            std::string keyFolded;
-            for (const unsigned char ch : key.to8Bit(true)) {
-                keyFolded.push_back(std::isalnum(ch)
-                                        ? static_cast<char>(std::toupper(ch))
-                                        : '_');
-            }
-            // Only an atom the write created in the freeform namespace may be
-            // renamed back. A standard atom (trkn, ©nam) must never be renamed
-            // onto a freeform twin: the property write's output is authoritative.
-            if (created.starts_with("----:") &&
-                (created == captured || created == roundtrip ||
-                 folded == keyFolded)) {
-                renames.emplace_back(captured, created);
-                break;
-            }
+/** Whether \a atom's freeform name has no lower-case letter. */
+inline bool name_is_all_caps(const std::string& atom) {
+    std::string mean;
+    std::string name;
+    if (!split_mp4_freeform_atom(atom, mean, name)) return false;
+    return name == ascii_upper(name);
+}
+
+/**
+ * The exact atom a set writes. The preferred spelling is the caller's named
+ * one, else \a base. A unique existing text atom in one of the spellings
+ * keeps its own, unless it is an all-caps form of a mixed-case preferred
+ * spelling: that is TagLib's upper-cased property key leaking into the atom
+ * (REPLAYGAIN_TRACK_GAIN for replaygain_track_gain), not a deliberate one
+ * (Mood, Picard's "Acoustid Fingerprint").
+ */
+inline TagLib::String destination_atom(const TagLib::MP4::Tag* tag,
+                                       const TagLib::String& base,
+                                       const std::string& named) {
+    Spellings spellings;
+    if (!spellings_of(base, named, spellings)) return base;
+    const TagLib::String preferred = spellings.upperNames.size() > 1
+                                         ? TagLib::String(named, TagLib::String::UTF8)
+                                         : base;
+    int matches = 0;
+    TagLib::String existing;
+    for (const auto& [atomKey, item] : tag->itemMap()) {
+        if (is_text_item(item) && spellings.matches(atomKey.to8Bit(true))) {
+            ++matches;
+            existing = atomKey;
         }
     }
-    return renames;
+    if (matches != 1) return preferred;
+    if (name_is_all_caps(existing.to8Bit(true)) &&
+        !name_is_all_caps(preferred.to8Bit(true))) {
+        return preferred;
+    }
+    return existing;
 }
 
-/** Apply exactly the named property atoms; no replace-style setProperties. */
-inline void write_written_property_atoms(
-    TagLib::MP4::Tag* tag, const TagLib::PropertyMap& effective,
-    TagLib::MP4::ItemFactory const* factory) {
-    for (const auto& [key, values] : effective) {
-        const auto [name, item] = factory->itemFromProperty(key, values);
-        if (name.isEmpty()) continue;
-        const TagLib::String atom(name);
-        if (values.isEmpty()) {
-            // A property clear never removes a TYPED freeform atom: the
-            // PropertyMap cannot represent it (taglib-6ubi.19), so only the
-            // string/standard item the property maps to is cleared. An
-            // explicit atom edit (the log) remains the way to remove it.
-            const auto& items = tag->itemMap();
-            const auto existing = items.find(atom);
-            if (const bool typedFreeform =
-                    existing != items.end() &&
-                    existing->second.type() !=
-                        TagLib::MP4::Item::Type::StringList &&
-                    atom.to8Bit(true).rfind("----:", 0) == 0;
-                !typedFreeform) {
-                tag->removeItem(name);
-            }
+/** Remove the text atoms in any of the set's spellings except \a keep. */
+inline void remove_case_variants(TagLib::MP4::Tag* tag, const TagLib::String& base,
+                                 const std::string& named,
+                                 const TagLib::String& keep) {
+    Spellings spellings;
+    if (!spellings_of(base, named, spellings)) return;
+    std::vector<TagLib::String> doomed;
+    for (const auto& [atomKey, item] : tag->itemMap()) {
+        if (atomKey != keep && is_text_item(item) &&
+            spellings.matches(atomKey.to8Bit(true))) {
+            doomed.push_back(atomKey);
+        }
+    }
+    for (const auto& atom : doomed) tag->removeItem(atom);
+}
+
+/** Remove the text freeform atoms in Apple's mean that TagLib reads as \a field. */
+inline void remove_text_spellings(TagLib::MP4::Tag* tag,
+                                  const TagLib::MP4::ItemFactory* factory,
+                                  const std::string& field) {
+    std::vector<TagLib::String> doomed;
+    for (const auto& [atomKey, item] : tag->itemMap()) {
+        std::string mean;
+        std::string name;
+        if (!is_text_item(item) ||
+            !split_mp4_freeform_atom(atomKey.to8Bit(true), mean, name) ||
+            mean != kAppleMean) {
             continue;
         }
-        if (item.isValid()) tag->setItem(name, item);
+        if (atom_field(factory, atomKey) == field) doomed.push_back(atomKey);
+    }
+    for (const auto& atom : doomed) tag->removeItem(atom);
+}
+
+/** The first non-empty value, or "". */
+inline TagLib::String first_value(const TagLib::StringList& values) {
+    for (const auto& value : values) {
+        if (!value.isEmpty()) return value;
+    }
+    return {};
+}
+
+/** \a text without the white space around a number or around a pair's slash. */
+inline std::string number_text(const TagLib::String& text) {
+    const int slash = text.find("/");
+    if (slash < 0) return text.stripWhiteSpace().to8Bit(true);
+    return (text.substr(0, slash).stripWhiteSpace() + "/" +
+            text.substr(slash + 1).stripWhiteSpace()).to8Bit(true);
+}
+
+inline constexpr const char* kAdvisory = "ITUNESADVISORY";
+
+/** The atom and item that take \a values for \a key; no item where none can. */
+struct PropertyItem {
+    TagLib::String atom;
+    std::optional<TagLib::MP4::Item> item;
+    /** Whether the item is a text list, which holds every value. */
+    bool isText = false;
+};
+
+/**
+ * Whether TagLib writes \a atom for \a key, and reads it again: it leaves out a
+ * freeform atom with a colon in its name (renderFreeForm), and garbles other letters
+ * than those of ASCII.
+ */
+inline bool is_writable_name(const TagLib::String& key, const TagLib::String& atom) {
+    return !atom.startsWith("----:") || (key.find(":") < 0 && key.isAscii());
+}
+
+inline PropertyItem property_item(const TagLib::String& key,
+                                  const TagLib::StringList& values) {
+    static const MP4ItemTypeProbe probe;
+    PropertyItem out;
+    if (key == kAdvisory) {
+        out.atom = "rtng";
+    } else {
+        const auto [atom, item] =
+            TagLib::MP4::ItemFactory::instance()->itemFromProperty(key, values);
+        out.atom = TagLib::String(atom);
+        if (out.atom.startsWith("----:") || item.type() ==
+                                                TagLib::MP4::Item::Type::StringList) {
+            out.isText = true;
+            if (!atom.isEmpty() && is_writable_name(key, out.atom)) out.item = item;
+            return out;
+        }
+    }
+    if (out.atom.isEmpty()) return out;
+    TagLib::MP4::Item item;
+    if (make_exact_mp4_item(number_text(first_value(values)),
+                            key == kAdvisory ? MP4HandlerKind::Byte
+                                             : probe.handlerKind(out.atom),
+                            item)) {
+        out.item = item;
+    }
+    return out;
+}
+
+/** Write or clear the native rtng advisory byte. */
+inline void write_advisory(TagLib::MP4::Tag* tag,
+                           const TagLib::StringList& values) {
+    const bool removes = first_value(values).isEmpty();
+    const PropertyItem byte = property_item(kAdvisory, values);
+    if (!removes && !byte.item) return;
+    tag->removeItem(TagLib::String("----:com.apple.iTunes:ITUNESADVISORY"));
+    if (removes) tag->removeItem(byte.atom);
+    else tag->setItem(byte.atom, *byte.item);
+}
+
+}  // namespace mp4_properties_detail
+
+/** Apply \a delta (an empty list removes) to \a tag; see the file comment. */
+inline void apply_mp4_delta(TagLib::MP4::Tag* tag,
+                            const TagLib::PropertyMap& delta,
+                            const Mp4AtomNames& named) {
+    using namespace mp4_properties_detail;
+    const auto* factory = TagLib::MP4::ItemFactory::instance();
+    TagLib::PropertyMap props = delta;
+    if (const auto it = props.find(kAdvisory); it != props.end()) {
+        write_advisory(tag, it->second);
+        props.erase(kAdvisory);
+    }
+    for (const auto& [key, values] : props) {
+        const PropertyItem made = property_item(
+            key, values.isEmpty() ? TagLib::StringList("0") : values);
+        const TagLib::String& base = made.atom;
+        const std::string field = ascii_upper(key.to8Bit(true));
+        if (values.isEmpty()) {
+            // Also under a name that TagLib does not write (is_writable_name).
+            remove_text_spellings(tag, factory, field);
+            if (!base.startsWith("----:")) tag->removeItem(base);
+            continue;
+        }
+        if (!made.item) continue;
+        const auto namedIt = named.find(key);
+        const std::string spelling =
+            namedIt == named.end() ? std::string() : namedIt->second;
+        const TagLib::String destination = destination_atom(tag, base, spelling);
+        remove_text_spellings(tag, factory, field);
+        remove_case_variants(tag, base, spelling, destination);
+        tag->setItem(destination, *made.item);
     }
 }
 
-inline void apply_mp4_written_properties(
-    TagLib::File* file, TagLib::PropertyMap props,
-    const std::vector<std::string>& extra_names) {
-    auto const* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
-    if (!mp4 || !mp4->tag()) return;
-    auto* tag = mp4->tag();
-    if (props.isEmpty() && extra_names.empty()) return;
-
-    carry_written_pair_numbers(tag, props);
-    merge_intpair_properties(props);
-
-    const auto renames = collect_written_freeform_renames(file, props);
-    const TagLib::PropertyMap effective = normalize_advisory_write(file, props);
-    auto const* factory = TagLib::MP4::ItemFactory::instance();
-    write_written_property_atoms(tag, effective, factory);
-
-    if (props.contains("GENRE")) {
-        tag->removeItem(TagLib::String("gnre", TagLib::String::UTF8));
+/**
+ * Add what TagLib's MP4 properties() leaves out, the native rtng advisory byte, and
+ * correct what it misreads: it takes an unsigned number above INT_MAX for a negative
+ * one (mp4_item_string).
+ */
+inline void merge_mp4_reads(const TagLib::MP4::Tag* tag, TagLib::PropertyMap& props) {
+    if (tag == nullptr) return;
+    const auto* factory = TagLib::MP4::ItemFactory::instance();
+    for (const auto& [atom, item] : tag->itemMap()) {
+        if (item.type() != TagLib::MP4::Item::Type::UInt) continue;
+        const TagLib::String key =
+            factory->propertyKeyForName(atom.data(TagLib::String::Latin1));
+        if (props.contains(key)) {
+            props[key] = TagLib::StringList(TagLib::String(mp4_item_value_string(item)));
+        }
     }
-    restore_mp4_freeform_names(file, renames);
-    // Names the caller is creating have no pre-existing atom to move; the
-    // legacy helper handles those and is a no-op on non-MP4 files.
-    restore_mp4_freeform_names(file, extra_names);
+    if (tag->contains("rtng")) {
+        props[mp4_properties_detail::kAdvisory] = TagLib::StringList(
+            TagLib::String::number(tag->item("rtng").toByte()));
+    }
 }
 
 }  // namespace taglib_wasm

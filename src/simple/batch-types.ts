@@ -1,9 +1,16 @@
 /** Shared batch operation types (taglib-hjkn read/write split). */
 
+import type { TagLibError } from "../errors/base.ts";
+
 /** Configuration for batch processing operations. */
 export interface BatchOptions {
+  /** How many files are worked on at the same time: 1 or more, 4 by default. */
   concurrency?: number;
   continueOnError?: boolean;
+  /**
+   * Called as each input finishes, in completion order (not input order; the
+   * returned `items` array is always in input order).
+   */
   onProgress?: (processed: number, total: number, currentFile: string) => void;
   /** AbortSignal to cancel the batch operation between chunks. */
   signal?: AbortSignal;
@@ -17,12 +24,12 @@ export interface BatchOptions {
 }
 
 /** Discriminated union result for a single file in a batch operation. */
-export type BatchItem<T> =
+export type BatchItem<T, E extends Error = TagLibError> =
   | { status: "ok"; path: string; data: T }
-  | { status: "error"; path: string; error: Error };
+  | { status: "error"; path: string; error: E };
 
 /** Result of a batch operation containing all items and timing. */
-export interface BatchResult<T> {
-  items: BatchItem<T>[];
+export interface BatchResult<T, E extends Error = TagLibError> {
+  items: BatchItem<T, E>[];
   duration: number;
 }

@@ -1,9 +1,34 @@
-import { MetadataError } from "../errors/classes.ts";
 import type { Picture, PictureType } from "../types.ts";
-import { readCoverArt, readPictures } from "../simple/index.ts";
+import { coverOf, readPictures } from "../simple/picture-operations.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
 import { writeFileData } from "../utils/write.ts";
 import { generatePictureFilename } from "./mime-detection.ts";
 import { joinPath as join } from "../utils/path.ts";
+
+/** A picture that was written to an image file. */
+export interface ExportedPicture {
+  /** The image file, as the caller wrote it. */
+  path: string;
+  mimeType: string;
+  type: PictureType;
+  /** In bytes. */
+  size: number;
+}
+
+async function exportPicture(
+  audioPath: string,
+  imagePath: string,
+  choose: (pictures: readonly Picture[]) => Picture | undefined,
+): Promise<ExportedPicture | undefined> {
+  // Bind both paths before the first await: the working folder may change meanwhile.
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundImage = resolveAbsolutePath(imagePath);
+  const picture = choose(await readPictures(boundAudio));
+  if (picture === undefined) return undefined;
+  await writeFileData(boundImage, picture.data);
+  const { mimeType, type, data } = picture;
+  return { path: imagePath, mimeType, type, size: data.length };
+}
 
 /**
  * Export cover art from an audio file to an image file
@@ -13,8 +38,8 @@ import { joinPath as join } from "../utils/path.ts";
  *
  * @param audioPath - Path to the audio file
  * @param imagePath - Path where the image should be saved
- * @returns Promise that resolves when the image is saved
- * @throws Error if no cover art is found
+ * @returns What was written, or `undefined` when the file has no picture: then no image
+ *   is written either
  *
  * @example
  * ```typescript
@@ -25,13 +50,8 @@ import { joinPath as join } from "../utils/path.ts";
 export async function exportCoverArt(
   audioPath: string,
   imagePath: string,
-): Promise<void> {
-  const coverData = await readCoverArt(audioPath);
-  if (!coverData) {
-    throw new MetadataError("read", `No cover art found. Path: ${audioPath}`);
-  }
-
-  await writeFileData(imagePath, coverData);
+): Promise<ExportedPicture | undefined> {
+  return exportPicture(audioPath, imagePath, coverOf);
 }
 
 /**
@@ -40,8 +60,8 @@ export async function exportCoverArt(
  * @param audioPath - Path to the audio file
  * @param imagePath - Path where the image should be saved
  * @param type - Picture type to export
- * @returns Promise that resolves when the image is saved
- * @throws Error if no picture of the specified type is found
+ * @returns What was written, or `undefined` when the file has no picture of this type: then
+ *   no image is written either
  *
  * @example
  * ```typescript
@@ -57,18 +77,10 @@ export async function exportPictureByType(
   audioPath: string,
   imagePath: string,
   type: PictureType,
-): Promise<void> {
-  const pictures = await readPictures(audioPath);
-  const picture = pictures.find((pic: Picture) => pic.type === type);
-
-  if (!picture) {
-    throw new MetadataError(
-      "read",
-      `No picture of type ${type} found. Path: ${audioPath}`,
-    );
-  }
-
-  await writeFileData(imagePath, picture.data);
+): Promise<ExportedPicture | undefined> {
+  return exportPicture(audioPath, imagePath, (pictures) =>
+    pictures.find((picture) => picture.type === type),
+  );
 }
 
 /**
@@ -95,7 +107,9 @@ export async function exportAllPictures(
     nameFormat?: (picture: Picture, index: number) => string;
   } = {},
 ): Promise<string[]> {
-  const pictures = await readPictures(audioPath);
+  const boundAudio = resolveAbsolutePath(audioPath);
+  const boundDir = resolveAbsolutePath(outputDir);
+  const pictures = await readPictures(boundAudio);
   const exportedPaths: string[] = [];
 
   for (let i = 0; i < pictures.length; i++) {
@@ -104,9 +118,8 @@ export async function exportAllPictures(
       ? options.nameFormat(picture, i)
       : generatePictureFilename(picture, i);
 
-    const fullPath = join(outputDir, filename);
-    await writeFileData(fullPath, picture.data);
-    exportedPaths.push(fullPath);
+    await writeFileData(join(boundDir, filename), picture.data);
+    exportedPaths.push(join(outputDir, filename));
   }
 
   return exportedPaths;

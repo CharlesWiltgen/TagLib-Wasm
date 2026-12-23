@@ -2,6 +2,7 @@
  * Type definitions for folder scanning operations
  */
 
+import type { TagLibError } from "../errors/base.ts";
 import type { ExtendedTag, Tag, TagInput } from "../simple/index.ts";
 import type { AudioProperties } from "../types.ts";
 
@@ -87,7 +88,7 @@ export interface FolderScanOptions {
  */
 export type FolderScanItem =
   | ({ status: "ok" } & AudioFileMetadata)
-  | { status: "error"; path: string; error: Error };
+  | { status: "error"; path: string; error: TagLibError };
 
 /**
  * Result of a folder scan operation.

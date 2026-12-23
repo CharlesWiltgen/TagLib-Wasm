@@ -32,7 +32,11 @@ file.save();
 
 ```typescript
 interface Chapter {
-  /** Chapter start, milliseconds from the start of the file. */
+  /** Chapter start, milliseconds from the start of the file. On write it is
+   *  rounded, clamped to 0, and bounded by the target container and requested
+   *  MP4 style: ID3v2 CHAP and MP4 QuickTime (also "both") cap at unsigned
+   *  32-bit milliseconds (4,294,967,295); MP4 Nero caps at 922,337,203,685,477
+   *  ms (signed 64-bit 100-ns units). Non-finite timestamps throw INVALID_ARGUMENT. */
   startTimeMs: number;
   /**
    * Chapter end, milliseconds. Explicit for ID3v2 CHAP frames; inferred for
@@ -55,7 +59,7 @@ interface Chapter {
 | -------------------- | ------------------------------------------------------- | ----------------------------------------------- |
 | MP3                  | ID3v2 `CHAP` frames                                     | ID3v2 `CHAP` frames                             |
 | MP4 (.m4a/.m4b/.mp4) | QuickTime chapter track (preferred) or Nero `chpl` atom | QuickTime track, Nero atom, or both — see below |
-| Other                | —                                                       | throws `UnsupportedFormatError`                 |
+| Other                | —                                                       | throws `UNSUPPORTED_OPERATION`                  |
 
 When an MP4 file has both a QuickTime chapter track and a Nero `chpl` atom,
 `getChapters()` returns the QuickTime chapters (they have no length limit and
@@ -89,6 +93,40 @@ ID3v2 `CHAP` frames).
 - **MP4**: chapters are start-time-only on disk, so `endTimeMs` is always
   _inferred_ on read (the next chapter's start, or `audioProperties().durationMs`
   for the last one) and ignored on write.
+- **Bounds**: timestamps must be finite (`NaN`/`Infinity` throw `INVALID_ARGUMENT`
+  before chapters are ordered or end times inferred). Finite values round to the
+  nearest millisecond and clamp to 0. The bound is chosen from the requested
+  destination before ordering and end-time inference: ID3v2 CHAP (MP3/AAC) and
+  the MP4 QuickTime chapter track (`"quicktime"` default, and the `"both"`
+  intersection) cap at 4,294,967,295 ms (unsigned 32-bit sample ticks at
+  timescale 1000); the Nero `chpl` atom caps at 922,337,203,685,477 ms (signed
+  64-bit 100-nanosecond units). Chapter titles and IDs cannot contain an
+  embedded NUL; a rejected `setChapters` list leaves existing chapters
+  untouched.
+
+## Editing chapters
+
+Pass the chapters you read back with your changes. On MP3 a chapter can hold
+more than `getChapters()` shows, such as a picture, a link or a subtitle. A
+chapter whose `id` is still in the list keeps all of it:
+
+```typescript
+file.setChapters(
+  file
+    .getChapters()
+    .map((ch) => (ch.title === "Intro" ? { ...ch, title: "Welcome" } : ch)),
+);
+```
+
+Some files give several chapters the same `id`. These are told apart by their
+times and titles: moving one leaves the others as they were, and so does moving
+all of them by the same amount. Two that also share a title, or have none, can
+still trade their pictures and links when several of them change at once, or
+when one moves to exactly where moving all of them would put it.
+
+A chapter without an `id` is a new one and gets an ID of its own. If the file
+has a table of contents (`CTOC`), new chapters are added to it, up to its limit
+of 255 entries, and removed ones taken out.
 
 ## Clearing chapters
 

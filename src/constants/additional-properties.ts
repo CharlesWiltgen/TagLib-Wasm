@@ -57,7 +57,7 @@ export const ADDITIONAL_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2", "MP4", "Vorbis"] as const,
     mappings: {
-      id3v2: { frame: "TXXX", description: "PRODUCER" },
+      id3v2: { frame: "TIPL" },
       vorbis: "PRODUCER",
       mp4: "----:com.apple.iTunes:PRODUCER",
     },
@@ -190,7 +190,7 @@ export const ADDITIONAL_PROPERTIES = {
     type: "string" as const,
     supportedFormats: ["ID3v2"] as const,
     mappings: {
-      id3v2: { frame: "TIPL" },
+      id3v2: { frame: "TXXX", description: "INVOLVEDPEOPLE" },
     },
   },
   encoding: {

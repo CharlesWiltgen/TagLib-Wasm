@@ -2,11 +2,11 @@ import { dirname, join } from "node:path";
 import { defineConfig } from "vite-plus";
 import type { TsdownPlugin } from "vite-plus/pack";
 
-// Copied from the retired esbuild browser build's redirect plugin — the stub
-// bodies (and their error text) must stay identical.
+const FILE_ERROR = join(import.meta.dirname, "src/errors/file-error.ts");
 const PLATFORM_IO_BROWSER_STUB = `
+  import { noFileSystem } from ${JSON.stringify(FILE_ERROR)};
   export function getPlatformIO() {
-    throw new Error("Filesystem operations are not available in the browser.");
+    throw noFileSystem("open", "A browser has no access to files by path");
   }
   export function _setPlatformIOForTesting() {}
   export function _resetPlatformIO() {}
@@ -14,6 +14,12 @@ const PLATFORM_IO_BROWSER_STUB = `
 const NODE_FS_BROWSER_STUB = `
   export function getNodeFsSync() {
     return null;
+  }
+  export function nodeRealpathSync() {
+    return undefined;
+  }
+  export function openNodeFd() {
+    return undefined;
   }
 `;
 
@@ -36,6 +42,15 @@ const BROWSER_COMMENTS = {
   annotation: true,
   jsdoc: false,
 } as const;
+
+/**
+ * Runtime dependencies the single-file browser bundles carry inline. They are
+ * served as they are (a CDN URL, examples/browser/smoke.html), with no
+ * bundler to resolve a package name; scripts/check-dist-resolution.mjs fails
+ * on any bare specifier left in them. @msgpack/msgpack encodes property
+ * patches for the Emscripten binding (src/taglib/embind-adapter.ts).
+ */
+const BROWSER_BUNDLED_DEPS = ["@msgpack/msgpack"];
 
 /** The rolldown equivalent of the retired esbuild browser-redirect plugin: same redirects, same stubs. */
 function browserRedirect(): TsdownPlugin {
@@ -230,7 +245,7 @@ export default defineConfig({
         // CI (no dist/) stays green. `warn` keeps the finding visible on both.
         files: [
           "src/runtime/module-loader-browser.ts",
-          "src/runtime/unified-loader/module-loading.ts",
+          "src/runtime/emscripten-loader.ts",
         ],
         rules: {
           "typescript/no-unnecessary-type-assertion": "warn",
@@ -257,12 +272,10 @@ export default defineConfig({
       {
         // Multi-runtime boundary code that necessarily uses `any` for
         // globalThis.Deno / .Bun / .process runtime detection. The old ESLint
-        // config turned the whole `no-unsafe-*` family off for these five
+        // config turned the whole `no-unsafe-*` family off for these three
         // files; oxlint's per-file `overrides` express the same thing.
         files: [
           "src/folder-api/file-processors.ts",
-          "src/msgpack/decoder.ts",
-          "src/msgpack/utils.ts",
           "src/runtime/detector.ts",
           "src/runtime/module-loader.ts",
         ],
@@ -414,6 +427,7 @@ export default defineConfig({
       clean: false,
       minify: { compress: false, mangle: false },
       outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
+      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
       plugins: [browserRedirect()],
     },
     {
@@ -428,6 +442,7 @@ export default defineConfig({
       clean: false,
       minify: { compress: false, mangle: false },
       outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
+      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
       plugins: [browserRedirect()],
     },
     {
@@ -442,6 +457,7 @@ export default defineConfig({
       clean: false,
       minify: { compress: false, mangle: false },
       outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
+      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
       plugins: [browserRedirect()],
     },
   ],

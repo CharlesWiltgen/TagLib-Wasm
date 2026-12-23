@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 import {
+  id3v2End,
   metadataFitsInHeader,
+  partialGeometryAvailable,
   trailerFitsInFooter,
 } from "./metadata-extent.ts";
 
@@ -60,6 +62,13 @@ function atom(type: string, payloadLength: number): Uint8Array {
   return b;
 }
 
+/** One MP4 box with a payload, for building nested atom trees. */
+function box(type: string, payload: Uint8Array): Uint8Array {
+  const out = atom(type, payload.length);
+  out.set(payload, 8);
+  return out;
+}
+
 const LIMIT = 1024;
 
 describe("metadataFitsInHeader", () => {
@@ -98,6 +107,67 @@ describe("metadataFitsInHeader", () => {
     );
   });
 
+  it("counts a flagged ID3v2 footer only where there is one", () => {
+    // Some tags flag a footer they lack: the audio, or the next tag, starts right
+    // behind the frames (taglib-mfmy.90).
+    const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
+    const audio = Uint8Array.of(0xff, 0xfb, ...new Uint8Array(38));
+    const footer = new Uint8Array(10);
+    footer.set(new TextEncoder().encode("3DI"));
+    const damaged = new Uint8Array(10);
+    const next = id3v2Tag(20).subarray(0, 30);
+    expect(
+      [
+        [flagged, audio],
+        [flagged, footer, audio],
+        [flagged, next, audio],
+        [flagged, damaged, next, audio],
+        [flagged, damaged, audio],
+        [flagged, flagged.subarray(0, 10), audio],
+      ].map((parts) => id3v2End(concat(...parts))),
+    ).toStrictEqual([30, 40, 60, 70, 30, 40]);
+  });
+
+  it("takes unknown bytes for a footer where MPEG frames start behind them", () => {
+    const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
+    // MPEG-1 layer III, 128 kbit/s at 44.1 kHz: 417 bytes.
+    const frame = new Uint8Array(417);
+    frame.set([0xff, 0xfb, 0x90, 0x64]);
+    const unknown = new TextEncoder().encode("0123456789");
+    expect({
+      two: id3v2End(concat(flagged, unknown, frame, frame)),
+      one: id3v2End(concat(flagged, unknown, frame, new Uint8Array(417))),
+      cut: id3v2End(concat(flagged, unknown, frame)),
+      inPlace: id3v2End(concat(flagged, frame, frame)),
+    }).toStrictEqual({ two: 40, one: 30, cut: 40, inPlace: 30 });
+  });
+
+  it("takes unknown bytes for a footer only where a mark stands behind them", () => {
+    const flagged = id3v2Tag(20, 0x10).subarray(0, 30);
+    const marks = ["fLaC", "TTA1", "OggS", "MAC ", "MPCK", "MP+", "wvpk"];
+    marks.push("RIFF", "FORM", "TAG", "APETAGEX");
+    const frames = ["\u00FF\u00FB", "\u00FF\u00F1"];
+    const unknown = "0123456789";
+    const endBefore = (text: string) =>
+      id3v2End(
+        concat(flagged, Buffer.from(text, "latin1"), new Uint8Array(30)),
+      );
+    expect({
+      markBehind: marks.map((mark) => endBefore(unknown + mark)),
+      // Two bytes of any audio can look like a frame.
+      frameBehind: frames.map((frame) => endBefore(unknown + frame)),
+      inPlace: [...marks, ...frames].map((mark) => endBefore(mark)),
+      unknown: endBefore(unknown + unknown),
+      tooFewToTell: id3v2End(concat(flagged, Buffer.from(unknown))),
+    }).toStrictEqual({
+      markBehind: marks.map(() => 40),
+      frameBehind: frames.map(() => 30),
+      inPlace: [...marks, ...frames].map(() => 30),
+      unknown: 30,
+      tooFewToTell: 40,
+    });
+  });
+
   it("walks FLAC metadata blocks to the last one", () => {
     const flac = concat(
       new TextEncoder().encode("fLaC"),
@@ -128,6 +198,35 @@ describe("metadataFitsInHeader", () => {
     // an offset TagLib will not find it at.
     const mp4 = concat(atom("ftyp", 16), atom("mdat", LIMIT * 4));
     expect(metadataFitsInHeader(mp4, LIMIT)).toStrictEqual(false);
+  });
+
+  it("rejects MP4 whose moov carries a QuickTime chapter track reference", () => {
+    // QuickTime chapter text lives in an mdat at EOF with absolute sample
+    // offsets, so a faststart file with only moov in the header window loses
+    // its chapters when spliced.
+    const trak = box(
+      "trak",
+      concat(
+        box("tkhd", new Uint8Array(80)),
+        box("tref", box("chap", new Uint8Array(4))),
+      ),
+    );
+    const mp4 = concat(
+      box("ftyp", new Uint8Array(16)),
+      box("moov", concat(box("mvhd", new Uint8Array(100)), trak)),
+      box("mdat", new Uint8Array(64)),
+    );
+    expect(metadataFitsInHeader(mp4, LIMIT)).toStrictEqual(false);
+  });
+
+  it("accepts MP4 whose track references are not chapters", () => {
+    const trak = box("trak", box("tref", box("tmcd", new Uint8Array(4))));
+    const mp4 = concat(
+      box("ftyp", new Uint8Array(16)),
+      box("moov", concat(box("mvhd", new Uint8Array(100)), trak)),
+      box("mdat", new Uint8Array(64)),
+    );
+    expect(metadataFitsInHeader(mp4, LIMIT)).toStrictEqual(true);
   });
 
   it("accepts Ogg once the comment header packet completes", () => {
@@ -303,6 +402,44 @@ describe("metadataFitsInHeader", () => {
   });
 });
 
+describe("partialGeometryAvailable MP4 top-level walk", () => {
+  const TOTAL = 4096;
+  const HEAD = 512;
+  const TAIL = 128;
+
+  it("rejects a second mdat header that lies inside the opaque gap", () => {
+    // ftyp | moov | mdat#1 | mdat#2: mdat#1's header is visible and its
+    // declared size advances the walk to mdat#2, whose header sits wholly in
+    // the gap. TagLib would drop the unreadable trailing atom and measure only
+    // the first media region, so the window is not provably adequate.
+    const ftyp = atom("ftyp", 16);
+    const moov = atom("moov", 200);
+    const mdat1 = atom("mdat", 800);
+    const rest = TOTAL - (ftyp.length + moov.length + mdat1.length);
+    const mdat2 = atom("mdat", rest - 8);
+    const bytes = concat(ftyp, moov, mdat1, mdat2);
+    expect(bytes.length).toStrictEqual(TOTAL);
+    const head = bytes.subarray(0, HEAD);
+    const tail = bytes.subarray(TOTAL - TAIL);
+    expect(partialGeometryAvailable(head, tail, TAIL, TOTAL)).toStrictEqual(
+      false,
+    );
+  });
+
+  it("accepts a faststart ftyp | moov | mdat walk whose headers are all visible", () => {
+    const ftyp = atom("ftyp", 16);
+    const moov = atom("moov", 200);
+    const mdat = atom("mdat", TOTAL - (ftyp.length + moov.length) - 8);
+    const bytes = concat(ftyp, moov, mdat);
+    expect(bytes.length).toStrictEqual(TOTAL);
+    const head = bytes.subarray(0, HEAD);
+    const tail = bytes.subarray(TOTAL - TAIL);
+    expect(partialGeometryAvailable(head, tail, TAIL, TOTAL)).toStrictEqual(
+      true,
+    );
+  });
+});
+
 describe("trailerFitsInFooter", () => {
   /** A file tail whose last bytes are an APE footer declaring `size`. */
   function apeTail(size: number, followedById3v1: boolean): Uint8Array {
@@ -354,7 +491,63 @@ describe("trailerFitsInFooter", () => {
     );
   });
 
+  it("accepts an APE tag in view only when its items fill the claimed size", () => {
+    // A wrong size hides where the tag starts, which the windows may have cut
+    // off; a full load lets the native parser look for it (taglib-mfmy.32).
+    const inView = (sizeOff: number, count: number) => {
+      const item = [
+        4, 0, 0, 0, 0, 0, 0, 0, 77, 79, 79, 68, 0, 67, 97, 108, 109,
+      ];
+      const tail = new Uint8Array(4096);
+      const at = tail.length - 32;
+      tail.set(item, at - item.length);
+      tail.set(new TextEncoder().encode("APETAGEX"), at);
+      new DataView(tail.buffer).setUint32(
+        at + 12,
+        item.length + 32 + sizeOff,
+        true,
+      );
+      tail[at + 16] = count;
+      return trailerFitsInFooter(tail, 4096);
+    };
+    expect([
+      inView(0, 1),
+      inView(32, 1),
+      inView(1000, 1),
+      inView(-17, 1),
+      inView(-49, 1),
+      inView(0, 2),
+    ]).toStrictEqual([true, false, false, false, false, false]);
+  });
+
   it("refuses to vouch for a tail shorter than the footer it is asked about", () => {
     expect(trailerFitsInFooter(new Uint8Array(8), FOOTER)).toStrictEqual(false);
+  });
+
+  it("requires room to probe an APE footer before an ID3v1 block", () => {
+    // A 128..159-byte footer ends with ID3v1 but cannot see the 32 bytes in
+    // front of it, where TagLib's findAPE looks for an APEv2 footer.
+    const short = new Uint8Array(128);
+    short.set(new TextEncoder().encode("TAG"), 0);
+    expect(trailerFitsInFooter(short, 128)).toStrictEqual(false);
+
+    const withProbe = new Uint8Array(160);
+    withProbe.set(new TextEncoder().encode("TAG"), 32);
+    expect(trailerFitsInFooter(withProbe, 160)).toStrictEqual(true);
+
+    const apeBefore = new Uint8Array(160);
+    apeBefore.set(new TextEncoder().encode("TAG"), 32);
+    apeBefore.set(new TextEncoder().encode("APETAGEX"), 0);
+    apeBefore[12] = 32;
+    expect(trailerFitsInFooter(apeBefore, 160)).toStrictEqual(false);
+  });
+
+  it("refuses a footer window smaller than an ID3v1 block", () => {
+    // ID3v1 is exactly 128 bytes; a smaller footer cannot prove it absent
+    // because the block's signature sits before the window.
+    expect(trailerFitsInFooter(new Uint8Array(128), 127)).toStrictEqual(false);
+    const noTrailer = new Uint8Array(128);
+    noTrailer.fill(1);
+    expect(trailerFitsInFooter(noTrailer, 128)).toStrictEqual(true);
   });
 });

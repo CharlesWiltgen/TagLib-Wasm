@@ -28,12 +28,8 @@ import {
 } from "../src/taglib/media-ranges.ts";
 import type { ByteRange } from "../src/taglib/media-ranges.ts";
 import { mediaChecksum } from "../src/taglib/audio-file-checksum.ts";
-import { getPlatformIO } from "../src/runtime/platform-io.ts";
-import {
-  FileOperationError,
-  MetadataError,
-  UnsupportedFormatError,
-} from "../src/errors.ts";
+import { createPartialBacking, wholeFile } from "../src/taglib/persistence.ts";
+import type { AudioFileInput, OpenOptions } from "../src/types.ts";
 import { TagLib } from "../src/taglib.ts";
 import { readMediaChecksum } from "../src/simple/index.ts";
 
@@ -144,7 +140,7 @@ forEachBackend("mediaChecksum", (adapter: BackendAdapter) => {
     );
     await expectRejects(
       () => adapter.mediaChecksum(mp3, "mp3", { basis: "pcm" }),
-      UnsupportedFormatError,
+      "UNSUPPORTED_OPERATION",
     );
   });
 
@@ -255,7 +251,7 @@ forEachBackend("mediaChecksum", (adapter: BackendAdapter) => {
     try {
       await expectRejects(
         () => file.mediaChecksum({ basis: "pcm" }),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
       );
     } finally {
       file.dispose();
@@ -263,53 +259,39 @@ forEachBackend("mediaChecksum", (adapter: BackendAdapter) => {
   });
 });
 
-// The source rule, asserted on the module that owns it. The AudioFile surface
-// can only build the descriptors its own inputs allow, so `path` → `blob` → the
-// caller's bytes → throw is not reachable from a test through it: these are
-// synthetic descriptors on purpose, since the point is which source wins.
-it("the source rule prefers the file over the handle's image", async () => {
+it("a file that was opened in part is read again for its checksum", async () => {
   const bytes = new Uint8Array(readFileSync(MP3_PATH));
-  const dir = await mkdtemp(join(tmpdir(), "taglib-"));
-  const path = join(dir, "tmpfile.mp3");
-  try {
-    await writeFile(path, bytes);
-    const io = getPlatformIO();
-    const fromBytes = await mediaChecksum(
-      { bytes, partiallyLoaded: false },
-      "mp3",
-      () => io,
-    );
-
-    // A spliced header+footer image is what a partial handle holds. It must not
-    // be what gets hashed while the handle can still reach the real file — a
-    // checksum of the image is a checksum of a file that does not exist.
-    const image = bytes.slice(0, 1024);
-    const viaPath = await mediaChecksum(
-      { bytes: image, path, partiallyLoaded: true },
-      "mp3",
-      () => io,
-    );
-    expect(viaPath.hex).toStrictEqual(fromBytes.hex);
-    expect(viaPath.bytesHashed).toStrictEqual(fromBytes.bytesHashed);
-
-    // No path, but a Blob: the only way back to a partial File's bytes.
-    const viaBlob = await mediaChecksum(
-      { bytes: image, blob: new Blob([bytes]), partiallyLoaded: true },
-      "mp3",
-      () => io,
-    );
-    expect(viaBlob.hex).toStrictEqual(fromBytes.hex);
-
-    // Neither: the image would be hashed as a truncated file while the result
-    // claims source: "audio-payload", so this case refuses instead.
-    await expectRejects(
-      () =>
-        mediaChecksum({ bytes: image, partiallyLoaded: true }, "mp3", () => io),
-      MetadataError,
-    );
-  } finally {
-    await rm(dir, { recursive: true }).catch(() => {});
+  const windows = { partial: true, maxHeaderSize: 65536, maxFooterSize: 4096 };
+  for (const forceWasmType of ["wasi", "emscripten"] as const) {
+    const taglib = await TagLib.initialize({ forceWasmType });
+    const sumOf = async (input: AudioFileInput, options?: OpenOptions) => {
+      const file = await taglib.open(input, options);
+      try {
+        return await file.mediaChecksum();
+      } finally {
+        file.dispose();
+      }
+    };
+    const whole = await sumOf(bytes);
+    expect([
+      await sumOf(resolve(MP3_PATH), windows),
+      await sumOf(new File([bytes], "a.mp3"), windows),
+    ]).toStrictEqual([whole, whole]);
   }
+});
+
+it("the windows of a file that cannot be read again are not taken for the file", async () => {
+  const windows = createPartialBacking(
+    undefined,
+    undefined,
+    { totalSize: 9000 },
+    1024,
+    1024,
+  );
+  await expectRejects(
+    () => wholeFile({} as Parameters<typeof wholeFile>[0], windows),
+    "INTERNAL",
+  );
 });
 
 // Several ranges, through the digest. `walkMp4`'s rules are pinned in
@@ -339,16 +321,9 @@ it("several payload ranges join in order into one digest", async () => {
   expected.set(bytes.subarray(96, 96 + 24), 32);
   expected.set(bytes.subarray(160, 160 + 16), 56);
 
-  // A call whose sources are in hand with no path, no blob and no partial flag
-  // must not even resolve platform IO: the resolver throwing is the assertion.
-  const getIO = () => {
-    throw new Error("in-hand sources must not resolve platform IO");
-  };
-
   const sum = await mediaChecksum(
-    { bytes, partiallyLoaded: false },
+    { whole: () => bytes, start: () => bytes },
     "MP4",
-    getIO,
   );
   expect(sum.source).toStrictEqual("audio-payload");
   expect(sum.bytesHashed).toStrictEqual(72);
@@ -607,8 +582,8 @@ it("a partial handle hashes the file, not its window image", async () => {
     // this fails, fix the fixture size or format, not the source rule.
     expectThrows(
       () => handle.getFileBuffer(),
-      FileOperationError,
-      "partially loaded",
+      "INVALID_ARGUMENT",
+      "the start and the end",
     );
     // The image the handle holds: the default header and footer windows, cut
     // exactly as loadAudioData cuts a File.

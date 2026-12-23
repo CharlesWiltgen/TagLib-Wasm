@@ -2,11 +2,15 @@ import { describe, expect, it } from "vite-plus/test";
 import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { loadAudioData } from "./load-audio-data.ts";
+import { loadAudioData, type LoadResult } from "./load-audio-data.ts";
 
 const TEST_MP3 = resolve(
   process.cwd(),
   "tests/test-files/mp3/kiss-snippet.mp3",
+);
+const TEST_M4A = resolve(
+  process.cwd(),
+  "tests/test-files/mp4/kiss-snippet.m4a",
 );
 
 describe("loadAudioData", () => {
@@ -15,6 +19,27 @@ describe("loadAudioData", () => {
     maxHeaderSize: 1024 * 1024,
     maxFooterSize: 128 * 1024,
   };
+
+  function expectFull(result: LoadResult, data: Uint8Array): void {
+    expect(result.kind).toStrictEqual("full");
+    if (result.kind !== "full") return;
+    expect(result.data).toStrictEqual(data);
+  }
+
+  function expectWindow(
+    result: LoadResult,
+    content: Uint8Array,
+    headerSize: number,
+    footerSize: number,
+  ): void {
+    expect(result.kind).toStrictEqual("window");
+    if (result.kind !== "window") return;
+    expect(result.window.totalSize).toStrictEqual(content.length);
+    expect(result.window.head).toStrictEqual(content.slice(0, headerSize));
+    expect(result.window.tail).toStrictEqual(
+      content.slice(content.length - footerSize),
+    );
+  }
 
   /** Append a 32-byte APEv2 footer declaring a `tagSize`-byte tag. */
   function withApeFooter(
@@ -36,7 +61,7 @@ describe("loadAudioData", () => {
    * `size` bytes beginning with an ID3v2.3 header whose tag ends at
    * `10 + declaredTagSize`. Partial loading is only allowed when it can prove
    * the metadata ends inside the header window, so a fixture of arbitrary
-   * bytes is now (correctly) loaded in full — it has to look like something.
+   * bytes is (correctly) loaded in full — it has to look like something.
    */
   function id3File(
     size: number,
@@ -58,8 +83,7 @@ describe("loadAudioData", () => {
     it("should return the buffer directly without partial loading", async () => {
       const data = new Uint8Array([1, 2, 3, 4, 5]);
       const result = await loadAudioData(data, defaultOpts);
-      expect(result.data).toStrictEqual(data);
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
+      expectFull(result, data);
     });
   });
 
@@ -67,8 +91,7 @@ describe("loadAudioData", () => {
     it("should convert ArrayBuffer to Uint8Array", async () => {
       const buf = new Uint8Array([10, 20, 30]).buffer;
       const result = await loadAudioData(buf, defaultOpts);
-      expect(result.data).toStrictEqual(new Uint8Array([10, 20, 30]));
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
+      expectFull(result, new Uint8Array([10, 20, 30]));
     });
   });
 
@@ -81,35 +104,18 @@ describe("loadAudioData", () => {
         maxHeaderSize: 10,
         maxFooterSize: 10,
       });
-      expect(result.data).toStrictEqual(content);
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
+      expectFull(result, content);
     });
 
-    it("should partially load large File combining header and footer", async () => {
-      const size = 100;
-      const headerSize = 20;
-      const footerSize = 10;
-      // Tag ends at byte 11, leaving room in the 20-byte header window to check
-      // what follows it. A tag ending within 8 bytes of the window end cannot be
-      // vouched for — the container behind it would be unreadable — so it falls
-      // back to a full read instead; that is a slower answer, never a wrong one.
-      const content = id3File(size, 1);
+    it("should partially load a large File as editable windows", async () => {
+      const content = new Uint8Array(await readFile(TEST_MP3));
       const file = new File([content], "large.mp3");
-
       const result = await loadAudioData(file, {
         partial: true,
-        maxHeaderSize: headerSize,
-        maxFooterSize: footerSize,
+        maxHeaderSize: 1024,
+        maxFooterSize: 512,
       });
-
-      expect(result.isPartiallyLoaded).toStrictEqual(true);
-      expect(result.data.length).toStrictEqual(headerSize + footerSize);
-      expect(result.data.slice(0, headerSize)).toStrictEqual(
-        content.slice(0, headerSize),
-      );
-      expect(result.data.slice(headerSize)).toStrictEqual(
-        content.slice(size - footerSize),
-      );
+      expectWindow(result, content, 1024, 512);
     });
 
     it("should fully load a File whose metadata overruns the header window", async () => {
@@ -125,8 +131,7 @@ describe("loadAudioData", () => {
         maxFooterSize: 10,
       });
 
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
-      expect(result.data).toStrictEqual(content);
+      expectFull(result, content);
     });
 
     it("should fully load a File whose container it cannot bound", async () => {
@@ -141,8 +146,7 @@ describe("loadAudioData", () => {
         maxFooterSize: 10,
       });
 
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
-      expect(result.data).toStrictEqual(content);
+      expectFull(result, content);
     });
 
     it("should fully load a File whose APE tag overruns the footer window", async () => {
@@ -158,8 +162,18 @@ describe("loadAudioData", () => {
         maxFooterSize: 64,
       });
 
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
-      expect(result.data).toStrictEqual(content);
+      expectFull(result, content);
+    });
+
+    it("should fully load an MP4 File: its writer can cross the gap", async () => {
+      const content = new Uint8Array(await readFile(TEST_M4A));
+      const file = new File([content], "large.m4a");
+      const result = await loadAudioData(file, {
+        partial: true,
+        maxHeaderSize: 1024,
+        maxFooterSize: 512,
+      });
+      expectFull(result, content);
     });
 
     it("should fully load File when partial is false", async () => {
@@ -170,8 +184,7 @@ describe("loadAudioData", () => {
         maxHeaderSize: 10,
         maxFooterSize: 10,
       });
-      expect(result.data).toStrictEqual(content);
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
+      expectFull(result, content);
     });
 
     it("should clamp header and footer sizes to file size", async () => {
@@ -184,8 +197,7 @@ describe("loadAudioData", () => {
         maxHeaderSize: 100,
         maxFooterSize: 100,
       });
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
-      expect(result.data).toStrictEqual(content);
+      expectFull(result, content);
     });
   });
 
@@ -197,7 +209,8 @@ describe("loadAudioData", () => {
         maxHeaderSize: fileSize,
         maxFooterSize: fileSize,
       });
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
+      expect(result.kind).toStrictEqual("full");
+      if (result.kind !== "full") return;
       expect(result.data.length).toStrictEqual(fileSize);
     });
 
@@ -211,14 +224,7 @@ describe("loadAudioData", () => {
         maxHeaderSize: headerSize,
         maxFooterSize: footerSize,
       });
-      expect(result.isPartiallyLoaded).toStrictEqual(true);
-      expect(result.data.length).toStrictEqual(headerSize + footerSize);
-      expect(result.data.slice(0, headerSize)).toStrictEqual(
-        fullData.slice(0, headerSize),
-      );
-      expect(result.data.slice(headerSize)).toStrictEqual(
-        fullData.slice(fullData.length - footerSize),
-      );
+      expectWindow(result, fullData, headerSize, footerSize);
     });
 
     it("should fully load a path whose APE tag overruns the footer window", async () => {
@@ -232,8 +238,7 @@ describe("loadAudioData", () => {
           maxHeaderSize: 64,
           maxFooterSize: 64,
         });
-        expect(result.isPartiallyLoaded).toStrictEqual(false);
-        expect(new Uint8Array(result.data)).toStrictEqual(content);
+        expectFull(result, content);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
@@ -246,7 +251,8 @@ describe("loadAudioData", () => {
         maxHeaderSize: 64,
         maxFooterSize: 64,
       });
-      expect(result.isPartiallyLoaded).toStrictEqual(false);
+      expect(result.kind).toStrictEqual("full");
+      if (result.kind !== "full") return;
       expect(result.data.length).toStrictEqual(fileSize);
     });
   });

@@ -7,13 +7,13 @@
  * - mp4/chapters-both.m4a  — QuickTime track + Nero chpl atom (same 2 chapters)
  */
 
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { expectThrows } from "./_assert-helpers.ts";
 import fc from "fast-check";
 import { TagLib } from "../src/taglib.ts";
-import { UnsupportedFormatError } from "../src/errors.ts";
 import type { Chapter, SetChaptersOptions } from "../src/index.ts";
 
 // Compile-time: the public Chapter/SetChaptersOptions shapes.
@@ -61,6 +61,77 @@ async function writeReadBack(
   } finally {
     reopened.dispose();
   }
+}
+
+interface Mp4Box {
+  /** First byte of the payload (after the size/type header). */
+  readonly payloadStart: number;
+  /** First byte past the box. */
+  readonly end: number;
+}
+
+/** Find a box `type` among the boxes in `[from, to)`, or undefined. */
+function findBox(
+  bytes: Uint8Array,
+  from: number,
+  to: number,
+  type: string,
+): Mp4Box | undefined {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  let pos = from;
+  while (pos + 8 <= to) {
+    let size = view.getUint32(pos);
+    let header = 8;
+    if (size === 1) {
+      size = Number(view.getBigUint64(pos + 8));
+      header = 16;
+    } else if (size === 0) {
+      size = to - pos;
+    }
+    if (size < header || pos + size > to) return undefined;
+    const name = String.fromCharCode(
+      bytes[pos + 4],
+      bytes[pos + 5],
+      bytes[pos + 6],
+      bytes[pos + 7],
+    );
+    if (name === type) return { payloadStart: pos + header, end: pos + size };
+    pos += size;
+  }
+  return undefined;
+}
+
+/**
+ * The Nero `chpl` chapter list from the saved bytes, or undefined when the
+ * atom is absent. `getChapters()` prefers the QuickTime track, so a missing
+ * Nero list is invisible through the public read and must be checked here.
+ */
+function neroChpl(
+  bytes: Uint8Array,
+): { count: number; titles: string[] } | undefined {
+  const moov = findBox(bytes, 0, bytes.length, "moov");
+  const udta =
+    moov === undefined
+      ? undefined
+      : findBox(bytes, moov.payloadStart, moov.end, "udta");
+  const chpl =
+    udta === undefined
+      ? undefined
+      : findBox(bytes, udta.payloadStart, udta.end, "chpl");
+  if (chpl === undefined) return undefined;
+  const version = bytes[chpl.payloadStart];
+  const decoder = new TextDecoder();
+  let pos = chpl.payloadStart + 4 + (version >= 1 ? 4 : 0);
+  const count = bytes[pos++];
+  const titles: string[] = [];
+  for (let i = 0; i < count && pos + 9 <= chpl.end; i++) {
+    pos += 8; // start time, 100-ns units
+    const length = bytes[pos++];
+    if (pos + length > chpl.end) break;
+    titles.push(decoder.decode(bytes.subarray(pos, pos + length)));
+    pos += length;
+  }
+  return { count, titles };
 }
 
 for (const backend of BACKENDS) {
@@ -158,16 +229,38 @@ for (const backend of BACKENDS) {
     expect(ch.every((c) => c.source === "nero")).toStrictEqual(true);
   });
 
-  it(`[${backend}] MP4 "both" with >255 chapters: QuickTime keeps all`, async () => {
+  it(`[${backend}] MP4 "both" with >255 chapters saves both lists`, async () => {
     const many = Array.from({ length: 300 }, (_, i) => ({
       startTimeMs: i * 10,
       title: `c${i}`,
     }));
-    const ch = await writeReadBack(backend, FILES.plainM4a, many, {
-      mp4ChapterStyle: "both",
+    const taglib = await TagLib.initialize({ forceWasmType: backend });
+    const file = await taglib.open(
+      new Uint8Array(await readFile(FILES.plainM4a)),
+    );
+    let out: Uint8Array;
+    try {
+      file.setChapters(many, { mp4ChapterStyle: "both" });
+      expect(file.save()).toStrictEqual(true);
+      out = file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+    // The Nero list is capped at 255 by the format. It exists only if the
+    // "both" write really set it, and the QuickTime-first read cannot see
+    // its absence.
+    expect(neroChpl(out)).toStrictEqual({
+      count: 255,
+      titles: many.slice(0, 255).map((chapter) => chapter.title),
     });
-    expect(ch.length).toStrictEqual(300); // getChapters prefers the QuickTime track
-    expect(ch.every((c) => c.source === "quicktime")).toStrictEqual(true);
+    const reopened = await taglib.open(out);
+    try {
+      const ch = reopened.getChapters(); // prefers the QuickTime track
+      expect(ch.length).toStrictEqual(300);
+      expect(ch.every((c) => c.source === "quicktime")).toStrictEqual(true);
+    } finally {
+      reopened.dispose();
+    }
   });
 
   it(`[${backend}] setChapters([]) clears all chapters`, async () => {
@@ -179,7 +272,7 @@ for (const backend of BACKENDS) {
     try {
       expectThrows(
         () => file.setChapters([{ startTimeMs: 0, title: "x" }]),
-        UnsupportedFormatError,
+        "UNSUPPORTED_OPERATION",
       );
     } finally {
       file.dispose();
@@ -238,3 +331,43 @@ for (const backend of BACKENDS) {
     );
   });
 }
+
+// A WASI path-mode save-as detaches the source into private bytes and saves
+// the SAME live object, so the requested chapter style rides the live write.
+it('[wasi] MP4 "both" survives a save-as', async () => {
+  const many = Array.from({ length: 300 }, (_, i) => ({
+    startTimeMs: i * 10,
+    title: `c${i}`,
+  }));
+  const dir = await mkdtemp(join(tmpdir(), "taglib-chapters-"));
+  const source = join(dir, "source.m4a");
+  const target = join(dir, "target.m4a");
+  try {
+    await writeFile(source, new Uint8Array(await readFile(FILES.plainM4a)));
+    const taglib = await TagLib.initialize({ forceWasmType: "wasi" });
+    const file = await taglib.open(source); // WASI path mode
+    try {
+      file.setChapters(many, { mp4ChapterStyle: "both" });
+      await file.saveToFile(target); // detach + same live save
+    } finally {
+      file.dispose();
+    }
+    const out = new Uint8Array(await readFile(target));
+    // The save must carry the requested style: inferring it from the
+    // QuickTime-first read ("both" reads back as "quicktime") clears Nero.
+    expect(neroChpl(out)).toStrictEqual({
+      count: 255,
+      titles: many.slice(0, 255).map((chapter) => chapter.title),
+    });
+    const reopened = await taglib.open(out);
+    try {
+      const ch = reopened.getChapters();
+      expect(ch.length).toStrictEqual(300);
+      expect(ch.every((c) => c.source === "quicktime")).toStrictEqual(true);
+    } finally {
+      reopened.dispose();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

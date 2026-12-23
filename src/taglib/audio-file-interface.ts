@@ -4,6 +4,8 @@ import type {
   FileType,
   MP4FreeformItem,
   Picture,
+  PropertyInput,
+  PropertyWriteOptions,
   PropertyMap,
 } from "../types.ts";
 import type { TypedAudioProperties } from "../types/audio-formats.ts";
@@ -18,6 +20,7 @@ import type {
   MediaChecksumOptions,
 } from "./audio-file-checksum.ts";
 import type { FormatPropertyKey } from "../types/format-property-keys.ts";
+import type { PropertyKey, PropertyValue } from "../constants.ts";
 import type {
   EventTimingCodes,
   SynchronizedLyrics,
@@ -33,57 +36,82 @@ export interface AudioFile {
   /** Get the audio file format. */
   getFormat(): FileType;
 
-  /** Get the tag object for reading/writing basic metadata. */
+  /**
+   * Get the tag object for reading/writing basic metadata.
+   *
+   * Scalar reads and writes forward directly to TagLib's `Tag` accessors
+   * (`tag()->title()`, `tag()->setTitle()`, ...), including TagLib's tag-union
+   * semantics on formats that carry more than one tag.
+   */
   tag(): MutableTag;
 
-  /** Get audio properties (duration, bitrate, sample rate, etc.). */
+  /** Get audio properties (duration, bitrate, sample rate, etc). */
   audioProperties(): AudioProperties | undefined;
 
-  /** Get all metadata properties as a key-value map. */
+  /**
+   * Get every property that has a text value; no list and no value is empty.
+   * A field that is empty, encrypted or not text doesn't appear; for ID3v2,
+   * {@link getId3v2Frames} finds it. For a file with several tags (MP3's ID3v2,
+   * APEv2 and ID3v1; FLAC's Xiph comment, ID3v2 and ID3v1; WAV's ID3v2 and
+   * RIFF INFO; DSDIFF's ID3v2 and DIIN) each key takes the first tag in
+   * TagLib's read order that holds a value, so a value held only in a
+   * secondary tag is reported too.
+   */
   properties(): PropertyMap;
 
   /**
-   * Merge a partial PropertyMap into the file: named keys are replaced, keys
-   * the map omits are left unchanged, and an empty array removes a key.
+   * Apply a partial property map: named keys are replaced, an empty list or
+   * string removes a key, a string is one value, and every key the map omits is left as it is, byte for
+   * byte. Editing a field replaces or removes every native spelling of it
+   * (read aliases resolve to the canonical key). Each tag TagLib's own
+   * `File::setProperties()` would write takes only the named keys, through
+   * that tag's API; a removal also reaches the file's other tags.
+   *
+   * @returns The keys whose values no tag of the file holds, or none holds in
+   *   full, as the map spells them; empty when everything is stored. A MOD file
+   *   has no artist, and an MP4 file keeps the BPM it had when the new one is
+   *   70000. Everything else in the map is written.
+   * @throws {TagLibError} With `{ strict: true }`, code `PROPERTY_NOT_STORED` when
+   *   a key would be returned; then nothing is written.
    */
-  setProperties(properties: PropertyMap): void;
+  setProperties(
+    properties: PropertyInput,
+    options?: PropertyWriteOptions,
+  ): string[];
 
   /**
    * Get a property's values by key (typed version).
    *
-   * Returns ALL values for the key — tag reads are arrays (taglib-sip2); the
-   * scalar convenience lives in the typed accessors (`tag().title`). `undefined`
-   * means the key is absent. Use `?.[0]` for the first value.
+   * Returns ALL values as raw strings — tag reads are arrays (taglib-sip2);
+   * the scalar convenience lives in the typed accessors (`tag().title`).
+   * Boolean/numeric interpretation belongs to `ExtendedTag`/`readExtendedTag`.
+   * `undefined` means there is no text value, as in {@link properties}. Use
+   * `?.[0]` for the first value.
    */
-  getProperty<K extends import("../constants.ts").PropertyKey>(
-    key: K,
-  ): import("../constants.ts").PropertyValue<K>[] | undefined;
+  getProperty<K extends PropertyKey>(key: K): string[] | undefined;
 
   /**
    * Get a property's values by key (string version).
    *
    * Returns ALL values for the key — tag reads are arrays (taglib-sip2); the
    * scalar convenience lives in the typed accessors (`tag().title`). `undefined`
-   * means the key is absent. Use `?.[0]` for the first value.
+   * means there is no text value, as in {@link properties}. Use `?.[0]` for the
+   * first value.
    */
   getProperty(key: string): string[] | undefined;
 
-  /** Set a single property value (typed version). */
-  setProperty<K extends import("../constants.ts").PropertyKey>(
-    key: K,
-    value: import("../constants.ts").PropertyValue<K>,
-  ): void;
+  /**
+   * Set a single property value (typed version): a one-key
+   * {@link setProperties} edit.
+   * Boolean values are converted to the canonical `"1"`/`"0"` wire strings
+   * before dispatch on both backends.
+   */
+  setProperty<K extends PropertyKey>(key: K, value: PropertyValue<K>): void;
 
-  /** Set a single property value (string version). */
+  /** Set a single property value (string version). The read-modify-write form. */
   setProperty(key: string, value: string): void;
 
-  /**
-   * Remove a single property by key.
-   *
-   * Equivalent to `setProperty(key, "")` — the empty-string clearing contract,
-   * made explicit (taglib-qyw2). On both backends an empty write removes the
-   * property from the file on save.
-   */
+  /** Remove a single property by key. Equivalent to `setProperty(key, "")`. */
   removeProperty(key: string): void;
 
   /** Type-narrowing check: returns true if this file matches the given format. */
@@ -106,30 +134,45 @@ export interface AudioFile {
    * value. One item per data value; a multi-value atom repeats mean/name.
    * Returns an empty array when the file has no freeform items.
    *
-   * @throws {UnsupportedFormatError} When the file is not MP4/M4A
+   * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the file is not MP4/M4A
    */
   getMP4FreeformItems(): MP4FreeformItem[];
 
   /**
-   * Replace every MP4 freeform item. Equal mean/name/type entries are grouped
-   * into one atom; an empty array clears them all. Standard MP4 atoms are
-   * unaffected.
+   * Replace every representable MP4 freeform item. The native collector
+   * excludes empty/colon-bearing `mean`/`name` components, so those atoms are
+   * outside the list's view. Equal mean/name/type entries are grouped into one
+   * atom; an empty array clears every representable freeform item. Standard
+   * MP4 atoms are unaffected. Each encoded value is limited to 1 MiB; a larger
+   * value rejects the whole list before any atom changes.
    *
-   * @throws {UnsupportedFormatError} When the file is not MP4/M4A
-   * @throws {MetadataError} When an item is malformed
+   * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the file is not MP4/M4A
+   * @throws {TagLibError} `INVALID_ARGUMENT` if an item is malformed
    */
   setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
 
   /**
-   * Save all changes to the in-memory buffer.
+   * Save all changes. For a buffer-opened handle the modified bytes are written
+   * in memory (read them with `getFileBuffer()`); for a path-opened handle the
+   * file at its source path is rewritten. A successful save settles the handle
+   * to the representation TagLib rendered. A failed one keeps the edits, unless
+   * the open file or its file on disk may be half done: `isValid()` is `false` then,
+   * and every later save rejects until the file is reopened. Calling `save()` while any `saveToFile()` is in
+   * flight throws, and overlapping `saveToFile()` calls are serialized in
+   * order.
    * @param options - MP3/ID3 save controls; ignored for other formats.
+   * @returns Always `true`: a save that did not happen throws.
+   * @throws {TagLibError} `SAVE_REFUSED` or a code of the category `file` when nothing
+   *   was changed and the open file has its edits, and `SAVE_FAILED` when it must be
+   *   reopened: the file may be half written, or could not be read for the save.
    */
-  save(options?: SaveOptions): boolean;
+  save(options?: SaveOptions): true;
 
   /**
    * Get the current file data as a buffer, including any modifications.
-   * @throws {FileOperationError} If the data lives on disk (WASI path mode)
-   * and cannot be read back — never returns an empty buffer on failure.
+   * @throws {TagLibError} `INVALID_ARGUMENT` (`partial`) if the file was opened in part,
+   * or a code of the category `file` if it lives on disk (WASI path mode) and cannot
+   * be read back. It never returns an empty buffer on failure.
    */
   getFileBuffer(): Uint8Array;
 
@@ -143,15 +186,43 @@ export interface AudioFile {
    *
    * Pass `{ basis: "pcm" }` for FLAC's STREAMINFO MD5 — the digest of the
    * *uncompressed* stream, read straight from the file's first metadata block.
-   * Other formats throw {@link UnsupportedFormatError}.
+   * Other formats throw `UNSUPPORTED_OPERATION`.
    *
-   * @throws {MetadataError} If the handle holds no file bytes and has no
-   * readable source (a partial handle that has already been saved).
+   * @throws {TagLibError} A code of the category `file` if the file cannot be read,
+   * or changed since it was opened.
    */
   mediaChecksum(options?: MediaChecksumOptions): Promise<MediaChecksum>;
 
   /**
    * Save all changes to a file on disk.
+   *
+   * An existing file is changed where it is, so it keeps its permissions, dates, links
+   * and other attributes; a new one is made. On the WASI backend, a file opened by path
+   * is read and written in parts. Only what differs from the file is written. A partially
+   * loaded file is read whole, and its edits are made again on that.
+   *
+   * A save returns once the disk has the data, where the file system can tell.
+   *
+   * What makes the file longer is written first. If the disk is full, the save fails and
+   * the file is as it was. After that, a failure of the system throws `SAVE_FAILED`, and
+   * like a crash or a power cut it can leave the file half written.
+   *
+   * The file must be the version that was opened, and a target the one that was there
+   * when `saveToFile()` was called: if another program changed or replaced it, the save
+   * throws `FILE_CHANGED` and writes nothing. After a save to another path the open file
+   * still belongs to its source, and shows what was saved: after `{ id3v2Version: 3 }`,
+   * for example, what ID3v2.3 can hold.
+   *
+   * A save that fails and leaves the file as it was keeps the edits, so it can be
+   * tried again or go to another path. Only where the open file or its file on disk may
+   * be half done, `isValid()` is `false`, and it must be reopened. Overlapping
+   * `saveToFile()` calls apply in call order, also to one file under several
+   * names (a new file on a case-insensitive disk under one spelling only), and
+   * `save()` throws while any `saveToFile()` is in flight. It throws
+   * `FILE_CHANGED` when anything but an earlier save of this handle changed the
+   * source since it was opened, or the destination before commit, and another code
+   * of the category `file` when either cannot be read or written.
+   *
    * @param path - Optional file path. If not provided, saves to the original path.
    * @param options - MP3/ID3 save controls; ignored for other formats.
    */
@@ -163,9 +234,10 @@ export interface AudioFile {
   /**
    * Get all pictures/cover art from the audio file.
    *
-   * Before `save()` this reports the backend's view, not the on-disk state:
-   * WASI returns the staged list and Emscripten returns TagLib's normalized
-   * view. Only values read after reopening the saved bytes are contractual.
+   * Before `save()` this reports the live TagLib object's view, not the
+   * on-disk state (WASI projects the live object, Emscripten returns TagLib's
+   * normalized view). Only values read after reopening the saved bytes are
+   * contractual.
    * Storage normalizes per format: APEv2 has no MIME field (reads back
    * `application/octet-stream`) and keeps at most a front and a back picture;
    * Matroska attachments have no picture type (reads back `Other`); MP4 `covr`
@@ -178,7 +250,7 @@ export interface AudioFile {
    * Set pictures/cover art in the audio file (replaces all existing).
    *
    * An empty list clears them and always succeeds. A non-empty list throws
-   * {@link UnsupportedFormatError} on a format with no picture-capable tag
+   * `UNSUPPORTED_OPERATION` on a format with no picture-capable tag
    * (MOD, S3M, XM, IT and SHN) before either backend sees the write.
    */
   setPictures(pictures: Picture[]): void;
@@ -191,7 +263,7 @@ export interface AudioFile {
    * otherwise the first non-back picture is kept, and extras are discarded;
    * back covers are first-wins. Adding a FrontCover therefore replaces the
    * front slot, while a BackCover or other type fills its slot only when empty
-   * and is discarded when occupied. Throws {@link UnsupportedFormatError} on
+   * and is discarded when occupied. Throws `UNSUPPORTED_OPERATION` on
    * formats with no picture storage (see `setPictures()`).
    */
   addPicture(picture: Picture): void;
@@ -201,14 +273,16 @@ export interface AudioFile {
 
   /**
    * Get all chapter markers, ordered by start time. Empty array if the file
-   * has none. Read from ID3v2 CHAP frames (MP3) or, for MP4, QuickTime chapter
-   * tracks (preferred) or Nero `chpl` atoms.
+   * has none. Read from ID3v2 CHAP frames (MP3 and ADTS/raw AAC) or, for MP4,
+   * QuickTime chapter tracks (preferred) or Nero `chpl` atoms.
    */
   getChapters(): import("../types/chapters.ts").Chapter[];
 
   /**
-   * Replace all chapter markers in the file with `chapters`. Only MP3 (ID3v2
-   * CHAP) and MP4 are supported; other formats throw. See
+   * Replace all chapter markers in the file with `chapters`. Only MP3 and
+   * ADTS/raw AAC (ID3v2 CHAP) and MP4 are supported; other formats throw. An
+   * ID3v2 chapter whose `id` is in the list keeps what else it holds, such as
+   * a picture or a link. See
    * {@link import("../types/chapters.ts").SetChaptersOptions} for MP4 options.
    */
   setChapters(
@@ -247,7 +321,7 @@ export interface AudioFile {
    */
   getBext(): import("../types/bwf.ts").BroadcastAudioExtension | undefined;
 
-  /** Encode and write a `bext` chunk. Throws UnsupportedFormatError for non-WAV/FLAC. */
+  /** Encode and write a `bext` chunk. Throws `UNSUPPORTED_OPERATION` for non-WAV/FLAC. */
   setBext(bext: import("../types/bwf.ts").BroadcastAudioExtension): void;
 
   /** Raw `bext` chunk bytes (escape hatch for vendor extensions), or `undefined` if absent. */
@@ -265,7 +339,11 @@ export interface AudioFile {
   /** Get all ratings (normalized 0.0-1.0) from the audio file. */
   getRatings(): Rating[];
 
-  /** Set ratings in the audio file (replaces all existing). */
+  /**
+   * Set ratings in the audio file (replaces all existing).
+   * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the format has no ratings and one is
+   *   given: APE, ASF (WMA), Matroska, MPC, Ogg FLAC, Speex, WavPack, Shorten and modules
+   */
   setRatings(ratings: Rating[]): void;
 
   /** Get the primary rating (first one found, normalized 0.0-1.0), or undefined. */
@@ -275,17 +353,27 @@ export interface AudioFile {
   setRating(rating: number, email?: string): void;
 
   /**
-   * Raw ID3v2 frame bodies by frame ID (MP3 only) — the escape hatch for
-   * vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Reads reflect
-   * persisted file state plus staged raw-frame changes; pending typed edits
-   * may not be visible until save (backend-dependent for modeled IDs).
+   * Raw ID3v2 frame bodies by frame ID (every format with an ID3v2 tag:
+   * MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio) — the escape
+   * hatch for vendor/unmodeled frames (RGAD, NCON, SYTC, custom TXXX...). Raw
+   * reads report the live tag, including typed edits made before save. Frames
+   * are built with TagLib's frame factory: a modeled ID (TIT2, COMM, APIC, …)
+   * becomes that real frame type, so typed getters see it immediately and a
+   * save renders it through TagLib (bytes may be normalized); an unmodeled ID
+   * stays an unknown frame and its bytes round-trip verbatim. Raw and typed
+   * writes operate on the same live tag, so for the same frame ID the later
+   * write wins. Frames with compression/encryption flags are not supported for
+   * write. An encrypted or grouped frame keeps its bytes. A save throws only when
+   * that frame would have to be written anew, for example when the tag changes
+   * version.
    */
   getId3v2Frames(id?: string): Id3v2Frame[];
 
   /**
    * Replace ALL frames carrying `id` with the given bodies (per-ID list
-   * replace; empty array removes them all). Bytes round-trip verbatim for
-   * IDs TagLib does not model. MP3 only.
+   * replace; empty array removes them all). Modeled IDs are constructed with
+   * TagLib's frame factory; bytes round-trip verbatim for IDs TagLib does not
+   * model. Formats as for getId3v2Frames.
    */
   setId3v2Frames(id: string, data: Uint8Array[]): void;
 
@@ -309,8 +397,14 @@ export interface AudioFile {
   hasId3Tags(): { v1: boolean; v2: boolean };
 
   /**
-   * Remove ID3v1 and/or ID3v2 tags from a FLAC file, preserving Vorbis
-   * Comments and audio. No-op on non-FLAC files. Defaults to stripping both.
+   * Remove ID3v1 and/or ID3v2 tags from a FLAC file. Properties and lyrics
+   * that only a removed tag holds move to the Vorbis comment first, so
+   * {@link properties} shows the same. No-op on non-FLAC files. Defaults to
+   * stripping both.
+   *
+   * @throws {@link TagLibError} with the code `PROPERTY_NOT_STORED`, before anything
+   * changes, when only the ID3v2 tag has a value under a name that a Vorbis comment
+   * cannot have, such as `GRÖßE`. Store the value under another name, or remove it.
    */
   stripId3Tags(opts?: { v1?: boolean; v2?: boolean }): void;
 
@@ -336,13 +430,11 @@ export interface TypedAudioFile<F extends FileType> extends Omit<
 
   audioProperties(): TypedAudioProperties<F> | undefined;
 
-  getProperty<K extends FormatPropertyKey<F>>(
-    key: K,
-  ): import("../constants.ts").PropertyValue<K>[] | undefined;
+  getProperty<K extends FormatPropertyKey<F>>(key: K): string[] | undefined;
 
   setProperty<K extends FormatPropertyKey<F>>(
     key: K,
-    value: import("../constants.ts").PropertyValue<K>,
+    value: PropertyValue<K>,
   ): void;
 
   removeProperty<K extends FormatPropertyKey<F>>(key: K): void;

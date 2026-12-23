@@ -28,7 +28,7 @@ console.log(props);
 import { applyTags, applyTagsToFile } from "taglib-wasm/simple";
 
 // Apply tags and get modified buffer (in-memory)
-const modifiedBuffer = await applyTags("song.mp3", {
+const { bytes: modifiedBuffer } = await applyTags("song.mp3", {
   title: "New Title",
   artist: "New Artist",
   album: "New Album",
@@ -44,6 +44,10 @@ await applyTagsToFile("song.mp3", {
 });
 ```
 
+Not every format has a place for every field. Both functions also return
+`notStored`, the fields that the file could not take. See
+[applyTags()](../api/index.md#applytags).
+
 ### Working with File Buffers
 
 ```typescript
@@ -55,7 +59,7 @@ const buffer = await readFile("song.mp3");
 const tags = await readTags(buffer);
 
 // Apply tags to buffer
-const updatedBuffer = await applyTags(buffer, {
+const { bytes: updatedBuffer } = await applyTags(buffer, {
   title: "Updated Title",
 });
 await writeFile("song-updated.mp3", updatedBuffer);

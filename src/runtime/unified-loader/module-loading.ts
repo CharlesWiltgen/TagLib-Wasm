@@ -1,12 +1,10 @@
 import type { RuntimeDetectionResult } from "../detector.ts";
 import { isDeno, supportsExnref } from "../detector.ts";
-import type { TagLibModule } from "../../wasm.ts";
 import type { LoadModuleResult, UnifiedLoaderOptions } from "./types.ts";
-import { ModuleLoadError } from "./types.ts";
-import { errorMessage } from "../../errors/classes.ts";
+import { startupError } from "../../errors/unexpected-error.ts";
 import { fileUrlToPath } from "../../utils/path.ts";
 import { getNodeFsSync } from "../../utils/node-fs.ts";
-import { configureEmscriptenModule } from "../instantiate-wasm.ts";
+import { loadEmscriptenModule } from "../emscripten-loader.ts";
 
 function isWindows(): boolean {
   if (isDeno()) return Deno.build.os === "windows";
@@ -82,14 +80,7 @@ async function loadWasiModuleWithFallback(
   } catch (hostError) {
     // An explicit WASI choice must fail loudly: silently serving Emscripten
     // masks backend-specific bugs (taglib-3o4). Auto mode keeps the fallback.
-    if (options.forceWasmType === "wasi") {
-      throw new ModuleLoadError(
-        `WASI backend failed to load: ${errorMessage(hostError)}. ` +
-          `forceWasmType is "wasi", so the Emscripten fallback was not attempted`,
-        "wasi",
-        hostError,
-      );
-    }
+    if (options.forceWasmType === "wasi") throw startupError(hostError);
     if (runtime.environment === "node-wasi" && !supportsExnref()) {
       const g = globalThis as { process?: { versions?: { node?: string } } };
       const nodeVersion = g.process?.versions?.node ?? "";
@@ -110,49 +101,4 @@ async function loadWasiModuleWithFallback(
     module: await loadEmscriptenModule(options),
     actualWasmType: "emscripten",
   };
-}
-
-async function loadEmscriptenModule(
-  options: UnifiedLoaderOptions,
-): Promise<TagLibModule> {
-  try {
-    let createModule: (config?: unknown) => Promise<TagLibModule>;
-
-    try {
-      const module = await import("../../../build/taglib-wrapper.js");
-      createModule = module.default as (
-        config?: unknown,
-      ) => Promise<TagLibModule>;
-    } catch {
-      try {
-        // dist/ is gitignored (absent in CI), so this import is untyped there;
-        // the build/ twin above is typed by its committed .d.ts (taglib-c9b
-        // lint gate). The whole-result cast types the const and the member
-        // access in one step.
-        const module = (await import("../../../dist/taglib-wrapper.js")) as {
-          default: (config?: unknown) => Promise<TagLibModule>;
-        };
-        createModule = module.default;
-      } catch {
-        throw new ModuleLoadError(
-          "Could not load Emscripten module from build or dist",
-          "emscripten",
-        );
-      }
-    }
-
-    const moduleConfig = configureEmscriptenModule(
-      options,
-      () => new URL("../../../build/taglib-web.wasm", import.meta.url),
-    );
-
-    const module = await createModule(moduleConfig);
-    return module;
-  } catch (error) {
-    throw new ModuleLoadError(
-      `Failed to load Emscripten module: ${errorMessage(error)}`,
-      "emscripten",
-      error,
-    );
-  }
 }

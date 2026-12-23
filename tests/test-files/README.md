@@ -20,8 +20,16 @@ test-files/
 ├── wv/            # WavPack lossless audio
 ├── tta/           # TrueAudio lossless audio
 ├── wma/           # Windows Media Audio (ASF container)
+├── mod/           # ProTracker module regression fixture
 └── README.md      # This file
 ```
+
+### File-selection fixtures
+
+`mod/mod-id3-title.mod`, `ogg/vorbis-opushead-comment.ogg`, and
+`oga/legacy-ogg-flac.oga` cover content-first native file-class selection,
+Ogg codec identification, and legacy Ogg FLAC; regenerate them with
+`pnpm exec tsx tests/test-files/_gen/make-thin8-fixtures.ts`.
 
 ### Codec-identity fixtures
 
@@ -55,7 +63,7 @@ writes the APIC type as 0 ("Other"), which the test pins.
 side of a differing string `©gen` ("Rock & Roll"), dropped (`omit`, the control
 that proves `©gen` parses on its own), or left as the only genre (`only`, the
 fallback arm). Whichever atom TagLib parses first wins, which is the fidelity
-loss `src/capi/taglib_mp4_genre.h` resolves; all four are consumed by
+loss `src/capi/taglib_mp4_ilst.h` resolves; all four are consumed by
 `tests/mp4-genre-precedence.test.ts`. Generate them with the committed
 reproducer — never by hand:
 
@@ -74,19 +82,20 @@ by `tests/media-ranges.test.ts` — except `mp3/large-1_2MiB.mp3`, which
 data (`lib/taglib/tests/data/{bladeenc.mp3,empty1s.aac,ape-id3v1.mp3}`) as the
 oracle for frame boundaries.
 
-| Fixture                                 | Layout                                                                                                                                                                                                       |
-| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `mp3/tags-only.mp3`                     | 148 bytes: a 20-byte ID3v2 tag plus the 128-byte ID3v1 block and no audio frames — the walk must fall back                                                                                                   |
-| `flac/flac-prepended-id3v2.flac`        | `flac/kiss-snippet.flac` behind an ID3v2.4 tag                                                                                                                                                               |
-| `flac/flac-prepended-id3v2-footer.flac` | the same stream behind an ID3v2.4 tag with the v2.4 footer: header flag `0x10` plus the ten footer bytes the size field does not count                                                                       |
-| `flac/flac-appended-id3v1.flac`         | `flac/kiss-snippet.flac` followed by the 128-byte ID3v1 block                                                                                                                                                |
-| `flac/flac-appended-ape.flac`           | the same stream followed by a headerless APEv2 tag: the 32-byte footer alone, size field 32, header-present bit clear                                                                                        |
-| `flac/flac-both-tags.flac`              | the same stream followed by both trailing tag kinds, the ID3v1 block outermost                                                                                                                               |
-| `mp4/synth-multi-mdat.mp4`              | 176 bytes, seven atoms: `ftyp` (24), `free` (16), `mdat` (32 contents), a 64-bit-size `mdat` (24 contents), an empty `mdat` (8), `moov` (24), `mdat` (16 contents) — three payload ranges, at 48, 96 and 160 |
-| `wav/synth-plain.wav`                   | 4140 bytes: `fmt` (16) then `data` (4096) — the untagged half of the matched pair, so its payload is at 44                                                                                                   |
-| `wav/synth-tags-before-data.wav`        | 4184 bytes: the same 4096-byte payload behind `LIST` (18) and `id3` (10) chunks — the payload is at 88                                                                                                       |
-| `wav/synth-multi-data.wav`              | 84 bytes: `fmt` (16) then an EMPTY `data` (0), `data` (16) and `data` (8) — two payload ranges, at 52 and 76, with the empty chunk first                                                                     |
-| `mp3/large-1_2MiB.mp3`                  | 1180510 bytes: `mp3/kiss-snippet.mp3` with its 1044-byte last frame (at 84182) repeated 1049 times, then the 128-byte ID3v1 block — the one fixture a `File` input is spliced for                            |
+| Fixture                                 | Layout                                                                                                                                                                                                                                                                            |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mp3/tags-only.mp3`                     | 148 bytes: a 20-byte ID3v2 tag plus the 128-byte ID3v1 block and no audio frames — the walk must fall back                                                                                                                                                                        |
+| `flac/flac-prepended-id3v2.flac`        | `flac/kiss-snippet.flac` behind an ID3v2.4 tag                                                                                                                                                                                                                                    |
+| `flac/flac-prepended-id3v2-footer.flac` | the same stream behind an ID3v2.4 tag with the v2.4 footer: header flag `0x10` plus the ten footer bytes the size field does not count                                                                                                                                            |
+| `flac/flac-appended-id3v1.flac`         | `flac/kiss-snippet.flac` followed by the 128-byte ID3v1 block                                                                                                                                                                                                                     |
+| `flac/flac-appended-ape.flac`           | the same stream followed by a headerless APEv2 tag: the 32-byte footer alone, size field 32, header-present bit clear                                                                                                                                                             |
+| `flac/flac-both-tags.flac`              | the same stream followed by both trailing tag kinds, the ID3v1 block outermost                                                                                                                                                                                                    |
+| `mp4/synth-multi-mdat.mp4`              | 176 bytes, seven atoms: `ftyp` (24), `free` (16), `mdat` (32 contents), a 64-bit-size `mdat` (24 contents), an empty `mdat` (8), `moov` (24), `mdat` (16 contents) — three payload ranges, at 48, 96 and 160                                                                      |
+| `mp4/fragmented.m4a`                    | 3 s of a sine tone in three fragments that state where their audio starts, and an index (`mfra`): `ffmpeg -f lavfi -i sine=440:duration=3 -ac 1 -b:a 32k -c:a aac -fflags +bitexact -flags:a +bitexact -movflags +frag_keyframe+empty_moov -frag_duration 1000000 fragmented.m4a` |
+| `wav/synth-plain.wav`                   | 4140 bytes: `fmt` (16) then `data` (4096) — the untagged half of the matched pair, so its payload is at 44                                                                                                                                                                        |
+| `wav/synth-tags-before-data.wav`        | 4184 bytes: the same 4096-byte payload behind `LIST` (18) and `id3` (10) chunks — the payload is at 88                                                                                                                                                                            |
+| `wav/synth-multi-data.wav`              | 84 bytes: `fmt` (16) then an EMPTY `data` (0), `data` (16) and `data` (8) — two payload ranges, at 52 and 76, with the empty chunk first                                                                                                                                          |
+| `mp3/large-1_2MiB.mp3`                  | 1180510 bytes: `mp3/kiss-snippet.mp3` with its 1044-byte last frame (at 84182) repeated 1049 times, then the 128-byte ID3v1 block — the one fixture a `File` input is spliced for                                                                                                 |
 
 The last one is not a hand-laid byte string, so it has its own mode:
 `python3 tests/test-files/_gen/make-media-range-fixtures.py --large` builds only

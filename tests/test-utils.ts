@@ -139,7 +139,7 @@ export async function createTestFileWithMetadata(
   const { applyTags } = await import("../src/simple/index.ts");
 
   const buffer = await readFileData(TEST_FILES[format]);
-  return await applyTags(buffer, tags);
+  return (await applyTags(buffer, tags)).bytes;
 }
 
 // Helper to measure operation time

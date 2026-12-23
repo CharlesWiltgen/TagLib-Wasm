@@ -15,8 +15,6 @@ import {
   addPicture,
   applyTags,
   clearPictures,
-  InvalidFormatError,
-  isInvalidFormatError,
   isTagLibError,
   type Picture,
   readMetadata,
@@ -171,10 +169,12 @@ describe("write roundtrip", () => {
   it("should persist tag changes through write/read cycle", async () => {
     const mp3Buffer = await readFile(FIXTURE_PATH.mp3);
 
-    const modified = await applyTags(new Uint8Array(mp3Buffer), {
-      title: "Modified Title",
-      artist: "Modified Artist",
-    });
+    const modified = (
+      await applyTags(new Uint8Array(mp3Buffer), {
+        title: "Modified Title",
+        artist: "Modified Artist",
+      })
+    ).bytes;
 
     const tags = await readTags(new Uint8Array(modified));
     expect(tags.title).toEqual(["Modified Title"]);
@@ -343,7 +343,7 @@ describe("Picture API", () => {
 // ---------------------------------------------------------------------------
 
 describe("error handling", () => {
-  it("should throw InvalidFormatError for corrupted data", async () => {
+  it("should throw INVALID_FORMAT for corrupted data", async () => {
     const taglib = await TagLib.initialize();
     const garbage = new Uint8Array(50).fill(0x00);
 
@@ -351,9 +351,7 @@ describe("error handling", () => {
       await taglib.open(garbage);
       throw new Error("Expected taglib.open() to throw");
     } catch (error) {
-      expect(error).toBeInstanceOf(InvalidFormatError);
-      expect(isInvalidFormatError(error)).toBe(true);
-      expect(isTagLibError(error)).toBe(true);
+      expect(isTagLibError(error, "INVALID_FORMAT")).toBe(true);
     }
   });
 
@@ -366,7 +364,7 @@ describe("error handling", () => {
     }
   });
 
-  it("should include buffer size in InvalidFormatError", async () => {
+  it("should include buffer size in INVALID_FORMAT", async () => {
     const taglib = await TagLib.initialize();
     const garbage = new Uint8Array(200).fill(0x00);
 
@@ -374,9 +372,9 @@ describe("error handling", () => {
       await taglib.open(garbage);
       throw new Error("Expected taglib.open() to throw");
     } catch (error) {
-      expect(error).toBeInstanceOf(InvalidFormatError);
-      const formatError = error as InstanceType<typeof InvalidFormatError>;
-      expect(formatError.bufferSize).toBe(200);
+      expect(
+        isTagLibError(error, "INVALID_FORMAT") && error.details.bufferSize,
+      ).toBe(200);
     }
   });
 });
@@ -432,9 +430,9 @@ describe("readMetadata", () => {
 // ---------------------------------------------------------------------------
 
 describe("path-mode partial reads", () => {
-  // tags-only.mp3 (148 B) takes the head-probe path: readPartialFileData with a
-  // zero footer. Bun used to reject it with our own EnvironmentError because
-  // createBunIO had no readPartial.
+  // tags-only.mp3 (148 B) takes the head-probe path: a partial descriptor read
+  // with a zero footer. Bun used to reject it with our own ENVIRONMENT error
+  // because createBunIO had no readPartial.
   it("reads a tags-only file by path", async () => {
     const path = resolve(TEST_FILES_DIR, "mp3/tags-only.mp3");
     const tags = await readTags(path);
@@ -466,9 +464,12 @@ describe("Bun provider readPartial", () => {
 
     const spliced = await io.readPartial!(path, 4096, 128);
 
-    expect(spliced.byteLength).toBe(4096 + 128);
-    expect(spliced.subarray(0, 4096)).toEqual(full.subarray(0, 4096));
-    expect(spliced.subarray(4096)).toEqual(full.subarray(full.length - 128));
+    expect(spliced.fileSize).toBe(full.length);
+    expect(spliced.data.byteLength).toBe(4096 + 128);
+    expect(spliced.data.subarray(0, 4096)).toEqual(full.subarray(0, 4096));
+    expect(spliced.data.subarray(4096)).toEqual(
+      full.subarray(full.length - 128),
+    );
   });
 
   it("returns the whole file when the two windows overlap", async () => {
@@ -482,6 +483,7 @@ describe("Bun provider readPartial", () => {
     // the case cannot fail (review finding).
     const whole = await io.readPartial!(path, 100, 100);
 
-    expect(whole).toEqual(full);
+    expect(whole.fileSize).toBe(full.length);
+    expect(whole.data).toEqual(full);
   });
 });

@@ -3,6 +3,7 @@
  */
 
 import type { Tag } from "../simple/index.ts";
+import { resolveAbsolutePath } from "../utils/file.ts";
 import { writeFileData } from "../utils/write.ts";
 import { scanFolder } from "./scan-operations.ts";
 import type {
@@ -73,6 +74,9 @@ export async function exportFolderMetadata(
   outputPath: string,
   options?: FolderScanOptions,
 ): Promise<void> {
+  // Bind the destination before awaiting the scan; keep the caller's folder
+  // spelling in the exported JSON.
+  const boundOutput = resolveAbsolutePath(outputPath);
   const result = await scanFolder(folderPath, options);
 
   const okItems = result.items.filter((item) => item.status === "ok");
@@ -91,5 +95,5 @@ export async function exportFolderMetadata(
   };
 
   const jsonBytes = new TextEncoder().encode(JSON.stringify(data, null, 2));
-  await writeFileData(outputPath, jsonBytes);
+  await writeFileData(boundOutput, jsonBytes);
 }

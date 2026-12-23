@@ -5,94 +5,50 @@
  * filesystem syscalls instead of loading entire files into memory.
  */
 
-import { describe, expect, it } from "vite-plus/test";
-import { copyFile, rm } from "node:fs/promises";
-import { expectDefined } from "./_assert-helpers.ts";
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+import { describe, expect, it, vi } from "vite-plus/test";
+import {
+  chmod,
+  copyFile,
+  readFile,
+  rm,
+  truncate,
+  writeFile,
+} from "node:fs/promises";
+import {
+  expectDefined,
+  expectRejects,
+  expectThrows,
+} from "./_assert-helpers.ts";
 import { resolve } from "node:path";
 import { TagLib } from "../src/index.ts";
 import { applyTagsToFile, readTags } from "../src/simple.ts";
-import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
-import {
-  readTagsFromWasmPath,
-  writeTagsToWasmPath,
-} from "../src/runtime/wasi-adapter/wasm-io.ts";
 import { supportsExnref } from "../src/runtime/detector.ts";
-import type { ExtendedTag } from "../src/types.ts";
 
 const TEST_FILES_DIR = resolve("tests/test-files");
-const WASM_PATH = resolve("build/taglib-wasi.wasm");
 const WASI_AVAILABLE = supportsExnref();
+const latin1 = new TextDecoder("latin1");
+
+/** Append a v1.0 ID3v1 block (30-byte comment, no track byte). */
+function withId3v1Comment30(bytes: Uint8Array): Uint8Array {
+  let body = bytes;
+  if (
+    body.length >= 128 &&
+    latin1.decode(body.subarray(body.length - 128, body.length - 125)) === "TAG"
+  ) {
+    body = body.subarray(0, body.length - 128);
+  }
+  const tag = new Uint8Array(128);
+  tag.set(new TextEncoder().encode("TAG"), 0);
+  tag.set(new TextEncoder().encode("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123"), 97);
+  const out = new Uint8Array(body.length + tag.length);
+  out.set(body);
+  out.set(tag, body.length);
+  return out;
+}
 
 describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
-  describe("readTagsFromWasmPath", () => {
-    it("reads tags from MP3 via path", async () => {
-      using wasi = await loadWasiHost({
-        wasmPath: WASM_PATH,
-        preopens: { "/test": TEST_FILES_DIR },
-      });
-      const result = readTagsFromWasmPath(wasi, "/test/mp3/kiss-snippet.mp3");
-      expectDefined(result);
-      expect(result.length > 0).toStrictEqual(true);
-    });
-
-    it("reads tags from M4A via path", async () => {
-      using wasi = await loadWasiHost({
-        wasmPath: WASM_PATH,
-        preopens: { "/test": TEST_FILES_DIR },
-      });
-      const result = readTagsFromWasmPath(wasi, "/test/mp4/kiss-snippet.m4a");
-      expectDefined(result);
-    });
-
-    it("throws on nonexistent file", async () => {
-      using wasi = await loadWasiHost({
-        wasmPath: WASM_PATH,
-        preopens: { "/test": TEST_FILES_DIR },
-      });
-      let threw = false;
-      try {
-        readTagsFromWasmPath(wasi, "/test/nonexistent.mp3");
-      } catch (e) {
-        threw = true;
-        expect(
-          (e as Error).message.includes("/test/nonexistent.mp3"),
-        ).toStrictEqual(true);
-      }
-      expect(threw).toStrictEqual(true);
-    });
-  });
-
-  describe("writeTagsToWasmPath", () => {
-    it("writes tags and re-reads via path", async () => {
-      const tmpPath = resolve(TEST_FILES_DIR, "../path-write-test.mp3");
-      try {
-        await copyFile(
-          resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3"),
-          tmpPath,
-        );
-        using wasi = await loadWasiHost({
-          wasmPath: WASM_PATH,
-          preopens: { "/tmp": resolve(TEST_FILES_DIR, "..") },
-        });
-
-        const tags: ExtendedTag = {
-          title: ["Written Via Path"],
-          artist: ["WASI Test"],
-        };
-        writeTagsToWasmPath(wasi, "/tmp/path-write-test.mp3", tags);
-
-        const result = readTagsFromWasmPath(wasi, "/tmp/path-write-test.mp3");
-        expectDefined(result);
-      } finally {
-        try {
-          await rm(tmpPath);
-        } catch {
-          /* cleanup */
-        }
-      }
-    });
-  });
-
   describe("TagLib.open path mode", () => {
     it("opens file by path and reads tags", async () => {
       const taglib = await TagLib.initialize();
@@ -110,6 +66,24 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       expect(file.tag().title).toStrictEqual("Kiss");
     });
 
+    it("opens an M4A file by path", async () => {
+      const taglib = await TagLib.initialize();
+      using file = await taglib.open(
+        resolve(TEST_FILES_DIR, "mp4/kiss-snippet.m4a"),
+      );
+      expect(file.tag().title).toStrictEqual("Kiss");
+    });
+
+    it("rejects a nonexistent path with the path in the message", async () => {
+      const taglib = await TagLib.initialize();
+      const missing = resolve(TEST_FILES_DIR, "mp3/does-not-exist.mp3");
+      await expectRejects(
+        () => taglib.open(missing),
+        "FILE_NOT_FOUND",
+        missing,
+      );
+    });
+
     it("returns correct audio properties", async () => {
       const taglib = await TagLib.initialize();
       const mp3Path = resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
@@ -119,6 +93,96 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
       expectDefined(props.duration);
       expectDefined(props.bitrate);
       expectDefined(props.sampleRate);
+    });
+
+    // The footer is read from the file while that is written, and the 30-byte v1.0
+    // comment keeps its last two bytes (taglib_id3v1_render.h).
+    it("save() keeps a v1.0 comment of a file opened by path", async () => {
+      const tmpPath = resolve(TEST_FILES_DIR, "../path-save-comment.mp3");
+      const taglib = await TagLib.initialize();
+      try {
+        await writeFile(
+          tmpPath,
+          withId3v1Comment30(
+            new Uint8Array(
+              await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+            ),
+          ),
+        );
+        const file = await taglib.open(tmpPath);
+        try {
+          file.tag().setTitle("Must Persist");
+          file.save();
+        } finally {
+          file.dispose();
+        }
+        const saved = new Uint8Array(await readFile(tmpPath));
+        const footer = saved.subarray(saved.length - 128);
+        expect(latin1.decode(footer.subarray(0, 3))).toStrictEqual("TAG");
+        expect(
+          latin1.decode(footer.subarray(97, 97 + 30)),
+          "all 30 comment bytes",
+        ).toStrictEqual("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123");
+        const reopened = await taglib.open(tmpPath);
+        try {
+          expect(reopened.tag().title).toStrictEqual("Must Persist");
+        } finally {
+          reopened.dispose();
+        }
+      } finally {
+        await rm(tmpPath, { force: true });
+      }
+    });
+
+    it("save() keeps a path-opened leading-APEv2 MP3 valid after reparse", async () => {
+      const tmpPath = resolve(TEST_FILES_DIR, "../path-save-leading-apev2.mp3");
+      const enc = new TextEncoder();
+      const raw = new Uint8Array(
+        await readFile(resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3")),
+      );
+      const tagSize = (raw[6] << 21) | (raw[7] << 14) | (raw[8] << 7) | raw[9];
+      let audio = raw.subarray(10 + tagSize);
+      if (
+        latin1.decode(
+          audio.subarray(audio.length - 128, audio.length - 125),
+        ) === "TAG"
+      ) {
+        audio = audio.subarray(0, audio.length - 128);
+      }
+      const body = new Uint8Array(4096);
+      const item = new Uint8Array(8 + 5 + 1 + body.length);
+      item.set(enc.encode("Title"), 8);
+      item.set(body, 14);
+      const header = new Uint8Array(32);
+      header.set(enc.encode("APETAGEX"), 0);
+      const view = new DataView(header.buffer);
+      view.setUint32(12, item.length + 32, true);
+      view.setUint32(20, 0x80000000, true);
+      const front = new Uint8Array(header.length + item.length + header.length);
+      front.set(header, 0);
+      front.set(item, header.length);
+      front.set(header, header.length + item.length);
+      await writeFile(tmpPath, new Uint8Array([...front, ...audio]));
+      try {
+        const taglib = await TagLib.initialize();
+        {
+          using file = await taglib.open(tmpPath);
+          file.setProperty("composer", "Edited");
+          expect(file.save({ id3v1: "keep" })).toStrictEqual(true);
+        }
+        const saved = new Uint8Array(await readFile(tmpPath));
+        expect(
+          Buffer.from(saved).includes(Buffer.from(front)),
+          "leading APEv2 block retained",
+        ).toStrictEqual(true);
+        {
+          using file = await taglib.open(tmpPath);
+          expect(file.isValid(), "reopened MP3 valid").toStrictEqual(true);
+          expect(file.getFormat()).toStrictEqual("MP3");
+        }
+      } finally {
+        await rm(tmpPath, { force: true });
+      }
     });
 
     it("save() writes in-place for path-opened files", async () => {
@@ -178,5 +242,33 @@ describe.skipIf(!WASI_AVAILABLE)("WASI path-based I/O", () => {
         }
       }
     });
+  });
+
+  it("a read that fails is told by the call it fails, and by no other", async () => {
+    const tl = await TagLib.initialize({ forceWasmType: "wasi" });
+    const path = resolve(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
+    using file = await tl.open(path, { partial: false });
+    file.setProperty("title", "First");
+    const eio = Object.assign(new Error("EIO: i/o error, read"), {
+      code: "EIO",
+    });
+    const read = vi.spyOn(fs, "readSync").mockImplementation(() => {
+      throw eio;
+    });
+    syncBuiltinESMExports();
+    try {
+      const error = expectThrows(
+        () => file.setRatings([{ rating: 0.5 }]),
+        "IO_FAILED",
+      );
+      expect(error.cause).toBe(eio);
+    } finally {
+      read.mockRestore();
+      syncBuiltinESMExports();
+    }
+    await expectRejects(
+      () => tl.open(new Uint8Array(3000).fill(5)),
+      "INVALID_FORMAT",
+    );
   });
 });

@@ -3,11 +3,68 @@
  * (ESM and CJS), including Electron main processes. See taglib-0b5 / GH #24.
  */
 
+/** Node's JS realpathSync plus the native (realpath(3)) implementation. */
+type NodeRealpathSync = ((path: string) => string) & {
+  native?: (path: string) => string;
+};
+
 /** Structural subset of node:fs used by taglib-wasm's sync call sites. */
 export type NodeFsLike = {
-  statSync: (path: string) => unknown;
+  statSync: (path: string, options?: unknown) => unknown;
   readFileSync: (path: string) => Uint8Array;
+  realpathSync?: NodeRealpathSync;
+  /** Present on every real node:fs; optional so shape checks stay minimal. */
+  writeFileSync?: (path: string, data: Uint8Array) => void;
+  renameSync?: (oldPath: string, newPath: string) => void;
+  linkSync?: (existingPath: string, newPath: string) => void;
+  unlinkSync?: (path: string) => void;
 };
+
+/**
+ * Resolve a path with the filesystem's own traversal, never Node's lexical JS
+ * implementation (which collapses `..` before walking symlinks on some
+ * versions and on Bun).
+ */
+export function nodeRealpathSync(
+  fs: NodeFsLike,
+  path: string,
+): string | undefined {
+  const realpath = fs.realpathSync;
+  if (typeof realpath !== "function") return undefined;
+  return typeof realpath.native === "function"
+    ? realpath.native(path)
+    : realpath(path);
+}
+
+type NodeFsOpening = {
+  openSync(path: string, flags: string): number;
+  fstatSync(fd: number): { isDirectory(): boolean };
+  closeSync(fd: number): void;
+};
+
+/** Open a file. Windows opens a folder like one, so that is refused here as elsewhere. */
+export function openNodeFd(
+  fs: NodeFsOpening,
+  path: string,
+  flags: string,
+): number {
+  const fd = fs.openSync(path, flags);
+  try {
+    if (fs.fstatSync(fd).isDirectory()) {
+      throw Object.assign(new Error(`EISDIR: is a directory, open '${path}'`), {
+        code: "EISDIR",
+      });
+    }
+    return fd;
+  } catch (error) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // The first error is the one to tell.
+    }
+    throw error;
+  }
+}
 
 type ProcessLike = {
   getBuiltinModule?: (id: string) => unknown;

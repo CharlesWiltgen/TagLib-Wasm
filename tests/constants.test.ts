@@ -82,7 +82,8 @@ describe("constants", () => {
       const id3v2Mapping = rgTrackGain.mappings.id3v2;
       if (typeof id3v2Mapping === "object") {
         expect(id3v2Mapping.frame).toStrictEqual("TXXX");
-        expect(id3v2Mapping.description).toStrictEqual("ReplayGain_Track_Gain");
+        // TagLib's spelling (tests/format-mappings-drift.test.ts measures it).
+        expect(id3v2Mapping.description).toStrictEqual("REPLAYGAIN_TRACK_GAIN");
       }
     }
   });
