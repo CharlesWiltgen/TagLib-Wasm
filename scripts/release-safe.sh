@@ -449,7 +449,7 @@ unwrap_release_notes() {
 }
 
 # Refuse a release without notes, and one whose install notice does not fit it:
-# README.md and AGENTS.md are frozen into the published package.
+# these files are frozen into the published package.
 check_release_text() {
     local version=$1 file has_notice wants_notice=no
     [[ "$version" == *-* ]] && wants_notice=yes
@@ -460,7 +460,7 @@ check_release_text() {
         exit 1
     fi
 
-    for file in README.md AGENTS.md; do
+    for file in README.md AGENTS.md docs/guide/migrating-to-3.md; do
         has_notice=no
         grep -q 'taglib-wasm@beta' "$file" && has_notice=yes
         if [ "$has_notice" != "$wants_notice" ]; then

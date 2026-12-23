@@ -6,11 +6,28 @@ paths are the same as in 2.x.
 
 ## Checklist
 
-1. Install 3.0, run the TypeScript compiler, and fix what it finds with the first table.
-2. Search the code for each row of the second table. The compiler reports nothing new there:
+> **Beta:** 3.0.0 is not out yet. Until then, use `taglib-wasm@beta` in place of
+> `taglib-wasm@3`, or `jsr:@charlesw/taglib-wasm@^3.0.0-beta.1`.
+
+1. Run your tests on 2.x and note the result, so that you can tell old failures from new ones.
+2. Install 3.0 with `npm install taglib-wasm@3`, `pnpm add taglib-wasm@3` or
+   `bun add taglib-wasm@3`. In Deno, import `npm:taglib-wasm@3` or
+   `jsr:@charlesw/taglib-wasm@3`. Node.js must be 24.23.0 or later. Deno can refuse a version
+   that is less than a day old: `--minimum-dependency-age=0` allows it.
+3. Run the TypeScript compiler, and fix what it finds with the first table.
+4. Search the code for each row of the second table. The compiler reports nothing new there:
    the code still compiles, or it got past the types with `any` or a cast. In plain
    JavaScript, search for the rows of both tables.
-3. Run the tests, and look at tests that compare error texts or whole files.
+5. Run the tests, and look at tests that compare error texts or whole files.
+6. Try it on **copies** of real music files, in every format that you use: read the tags, edit
+   them, replace a cover, and check that the files still play.
+
+If something behaves differently and is not on this page, please
+[open an issue](https://github.com/CharlesWiltgen/TagLib-Wasm/issues) with the smallest code
+that shows it, the file format, the runtime and its version, and what 2.x did.
+
+For coding agents, [AGENTS.md](https://github.com/CharlesWiltgen/TagLib-Wasm/blob/main/AGENTS.md)
+has the 3.0 API, recipes and common mistakes in one file. It is in the npm package of 3.0.0, too.
 
 | The compiler finds                                                                                | Change to                                                                         |
 | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
