@@ -65,6 +65,7 @@ has the 3.0 API, recipes and common mistakes in one file. It is in the npm packa
 | `scanFolder()` without `extensions`                                                | [Expect more files](#smaller-changes-at-run-time)                                                       |
 | `"COMMENT:ITUNNORM"` or `"COMMENT:ITUNSMPB"` from `properties()`                   | [`appleSoundCheck`, `appleGaplessInfo`](#smaller-changes-at-run-time)                                   |
 | `wasmUrl` with `@latest` or another version in it                                  | [The exact version that you installed](#smaller-changes-at-run-time)                                    |
+| `setProperties()` with the map of another file                                     | [Expect fields of the audio to be left out](#smaller-changes-at-run-time)                               |
 | `ITRK`, `involvedPeople` or `producer` from `PROPERTIES` or `FormatMappings`       | [The new names](#smaller-changes-at-run-time)                                                           |
 
 The rest of this page explains each change, first what the compiler finds, then what behaves
@@ -356,6 +357,12 @@ it. So a file can show an artist or a cover that 2.x did not. See
 - **`wasmUrl`** – The Wasm file must be of the release that you installed, such as
   `taglib-wasm@3.0.0`. The code of 2.x does not start with the Wasm file of 3.0, so with
   `@latest` in the address a site on 2.x stops when 3.0.0 comes out, before you upgrade it.
+- **`copy.setProperties(source.properties())`** – It leaves what `copy` says about its own
+  audio, such as `appleGaplessInfo`, and returns the names of those fields. In 2.x, it wrote
+  the values of the source, with which players can cut the sound of a newly encoded file.
+  The `properties` of `writeTagsBatch()` work the same. `setProperty()`, `setMP4FreeformItems()`
+  and `setId3v2Frames()` write what you give them. So if you copy with those, leave out the
+  [fields of the audio](https://charleswiltgen.github.io/TagLib-Wasm/api/#applytags).
 - **`clearTags()`** – It leaves what the file says about its own audio, such as the data for
   gapless playback.
 - **`PROPERTIES` and `FormatMappings`** – The track number of a WAV is `IPRT`, no longer `ITRK`.

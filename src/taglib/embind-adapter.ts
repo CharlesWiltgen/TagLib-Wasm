@@ -14,18 +14,18 @@ import type {
   RawPicture,
   WasmFileHandle,
 } from "../wasm.ts";
-import type {
-  PropertyInput,
-  PropertyWriteOptions,
-  RawMP4FreeformItem,
-} from "../types/tags.ts";
+import type { PropertyInput, RawMP4FreeformItem } from "../types/tags.ts";
 import {
   ID3V1_SAVE_MODES,
   ID3V1_UPDATE,
   type SaveOptions,
 } from "../types/save-options.ts";
 import { isMutationMethod, refusableArgument } from "./partial-edits.ts";
-import { runPropertyEdit, runTagRemoval } from "./property-merge.ts";
+import {
+  type PropertyEditOptions,
+  runPropertyEdit,
+  runTagRemoval,
+} from "./property-merge.ts";
 import { freeformAtomEdits } from "./mp4-atom-writes.ts";
 import type {
   AudioCodec,
@@ -163,7 +163,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   // with the same C++ (src/capi/taglib_property_patch_decode.h).
   const applyPropertyPatch = (
     update: PropertyInput,
-    options?: PropertyWriteOptions,
+    options?: PropertyEditOptions,
   ): string[] => {
     const outcome = runPropertyEdit(
       update,
@@ -225,7 +225,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     },
     setProperties(
       update: PropertyInput,
-      options?: PropertyWriteOptions,
+      options?: PropertyEditOptions,
     ): string[] {
       return applyPropertyPatch(update, options);
     },

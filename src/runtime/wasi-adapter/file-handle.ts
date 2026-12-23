@@ -10,11 +10,7 @@ import type {
   RawPicture,
   RawSynchronizedLyrics,
 } from "../../wasm.ts";
-import type {
-  PropertyInput,
-  PropertyWriteOptions,
-  RawMP4FreeformItem,
-} from "../../types/tags.ts";
+import type { PropertyInput, RawMP4FreeformItem } from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { FileIdentity } from "../../utils/file-identity.ts";
 import type { FileContent } from "../../utils/publish.ts";
@@ -57,7 +53,11 @@ import {
   setLiveProperties,
   stripLiveId3Tags,
 } from "./live-io.ts";
-import { runPropertyEdit, runTagRemoval } from "../../taglib/property-merge.ts";
+import {
+  type PropertyEditOptions,
+  runPropertyEdit,
+  runTagRemoval,
+} from "../../taglib/property-merge.ts";
 
 const encoder = new TextEncoder();
 
@@ -201,7 +201,7 @@ export class WasiFileHandle implements FileHandle {
 
   setProperties(
     properties: PropertyInput,
-    options?: PropertyWriteOptions,
+    options?: PropertyEditOptions,
   ): string[] {
     this.checkNotDestroyed();
     // A failed apply can leave part of the edit applied, so the cached

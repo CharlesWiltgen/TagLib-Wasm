@@ -123,31 +123,31 @@ These are the well-known property names defined in TagLib's PropertyMap
 
 ### Additional Metadata
 
-| Property Name      | Description                              |
-| ------------------ | ---------------------------------------- |
-| `ISRC`             | International Standard Recording Code    |
-| `ASIN`             | Amazon Standard Identification Number    |
-| `BPM`              | Beats per minute                         |
-| `COPYRIGHT`        | Copyright notice                         |
-| `ENCODEDBY`        | Person/software that encoded the file    |
-| `MOOD`             | Track mood                               |
-| `MEDIA`            | Original media type                      |
-| `LABEL`            | Record label                             |
-| `CATALOGNUMBER`    | Label catalog number                     |
-| `BARCODE`          | Release barcode (UPC/EAN)                |
-| `RELEASECOUNTRY`   | Country of release                       |
-| `RELEASESTATUS`    | Release status (official, bootleg, etc.) |
-| `RELEASETYPE`      | Release type (album, single, EP, etc.)   |
-| `LANGUAGE`         | Language of lyrics/content               |
-| `WORK`             | Larger work (e.g., "Symphony No. 5")     |
-| `MOVEMENTNAME`     | Movement name within a work              |
-| `MOVEMENTNUMBER`   | Movement number/index                    |
-| `LENGTH`           | Track length in milliseconds             |
-| `COMPILATION`      | Part of a compilation (1 = yes, 0 = no)  |
-| `ORIGINALALBUM`    | Original album name                      |
-| `ORIGINALARTIST`   | Original artist name                     |
-| `ORIGINALLYRICIST` | Original lyricist                        |
-| `OWNER`            | File owner/purchaser                     |
+| Property Name      | Description                                                                                      |
+| ------------------ | ------------------------------------------------------------------------------------------------ |
+| `ISRC`             | International Standard Recording Code                                                            |
+| `ASIN`             | Amazon Standard Identification Number                                                            |
+| `BPM`              | Beats per minute                                                                                 |
+| `COPYRIGHT`        | Copyright notice                                                                                 |
+| `ENCODEDBY`        | Person/software that encoded the file                                                            |
+| `MOOD`             | Track mood                                                                                       |
+| `MEDIA`            | Original media type                                                                              |
+| `LABEL`            | Record label                                                                                     |
+| `CATALOGNUMBER`    | Label catalog number                                                                             |
+| `BARCODE`          | Release barcode (UPC/EAN)                                                                        |
+| `RELEASECOUNTRY`   | Country of release                                                                               |
+| `RELEASESTATUS`    | Release status (official, bootleg, etc.)                                                         |
+| `RELEASETYPE`      | Release type (album, single, EP, etc.)                                                           |
+| `LANGUAGE`         | Language of lyrics/content                                                                       |
+| `WORK`             | Larger work (e.g., "Symphony No. 5")                                                             |
+| `MOVEMENTNAME`     | Movement name within a work                                                                      |
+| `MOVEMENTNUMBER`   | Movement number/index                                                                            |
+| `LENGTH`           | Track length in milliseconds. Only `setProperty()` writes it, not a map: it belongs to the audio |
+| `COMPILATION`      | Part of a compilation (1 = yes, 0 = no)                                                          |
+| `ORIGINALALBUM`    | Original album name                                                                              |
+| `ORIGINALARTIST`   | Original artist name                                                                             |
+| `ORIGINALLYRICIST` | Original lyricist                                                                                |
+| `OWNER`            | File owner/purchaser                                                                             |
 
 ### MusicBrainz Identifiers
 

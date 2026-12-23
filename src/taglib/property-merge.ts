@@ -21,6 +21,8 @@ import { propertyNotStored, taglibError } from "../errors/base.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodeMessagePack } from "../msgpack/encoder.ts";
 import type { PropertyInput, PropertyWriteOptions } from "../types/tags.ts";
+import { sameValue } from "../utils/same-value.ts";
+import { INTRINSIC_PROPERTIES } from "../utils/tag-mapping-shared.ts";
 import { assertStorableString } from "./string-input.ts";
 
 /** Reject a property key the native stores cannot represent safely. */
@@ -73,7 +75,18 @@ export type NativePropertyPatch = {
   edits: Record<string, NativePropertyValue>;
   /** Write nothing when a key would be reported as not stored. */
   strict?: true;
+  /** Write nothing: only report. */
+  check?: true;
 };
+
+/** @internal What a handle takes: `leave` has the fields that the map does not write. */
+export type PropertyEditOptions = PropertyWriteOptions & {
+  leave?: readonly string[];
+};
+
+/** Why setProperties() leaves a field of INTRINSIC_PROPERTIES. */
+export const OF_OTHER_AUDIO =
+  "a map does not bring what a file says about its own audio, setProperty() writes it";
 
 /** What the C++ code did with a patch (src/capi/taglib_property_patch.h). */
 type NativePropertyOutcome = { changed: boolean; notStored: string[] };
@@ -184,24 +197,35 @@ export function toNativePropertyPatch(
  *
  * `notStored` has the keys no tag of the file holds in full, as the caller wrote
  * them and in that order. In strict mode the edit throws for one, unwritten.
+ * A field in `leave` is not written and counts as one of them.
  */
 export function runPropertyEdit(
   update: PropertyInput,
-  options: PropertyWriteOptions | undefined,
+  options: PropertyEditOptions | undefined,
   format: () => string,
   run: (patch: Uint8Array) => Uint8Array,
 ): NativePropertyOutcome {
   const fields = settledFields(update);
   const strict = options?.strict === true;
-  const { changed, notStored } = decodeMessagePack<NativePropertyOutcome>(
-    run(encodeMessagePack(nativePatch(fields, strict))),
+  const left = new Set(options?.leave);
+  const patch = nativePatch(
+    new Map([...fields].filter(([field]) => !left.has(field))),
+    strict,
   );
-  const refused = new Set(notStored);
+  if (strict && left.size > 0) patch.check = true;
+  const { changed, notStored } = decodeMessagePack<NativePropertyOutcome>(
+    run(encodeMessagePack(patch)),
+  );
+  const refused = new Set([...left, ...notStored]);
   const keys = [...fields]
     .filter(([field]) => refused.has(field))
     .map(([, { key }]) => key);
   if (strict && keys.length > 0) {
-    throw propertyNotStored(keys, format());
+    throw propertyNotStored(
+      keys,
+      format(),
+      left.size > 0 ? [OF_OTHER_AUDIO] : [],
+    );
   }
   return { changed, notStored: keys };
 }
@@ -227,6 +251,25 @@ export function runTagRemoval(
     );
   }
   return changed;
+}
+
+/**
+ * The fields of `update` that state what another file says about its own audio: such a value
+ * is wrong here, so a map does not bring it. One that this file has already is no such
+ * value, an empty one removes the field, and setProperty() names a field on purpose.
+ */
+export function fieldsOfOtherAudio(
+  update: PropertyInput,
+  native: () => Readonly<Record<string, readonly string[]>>,
+): string[] {
+  return [...settledFields(update)]
+    .filter(
+      ([field, { values }]) =>
+        values.length > 0 &&
+        INTRINSIC_PROPERTIES.includes(field) &&
+        !sameValue(values, propertyValuesFor(native(), field)),
+    )
+    .map(([field]) => field);
 }
 
 /**

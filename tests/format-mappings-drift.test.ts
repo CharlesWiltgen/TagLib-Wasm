@@ -142,7 +142,7 @@ async function writeAlone(
 ) {
   const taglib = await TagLib.initialize({ forceWasmType: backend });
   const file = await taglib.open((await fixture(path)).slice());
-  file.setProperties({ [key]: [value] });
+  file.setProperty(key, value);
   expect(file.save(), `${backend}: save after writing ${key}`).toBe(true);
   return { file, saved: file.getFileBuffer() };
 }

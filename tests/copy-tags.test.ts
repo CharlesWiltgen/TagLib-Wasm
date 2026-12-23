@@ -117,9 +117,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
       ];
       const own = async (path: string, name: string, rating: number) => {
         using file = await tl.open(new Uint8Array(await readFile(path)));
-        file.setProperties(
-          Object.fromEntries(names.map((key) => [key, [name]])),
-        );
+        for (const key of names) file.setProperty(key, name);
         file.setRating(rating);
         file.save();
         return file.getFileBuffer();
@@ -128,6 +126,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
       for (const target of [flac, ogg, m4a, mp3]) {
         const before = await own(target, "target", 1);
         using old = await tl.open(before);
+        expect(old.getProperty("appleGaplessInfo")).toStrictEqual(["target"]);
         const { bytes, notStored } = await applyTags(before, tags);
         using file = await tl.open(bytes);
         const values = names.map((key) => file.getProperty(key));
@@ -192,8 +191,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
         const names = AUDIO_DATA[format];
         const saying = async (value: string) => {
           using file = await tl.open(new Uint8Array(await readFile(path)));
-          const given = Object.fromEntries(names.map((n) => [n, [value]]));
-          file.setProperties({ ...given, title: [value] }, { strict: true });
+          for (const name of [...names, "title"]) file.setProperty(name, value);
           file.save();
           return file.getFileBuffer();
         };

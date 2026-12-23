@@ -898,7 +898,8 @@ function writeTagsBatch(
 ```
 
 Each item with the status `ok` has `data.notStored`: the fields that this file
-cannot hold, typed ones first. With `{ strict: true }`, such a file is left as it
+cannot hold, typed ones first, and those of `properties` that
+[belong to the audio of another file](#setproperties). With `{ strict: true }`, such a file is left as it
 is, and its item is an error with the code `PROPERTY_NOT_STORED`.
 
 Each update is applied in one save through TagLib's `PropertyMap`
@@ -1578,6 +1579,13 @@ two titles, is written that far, and returned too. The list is empty when everyt
 is stored.
 A removal is never in it. `setProperty()` and `tag()` do not report this.
 
+What a file says about its own audio, such as `appleGaplessInfo`, belongs to that audio:
+with the value of another file, players can cut the sound. So a map does not
+write the fields in the [table of `applyTags()`](#applytags). The file keeps what it has,
+and the list names each field for which the map has another value, so
+`copy.setProperties(source.properties())` is safe for audio that was encoded anew. To write
+such a value, name the field: `file.setProperty("appleGaplessInfo", value)`.
+
 ```typescript
 const notStored = file.setProperties({ artist: ["Ann"], bpm: ["70000"] });
 if (notStored.length > 0) console.warn("Not in the file:", notStored);
@@ -2163,7 +2171,8 @@ its usual spelling. Use the exact-atom methods for an atom name of your own.
 
 Read every MP4 freeform (`----:mean:name`) item with its AtomDataType and raw
 value. This is the lossless path for binary freeform atoms (for example an
-Acoustid fingerprint) that `properties()` would coerce to text.
+Acoustid fingerprint) that `properties()` would coerce to text. The list has `iTunSMPB`,
+the gapless information, too: leave it out when you write the list to other audio.
 
 ```typescript
 getMP4FreeformItems(): MP4FreeformItem[]
@@ -2318,7 +2327,7 @@ call `removeProperty()` first.
 file.setProperty("appleSoundCheck", iTunNORM); // volume
 file.getProperty("appleSoundCheck"); // string[] | undefined
 
-file.setProperty("appleGaplessInfo", iTunSMPB); // silence to skip
+file.setProperty("appleGaplessInfo", iTunSMPB); // silence to skip, for this audio only
 file.getProperty("appleGaplessInfo"); // string[] | undefined
 ```
 

@@ -13,7 +13,7 @@ import {
   remapKeysFromTagLib,
 } from "../constants/properties.ts";
 import { isWriteBack } from "../utils/same-value.ts";
-import { propertyValuesFor } from "./property-merge.ts";
+import { fieldsOfOtherAudio, propertyValuesFor } from "./property-merge.ts";
 import { invalidArgument } from "../errors/argument-error.ts";
 import { taglibError } from "../errors/base.ts";
 import type { MutableTag } from "./mutable-tag.ts";
@@ -112,7 +112,10 @@ export abstract class BaseAudioFileImpl {
   ): string[] {
     // Keys go through as the caller spelled them: toNativePropertyPatch
     // resolves them, and needs every spelling to settle one named twice.
-    return this.handle.setProperties(properties, options);
+    const leave = fieldsOfOtherAudio(properties, () =>
+      this.handle.getProperties(),
+    );
+    return this.handle.setProperties(properties, { ...options, leave });
   }
 
   getProperty(key: string): string[] | undefined {

@@ -888,6 +888,23 @@ a `TXXX` frame of 2.x where it is. `removeProperty()` before the write moves it.
 
 **Tests.** `tests/apple-comments.test.ts` and `tests/format-mappings-drift.test.ts`.
 
+## Copying properties brings what a file says about its own audio
+
+**TagLib.** `File::properties()` lists data about the audio beside the metadata: Apple's
+gapless information (`iTunSMPB`: the silence to skip, and the length of the audio), the
+speaker layout of a FLAC, the bit rate mode of a WMA, the undo data of mp3gain. So
+`b.setProperties(a.properties())` writes what is true for `a` to `b`. If `b` was encoded
+anew, players can cut it: Apple's decoder plays 2 of 10 seconds of an MP3 that has the
+`iTunSMPB` of a shorter one.
+
+**TagLib-Wasm.** `setProperties()` leaves these fields as the file has them, and returns the
+name of each for which the map has another value. With `{ strict: true }` it throws. The tag
+functions such as `applyTags()` do not write them either. `setProperty()` names one field, so
+it writes it. The list is `INTRINSIC_PROPERTIES`. Sound Check and ReplayGain are metadata, and
+are copied.
+
+**Tests.** `tests/copy-audio-facts.test.ts` and `tests/copy-tags.test.ts`.
+
 ## ID3v2: a save turns encrypted or grouped frames into ordinary text
 
 **TagLib.** TagLib cannot decrypt a frame, and it keeps a compressed frame it

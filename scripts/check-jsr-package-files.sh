@@ -17,10 +17,12 @@ cd "$ROOT"
 # this also runs in the publish job, where staged build artifacts make the tree
 # dirty; the assertions below are what make the check meaningful, not the
 # cleanliness of the tree.
+# Here-strings below, not pipes: grep -q stops at the match, and with pipefail a printf
+# that still writes then fails the pipeline, as if nothing had matched.
 DRYRUN="$(deno publish --dry-run --allow-dirty --allow-slow-types 2>&1 || true)"
-if printf '%s\n' "$DRYRUN" | grep -Eq '^(error|[A-Z]+[0-9]+ \[ERROR\])'; then
+if grep -Eq '^(error|[A-Z]+[0-9]+ \[ERROR\])' <<< "$DRYRUN"; then
   echo "::error::deno publish --dry-run failed:"
-  printf '%s\n' "$DRYRUN" | grep -E '^(error|[A-Z]+[0-9]+ \[ERROR\])' | head -5
+  grep -m 5 -E '^(error|[A-Z]+[0-9]+ \[ERROR\])' <<< "$DRYRUN"
   exit 1
 fi
 
@@ -60,7 +62,7 @@ for f in \
   src/index.ts src/simple.ts src/folder.ts src/disc-folder.ts src/web.ts src/rating.ts \
   build/taglib-web.wasm build/taglib-wrapper.js build/taglib-wrapper.d.ts \
   README.md LICENSE NOTICE legal/COPYING.LGPL; do
-  printf '%s\n' "$FILES" | grep -qxF "$f" || MISSING="$MISSING $f"
+  grep -qxF "$f" <<< "$FILES" || MISSING="$MISSING $f"
 done
 # build/taglib-wasi.wasm and dist/taglib-wrapper.js are build outputs
 # (gitignored): a bare checkout has neither, while the publish job stages both
@@ -69,11 +71,11 @@ done
 # have, and a staged tree must not silently drop them. jsr.json re-includes the
 # WASI binary after .gitignore with the same !-glob.
 if [ -f build/taglib-wasi.wasm ] &&
-  ! printf '%s\n' "$FILES" | grep -qxF "build/taglib-wasi.wasm"; then
+  ! grep -qxF "build/taglib-wasi.wasm" <<< "$FILES"; then
   MISSING="$MISSING build/taglib-wasi.wasm"
 fi
 if [ -f dist/taglib-wrapper.js ] &&
-  ! printf '%s\n' "$FILES" | grep -qxF "dist/taglib-wrapper.js"; then
+  ! grep -qxF "dist/taglib-wrapper.js" <<< "$FILES"; then
   MISSING="$MISSING dist/taglib-wrapper.js"
 fi
 if [ -n "$MISSING" ]; then

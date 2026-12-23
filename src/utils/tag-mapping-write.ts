@@ -21,9 +21,11 @@ import {
 } from "./tag-mapping-read.ts";
 import {
   fieldMeantBy,
+  INTRINSIC_PROPERTIES,
   type ResolvedField,
   resolveField,
 } from "./tag-mapping-shared.ts";
+import { OF_OTHER_AUDIO } from "../taglib/property-merge.ts";
 
 /** Typed fields, and raw properties that win over them. */
 export interface TagUpdate {
@@ -85,10 +87,16 @@ export function writeTagUpdate(
     const reasons = lost
       .filter(({ property }) => !refusedProperties.has(property))
       .map(reasonOf);
+    if (raw.some(([key]) => refused.has(key) && isOfTheAudio(key))) {
+      reasons.push(OF_OTHER_AUDIO);
+    }
     throw propertyNotStored(notStored, file.getFormat(), reasons);
   }
   return notStored;
 }
+
+const isOfTheAudio = (key: string): boolean =>
+  INTRINSIC_PROPERTIES.includes(canonicalPropertyKey(key));
 
 const inputOf = (fields: readonly GivenField[]): Partial<TagInput> =>
   Object.fromEntries(fields.map(({ field, value }) => [field, value]));

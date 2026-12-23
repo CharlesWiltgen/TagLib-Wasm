@@ -70,7 +70,10 @@ export interface AudioFile {
    * @returns The keys whose values no tag of the file holds, or none holds in
    *   full, as the map spells them; empty when everything is stored. A MOD file
    *   has no artist, and an MP4 file keeps the BPM it had when the new one is
-   *   70000. Everything else in the map is written.
+   *   70000. What a file says about its own audio, such as `appleGaplessInfo`, is
+   *   left as it is and returned when the map has another value, for a map read
+   *   from another file would make players cut the audio: {@link setProperty}
+   *   writes it. Everything else in the map is written.
    * @throws {TagLibError} With `{ strict: true }`, code `PROPERTY_NOT_STORED` when
    *   a key would be returned; then nothing is written.
    */
