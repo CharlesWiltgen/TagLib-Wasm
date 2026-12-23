@@ -35,7 +35,9 @@ has the 3.0 API, recipes and common mistakes in one file. It is in the npm packa
 | `InvalidFormatError`, `isFileOperationError()` and the other classes and guards                   | [`isTagLibError(error, "INVALID_FORMAT")`](#errors-have-codes-instead-of-classes) |
 | `error.code` compared with `"FILE_OPERATION"`, `"METADATA"`, `"MEMORY"` or `"UNSUPPORTED_FORMAT"` | [The new codes](#errors-have-codes-instead-of-classes)                            |
 | `error.bufferSize`, `error.format`                                                                | [`error.details`](#errors-have-codes-instead-of-classes)                          |
-| `new TagLibError(…)` in a test                                                                    | [`TagLibError.from(…)`](#errors-have-codes-instead-of-classes)                    |
+| `new TagLibError(…)` in a test                                                                    | [`TagLibError.from(…)`](#an-error-for-a-test)                                     |
+| `BatchResult<void>` for the result of `writeTagsBatch()`                                          | [`BatchResult<TagWriteResult>`](#smaller-changes-of-types)                        |
+| A plain `Error` in a `FolderScanItem` or a batch result that a test makes                         | [A `TagLibError`](#an-error-for-a-test)                                           |
 | `getProperty("compilation")` used as a boolean                                                    | [Compare the text with `"1"`](#smaller-changes-of-types)                          |
 | `appleGaplessInfo` in `applyTags()`                                                               | [`file.setProperty("appleGaplessInfo", value)`](#smaller-changes-of-types)        |
 | `id3v2Frames` of a tag                                                                            | [`file.getId3v2Frames()`](#smaller-changes-of-types)                              |
@@ -56,7 +58,8 @@ has the 3.0 API, recipes and common mistakes in one file. It is in the npm packa
 | `applyTags()` with `pictures`, `ratings` or `chapters`                             | [`setPictures()`, `setRatings()`, `setChapters()`](#applytags-writes-text-and-nothing-else)             |
 | `applyTags()` with `year: 0` or `track: 0`                                         | [Expect the field to be removed](#smaller-changes-at-run-time)                                          |
 | `tag().title ?? "none"`                                                            | [`tag().title \|\| "none"`](#smaller-changes-at-run-time)                                               |
-| `tag().artist` compared with one name                                              | [`getProperty("artist")`, a list](#smaller-changes-at-run-time)                                         |
+| `tag().artist`, `title`, `album`, `genre` or `comment` compared with one value     | [`getProperty("artist")`, a list](#smaller-changes-at-run-time)                                         |
+| A test that "changes" a file by writing the value it has                           | [Write another value](#save-never-returns-false)                                                        |
 | `ITRK`, `involvedPeople` or `producer` from `PROPERTIES` or `FormatMappings`       | [The new names](#smaller-changes-at-run-time)                                                           |
 
 The rest of this page explains each change, first what the compiler finds, then what behaves
@@ -136,8 +139,7 @@ These classes and their guards are gone:
 
 The codes `FILE_OPERATION`, `METADATA`, `UNSUPPORTED_FORMAT`, `MEMORY`, `WASM_MEMORY`,
 `MODULE_LOAD` and `WASI_HOST` are gone too. A `switch` over them needs the new ones. The
-message texts are new: compare codes, not texts. Do not construct a `TagLibError`. A test can
-make one with `TagLibError.from()`, from what `toJSON()` gives.
+message texts are new: compare codes, not texts.
 
 A call with a wrong kind of input, such as `applyTagsToFile(bytes)`, now gives
 `INVALID_ARGUMENT` and no longer `FILE_OPERATION`.
@@ -152,7 +154,32 @@ means "the file is missing", compare with `FILE_NOT_FOUND`.
 The type `TagLibErrorCode` and the page
 [Error handling](https://charleswiltgen.github.io/TagLib-Wasm/concepts/error-handling.html) list every code.
 
+### An error for a test
+
+Do not construct a `TagLibError`. `TagLibError.from()` makes one from what `toJSON()` gives. All
+five fields are needed, and `name` is always `"TagLibError"`:
+
+```typescript
+import { TagLibError } from "taglib-wasm";
+
+const error = TagLibError.from({
+  name: "TagLibError",
+  code: "FILE_NOT_FOUND",
+  category: "file",
+  message: "The file does not exist",
+  details: {},
+});
+const item = { status: "error", path: "song.mp3", error };
+```
+
+The errors in the results of `scanFolder()` and of the batch functions are typed as
+`TagLibError`, so a plain `Error` no longer fits there. Only `editTagsBatch()` can give an error
+of your own callback: its result is a `BatchResult<void, Error>`.
+
 ### Smaller changes of types
+
+- **`writeTagsBatch()`** – It resolves to a `BatchResult<TagWriteResult>`, no longer to a
+  `BatchResult<void>`: each `data` has `notStored`.
 
 - **`getProperty("compilation")`** – It is typed as `string[]`, no longer as `boolean[]`. The
   values were always text: compare with `"1"`.
@@ -224,6 +251,8 @@ if (picture === undefined) console.log("The song has no cover");
 
 It returns `true` or throws. Remove `if (!file.save())`, which still compiles, and catch the
 error where you handled `false`. A save without an edit leaves the file as it is.
+Setting a field to the value that it has is no edit either, so the file and its time of change
+stay the same.
 
 ### An MP3 save adds no ID3v1 tag
 
@@ -275,7 +304,10 @@ it. So a file can show an artist or a cover that 2.x did not. See
 
 - **A year over a full date** – `setYear(1999)` leaves the date `1999-05-06` alone. Another year
   replaces the date, as before.
-- **Several artists, on the WASI backend** – `tag().artist` gives `A / B`. In 2.x, it gave `A`.
+- **Several values, on the WASI backend** – `tag()` joins them: `tag().artist` gives `A / B`. In
+  2.x, it gave `A`. The same holds for `title`, `album`, `genre` and `comment`.
+- **`EXPLICIT` in a FLAC, Ogg or Opus file** – It keeps its name. In 2.x, writing `properties()`
+  back renamed it to `ITUNESADVISORY`, and up to 2.7.1 most other writes did, too.
 - **`save()` of a file opened by path, on the Emscripten backend** – It writes the file. In 2.x,
   it changed only the data in memory.
 - **The time of a save by path** – It waits until the disk has the data, which takes about 10
