@@ -17,7 +17,7 @@ async function processAlbum(albumPath: string) {
     .map((f) => join(albumPath, f))
     .sort(); // Lexicographic by path — track order comes from the tags
 
-  // Process all tracks in parallel (10-20x faster than sequential)
+  // Read several tracks at a time
   const result = await readMetadataBatch(audioFiles, {
     concurrency: 8, // Optimal for most systems
   });
@@ -27,21 +27,6 @@ async function processAlbum(albumPath: string) {
 
 const album = await processAlbum("/music/Pink Floyd - The Wall");
 ```
-
-## Performance Comparison
-
-Batch reading runs a bounded pool of workers over the file list, so wall-clock
-time tracks the slowest file instead of the sum of all of them. The speedup over
-reading tracks one at a time is consistently **10-20x**; the exact figure depends
-on disk speed, file count, and format. Measure your own album before tuning
-`concurrency`:
-
-| Method                          | Relative speed | Notes                                    |
-| ------------------------------- | -------------- | ---------------------------------------- |
-| Sequential `readTags()`         | 1x (baseline)  | one file at a time                       |
-| **Batch `readTagsBatch()`**     | **10-20x**     | tags only                                |
-| **Batch `readMetadataBatch()`** | **10-20x**     | tags, properties, and cover-art presence |
-| Folder API `scanFolder()`       | ~10x           | recursive walk, fixed concurrency of 4   |
 
 ## Complete Album Analysis
 

@@ -40,7 +40,7 @@ await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
 ### Choosing an API
 
 - **One file?** → Simple API: `readTags()`, `applyTagsToFile()`
-- **Many files?** → Simple API: `readTagsBatch(files, { concurrency: 8 })` (10-20x faster)
+- **Many files?** → Simple API: `readTagsBatch(files, { concurrency: 8 })`
 - **Scan directory?** → Folder API: `scanFolder("/music", { recursive: true })`
 - **PropertyMap / MusicBrainz / ReplayGain?** → Full API
 - **Cover art?** → Simple API: `readCoverArt()`, `applyCoverArt()`
@@ -107,7 +107,7 @@ const { bytes } = await applyTags("song.mp3", { title: "New" }); // The modified
 // file, and with strict that file's item is the error.
 const buf2 = await applyCoverArt("song.mp3", imgData, "image/jpeg");
 
-// Batch (10-20x faster than sequential)
+// Batch: concurrency, progress, one result per file
 const results = await readTagsBatch(files, { concurrency: 8 });
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
 // Batch writes: same BatchOptions contract (concurrency, continueOnError,
@@ -521,8 +521,8 @@ import { isTagLibError, TagLibError } from "taglib-wasm";
 
 The barrel is tree-shaken to leaf granularity by esbuild, rollup, vite, and
 webpack — importing `TagLib` does not pull in the Folder or Web API, and
-`index` vs `simple` is not a size lever (both are ~80 KB in a browser bundle,
-~144 KB in a Node bundle). `./folder` is Node-only in a browser build (it walks
+`index` vs `simple` is not a size lever (both are ~157 KB in a browser bundle,
+~202 KB in a Node bundle). `./folder` is Node-only in a browser build (it walks
 a filesystem; a loud build error is the contract); `./web` has its own `browser`
 condition and builds there, resolving `taglib-web.wasm` alone. The browser
 entries (`index.browser.ts`, `simple.browser.ts`, `web.browser.ts`) must export

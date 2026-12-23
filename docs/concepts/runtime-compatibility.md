@@ -127,14 +127,13 @@ export default {
 TagLib-Wasm includes two WebAssembly implementations and automatically selects
 the optimal one for your environment:
 
-| Environment            | Implementation | Reason                                                                 |
-| ---------------------- | -------------- | ---------------------------------------------------------------------- |
-| **Node.js 24 LTS**     | WASI           | Add `--experimental-wasm-exnref` for WASI; auto-fallback to Emscripten |
-| **Node.js 25+**        | WASI           | Native filesystem, exnref supported natively                           |
-| **Bun**                | WASI           | Native filesystem via node:fs provider                                 |
-| **Deno**               | WASI           | Native filesystem, best performance                                    |
-| **Browsers**           | Emscripten     | Required for web compatibility                                         |
-| **Cloudflare Workers** | Emscripten     | WASI not available                                                     |
+| Environment            | Implementation | Reason                                 |
+| ---------------------- | -------------- | -------------------------------------- |
+| **Node.js 24.23+**     | WASI           | Native filesystem                      |
+| **Bun**                | WASI           | Native filesystem via node:fs provider |
+| **Deno**               | WASI           | Native filesystem, best performance    |
+| **Browsers**           | Emscripten     | Required for web compatibility         |
+| **Cloudflare Workers** | Emscripten     | WASI not available                     |
 
 ### Checking the Active Implementation
 
@@ -247,9 +246,7 @@ pnpm test
 #### Node.js
 
 - Requires Node.js 24.23.0 or higher (the Node 24 LTS release)
-- Node.js 24 LTS: add `--experimental-wasm-exnref` for optimal WASI performance
-  (auto-falls back to Emscripten with a warning if omitted)
-- Node.js 25+: WASI works natively, no flag needed
+- WASI works without any flag
 - Requires TypeScript loader for direct .ts execution
 
 #### Bun

@@ -95,12 +95,20 @@ fallthrough = true
 
 ### 4. Deploy
 
+The `nodejs_compat` flag is not needed, and does no harm.
+
 ```bash
 wrangler deploy
 
 # Test locally
 wrangler dev
 ```
+
+## Use the full API
+
+`TagLib.initialize({ wasmModule })` is the only way to start TagLib-Wasm in a Worker. The functions
+of the Simple API, such as `readTags()` and `applyTags()`, load the Wasm file themselves, which a
+Worker does not allow: they throw `INITIALIZATION`.
 
 ## Why the static module import
 

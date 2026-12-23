@@ -677,8 +677,7 @@ function setBufferMode(enabled: boolean): void;
 
 The Simple API includes high-performance batch processing functions for
 efficiently handling multiple files. These functions reuse a single TagLib
-instance and support configurable concurrency, providing 10-20x performance
-improvements over sequential processing.
+instance and support configurable concurrency.
 
 #### BatchOptions
 
@@ -837,14 +836,6 @@ for (const item of result.items) {
   }
 }
 ```
-
-#### Performance Comparison
-
-For 19 audio files:
-
-- Sequential processing: ~90 seconds (4.7s per file)
-- Batch with concurrency=4: ~8 seconds (11x faster)
-- Batch with concurrency=8: ~5 seconds (18x faster)
 
 ## Folder API
 

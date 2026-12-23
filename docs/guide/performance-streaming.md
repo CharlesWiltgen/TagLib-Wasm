@@ -106,12 +106,12 @@ needs the whole Wasm binary in memory before compiling begins.
 
 | Loading Method  | Source     | Streaming Used | What streaming buys                                  |
 | --------------- | ---------- | -------------- | ---------------------------------------------------- |
-| CDN URL         | network    | ✅ Yes         | the ~700 KB download is compiled as it arrives       |
+| CDN URL         | network    | ✅ Yes         | the 1 MB download is compiled as it arrives          |
 | Local File      | filesystem | ❌ No          | nothing — the file is read, then compiled            |
 | Embedded Binary | app binary | ❌ No          | nothing — the bytes are in the binary, then compiled |
 | ArrayBuffer     | caller     | ❌ No          | nothing — you already hold the bytes                 |
 
-Startup time depends on the machine, the ~700 KB Wasm download, and network
+Startup time depends on the machine, the 1 MB Wasm download, and network
 latency, so measure instead of extrapolating: run the `console.time` block above
 twice, once cold (empty HTTP cache) and once warm, on your target hardware and
 connection.

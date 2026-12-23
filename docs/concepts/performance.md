@@ -5,28 +5,23 @@ TagLib-Wasm.
 
 ## 🚀 Quick Performance Wins
 
-### Use Batch Processing (10-20x Faster)
-
-Batch processing speeds up multi-file work more than any other change:
+### Use Batch Processing
 
 ```typescript
-// ❌ SLOW: Sequential processing (~90 seconds for 19 files)
-for (const file of files) {
-  const tags = await readTags(file);
-}
-
-// ✅ FAST: Batch processing (~5 seconds for 19 files - 18x faster!)
 const results = await readTagsBatch(files, { concurrency: 8 });
 ```
 
-### Performance at a Glance
+Measured on an SSD with Node.js, for files opened by path:
 
-| Task                      | Method                | Performance         | Best For           |
-| ------------------------- | --------------------- | ------------------- | ------------------ |
-| Process album (20 tracks) | `readMetadataBatch()` | ~5s (20x faster)    | Complete metadata  |
-| Read tags from 100 files  | `readTagsBatch()`     | ~25s (19x faster)   | Tags only          |
-| Scan music library        | `scanFolder()`        | 2-4s per 1000 files | Directory scanning |
-| Single file               | `readTags()`          | 2-5ms               | One-off operations |
+| Task                      | Method              | Time                       |
+| ------------------------- | ------------------- | -------------------------- |
+| Read the tags of one file | `readTags()`        | 0.3 to 0.9 ms              |
+| Read the tags of many     | `readTagsBatch()`   | the same, or up to 3x less |
+| Scan 300 files            | `scanFolder()`      | about 0.1 s                |
+| Change the tags of a file | `applyTagsToFile()` | about 10 ms                |
+
+The size of the audio hardly matters, because only the tags are read. A write waits until the
+disk has the data. The first call also loads the Wasm file.
 
 ### Optimal Settings by System
 
@@ -457,8 +452,7 @@ class SmartTagger {
 ### Using Simple API Batch Functions (Recommended)
 
 The Simple API provides optimized batch processing functions that automatically
-handle concurrency and resource management, delivering **10-20x performance
-improvements** over sequential processing:
+handle concurrency and resource management:
 
 ```typescript
 import {
@@ -467,7 +461,7 @@ import {
   readTagsBatch,
 } from "taglib-wasm/simple";
 
-// Read tags from multiple files efficiently (10-20x faster)
+// Read tags from multiple files
 const result = await readTagsBatch(files, {
   concurrency: 8, // Optimal for most systems
   onProgress: (processed, total) => {
@@ -480,21 +474,7 @@ const metadata = await readMetadataBatch(files, { concurrency: 8 });
 
 // Read just audio properties efficiently
 const properties = await readPropertiesBatch(files, { concurrency: 8 });
-
-// Real-world performance measurements:
-// - Sequential: ~90 seconds for 19 files
-// - readTagsBatch (concurrency=8): ~5 seconds (18x faster!)
-// - readMetadataBatch (concurrency=8): ~6 seconds (15x faster!)
 ```
-
-### Performance Comparison Table
-
-| Operation      | Sequential | Batch (c=8) | Batch (c=16) | Speedup |
-| -------------- | ---------- | ----------- | ------------ | ------- |
-| 19 files tags  | ~90s       | **~5s**     | **~3s**      | 18-30x  |
-| 100 files tags | ~475s      | **~25s**    | **~15s**     | 19-32x  |
-| 20 track album | ~100s      | **~5s**     | **~3s**      | 20-33x  |
-| Full metadata  | ~120s      | **~6s**     | **~4s**      | 20-30x  |
 
 ### Concurrency Tuning Guide
 
@@ -554,7 +534,7 @@ async function processAlbum(albumPath: string) {
     .map((f) => join(albumPath, f))
     .sort(); // Ensure track order
 
-  // Process all tracks in parallel (10-20x faster)
+  // Read several tracks at a time
   const result = await readMetadataBatch(audioFiles, {
     concurrency: 8,
   });
@@ -596,7 +576,6 @@ async function processAlbum(albumPath: string) {
   return albumData;
 }
 
-// Process a 20-track album in ~5 seconds instead of ~100 seconds!
 const album = await processAlbum("/music/Pink Floyd - The Wall");
 ```
 
@@ -1002,12 +981,11 @@ profiler.report();
 
 ### 🎯 Performance Checklist
 
-1. **Use Batch APIs** - 10-20x speedup for multiple files
+1. **Use Batch APIs** - Concurrency, progress and one result per file
 2. **Set Optimal Concurrency** - Default 8, tune based on system
-3. **Enable Worker Pool** - 4x speedup for complex operations
-4. **Initialize Once** - Reuse TagLib instance
-5. **Choose Right API** - Simple API for most use cases
-6. **Profile First** - Measure before optimizing
+3. **Initialize Once** - Reuse TagLib instance
+4. **Choose Right API** - Simple API for most use cases
+5. **Profile First** - Measure before optimizing
 
 ### 📊 Performance Decision Tree
 
@@ -1027,7 +1005,6 @@ Processing multiple files?
 #### Fast Album Processing
 
 ```typescript
-// Process a 20-track album in ~5 seconds (vs ~100 seconds sequential)
 import { readMetadataBatch } from "taglib-wasm/simple";
 
 async function analyzeAlbum(albumPath: string) {
@@ -1059,7 +1036,6 @@ async function analyzeAlbum(albumPath: string) {
 #### Optimal Library Scanning
 
 ```typescript
-// Scan 10,000 files in ~50 seconds (vs ~14 hours sequential)
 import { scanFolder } from "taglib-wasm";
 
 async function scanMusicLibrary(rootPath: string) {

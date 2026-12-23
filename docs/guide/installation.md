@@ -48,23 +48,17 @@ packaged module and Wrangler compiles it at upload. See the
 
 **Requirements:** Node.js v24.23.0 or higher (the Node 24 LTS line)
 
-TagLib-Wasm works out of the box on Node.js — the library automatically falls
-back to the Emscripten backend if WASI isn't available, and logs a warning that
-names the `--experimental-wasm-exnref` flag. Adding that flag (Node.js 24 LTS)
-gets you the WASI backend and its faster path-based I/O. Node.js 25+ supports
-exnref natively with no flag needed.
-
-Bun and Deno work without any flags.
+Node.js, Bun and Deno use the WASI backend without any flag.
 
 #### Running TypeScript
 
 ```bash
 # Option 1: Node's built-in TypeScript support (native since v23.6)
-node --experimental-wasm-exnref your-script.ts
+node your-script.ts
 
 # Option 2: TypeScript loader (recommended)
 npm install --save-dev tsx
-node --experimental-wasm-exnref --import tsx your-script.ts
+node --import tsx your-script.ts
 ```
 
 #### JavaScript (no extra tooling)
@@ -152,19 +146,15 @@ missing export (`TS2305`). The pure helpers that do run in a browser
 
 ### Bundler Interop
 
-`dist/taglib-wrapper.js`, the Emscripten glue, contains a dynamic
-`import("module")` that browser targets have no builtin for, so two bundlers
-need one line each: esbuild `--external:module`, and webpack
-`externals: { module: "module" }` (webpack `target: "web"` alone fails on it).
-Rollup needs nothing extra, and vite externalizes it for the browser with a
-warning.
+esbuild, Vite and webpack need no settings. Rollup needs
+`nodeResolve({ browser: true, exportConditions: ["browser", "default"] })` for a browser.
 
 ## Import Paths
 
 | Import                    | Exports                                                                                   | Where it runs                                                                                                                                                                                                     |
 | ------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `taglib-wasm`             | The barrel: Full API, Folder API, ratings, chapters, `bwf`, `groupAlbums`                 | Any runtime, resolving the `browser` condition — in a browser build the filesystem exports (`scanFolder`, `findDuplicates`, …) are absent, which is a compile error naming the export rather than a bundler error |
-| `taglib-wasm/simple`      | Simple API: `readTags`, `applyTagsToFile`, batch reads/writes, cover art, media checksums | Any runtime, resolving the `browser` condition                                                                                                                                                                    |
+| `taglib-wasm/simple`      | Simple API: `readTags`, `applyTagsToFile`, batch reads/writes, cover art, media checksums | Any runtime except Cloudflare Workers, resolving the `browser` condition                                                                                                                                          |
 | `taglib-wasm/folder`      | The filesystem Folder API: `scanFolder`, `findDuplicates`, `exportFolderMetadata`         | Node.js / Bun / Deno only. The entry is non-browser by design (no `browser` condition), so a browser-targeted build fails loudly                                                                                  |
 | `taglib-wasm/disc-folder` | `groupAlbums`, `discFolderInfo` — pure functions over a scan result                       | Any runtime, browsers included (pure JavaScript)                                                                                                                                                                  |
 | `taglib-wasm/web`         | Browser media helpers: `pictureToDataURL`, `dataURLToPicture`, canvas and file helpers    | Any runtime; the `browser` condition resolves an Emscripten-only build that pulls `taglib-web.wasm` alone                                                                                                         |
@@ -173,11 +163,8 @@ warning.
 Import only the subpath you need. Importing the barrel does not pull in the
 Folder or Web API — on Node.js, Bun and Deno every bundler tree-shakes to leaf
 granularity (the pre-bundled browser entries do not shake to a leaf; the README
-section has the numbers). The measured per-entry bundle sizes, the
-export-condition rationale, and the exact esbuild/rollup/vite/webpack
-invocations behind these notes live in the repository README's
-[Bundle Size and Tree-Shaking](https://github.com/CharlesWiltgen/TagLib-Wasm#bundle-size-and-tree-shaking)
-section.
+section has the numbers). The README has the
+[bundle sizes](https://github.com/CharlesWiltgen/TagLib-Wasm#bundle-size-and-tree-shaking).
 
 ## Verification
 

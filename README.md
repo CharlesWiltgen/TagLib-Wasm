@@ -181,15 +181,11 @@ import { readMetadataBatch, readTagsBatch } from "taglib-wasm/simple";
 // Process multiple files in parallel
 const files = ["track01.mp3", "track02.mp3", /* ... */ "track20.mp3"];
 
-// Read just tags (18x faster than sequential)
+// Read just tags
 const tags = await readTagsBatch(files, { concurrency: 8 });
 
-// Read complete metadata including cover art detection (15x faster)
+// Read complete metadata including cover art detection
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
-
-// Real-world performance:
-// Sequential: ~100 seconds for 20 files
-// Batch: ~5 seconds for 20 files (20x speedup!)
 ```
 
 ### Full API
@@ -573,26 +569,18 @@ filename extension: open them by path, a browser `File`, or a `NamedAudioInput`
 carrying the extension, since an anonymous `Uint8Array`/`ArrayBuffer` has no
 tracker content detector. Content detection is TagLib's own and runs first, so a
 tracker whose bytes match another format's probe (for example a MOD titled
-`TTA1…`) opens as that probed format. One difference remains: on Emscripten,
-`audioProperties().containerFormat` and `.codec` still report `"unknown"` for
-the formats its sniffer cannot place (APE, DSF, DSDIFF, MPC, SHN, and the tracker
-modules) — their tags and remaining properties load.
+`TTA1…`) opens as that probed format.
 
 ## Performance and Best Practices
 
 ### Batch Processing for Multiple Files
 
-When processing multiple audio files, use the optimized batch APIs for better performance:
+Reading the tags of a file by path takes about a millisecond or less on Node.js.
+For many files, the batch functions add concurrency, progress and one result per file:
 
 ```typescript
 import { readMetadataBatch, readTagsBatch } from "taglib-wasm/simple";
 
-// Processing files one by one (can take 90+ seconds for 19 files)
-for (const file of files) {
-  const tags = await readTags(file); // Re-initializes for each file
-}
-
-// Batch processing (10-20x faster)
 const result = await readTagsBatch(files, {
   concurrency: 8, // Process 8 files in parallel
   onProgress: (processed, total) => {
@@ -603,12 +591,6 @@ const result = await readTagsBatch(files, {
 // Read complete metadata in one batch
 const metadata = await readMetadataBatch(files, { concurrency: 8 });
 ```
-
-**Performance comparison for 19 audio files:**
-
-- Sequential: ~90 seconds (4.7s per file)
-- Batch (concurrency=4): ~8 seconds (11x faster)
-- Batch (concurrency=8): ~5 seconds (18x faster)
 
 ### Smart Partial Loading
 
@@ -674,79 +656,29 @@ falls back to host-buffer I/O); see the
 
 ### Bundle Size and Tree-Shaking
 
-The barrel (`taglib-wasm`) pulls in only what you import: every bundler tested
-here tree-shakes to leaf granularity, so the Folder and Web APIs stay out unless
-you use them. Measured from a packed
-tarball of this repository's build (`npm pack` → `npm install <tarball>`),
-minified ES2022 ESM bundles on Node 24.21.0 with esbuild 0.28.2, rollup 4.63.3,
-vite 8.3.0 and webpack 5.111.1. Figures are minified JavaScript bytes — the
-~700 KB Wasm binary is loaded at runtime and is not part of the bundle in any
-scenario below.
+A one-file app that calls the function named, minified by esbuild, without the Wasm file:
 
-Each row is a one-file app whose whole body is that import plus the call the row
-names, keeping the imported function reachable (`globalThis.__app = { … }`).
-Where a build splits its output into several files, the figure is the total of
-every JavaScript chunk it emits. Exact invocations, so the table can be
-reproduced:
+| Import                                    | Browser bundle | Node.js bundle |
+| ----------------------------------------- | -------------- | -------------- |
+| `TagLib` from `taglib-wasm`               | 157 KB         | 202 KB         |
+| `getTagLib` from `taglib-wasm/simple`     | 156 KB         | 202 KB         |
+| `scanFolder` from `taglib-wasm/folder`    | –              | 205 KB         |
+| `pictureToDataURL` from `taglib-wasm/web` | 156 KB         | 0.2 KB         |
 
-- **esbuild 0.28.2** – `esbuild <app> --bundle --minify --format=esm
-  --target=es2022 --platform=browser --external:module` for the browser
-  column; the same with `--platform=node` and no `--external` for the Node
-  column. The `--external` matches the dynamic `import("module")` in
-  `dist/taglib-wrapper.js`. (`--external` takes a colon, not `=`.)
-- **rollup 4.63.3** – `input: <app>`, plugins `@rollup/plugin-node-resolve`
-  (`{ browser: true, exportConditions: ["browser", "default"] }` for the browser
-  column, default options for the Node column) and `@rollup/plugin-terser`,
-  output `{ format: "esm", inlineDynamicImports: true }`.
-- **vite 8.3.0** – A real app build: `index.html` plus a
-  `<script type="module">` pointing at the entry, `build.minify: "esbuild"`,
-  `target: "es2022"`. Vite builds for the browser; the figures below that name
-  the `node` condition instead add `resolve.conditions: ["node"]`.
-- **webpack 5.111.1** – The app package declares `"type": "module"`;
-  `mode: "production"`, `target: "web"`, `externals: { module: "module" }`,
-  `experiments: { topLevelAwait: true }` (the app calls the API at top level).
-  `target: "web"` alone fails on the `import("module")` inside
-  `dist/taglib-wrapper.js`.
+A browser bundle is 51 KB with gzip. The browser also loads `taglib-web.wasm`, which is
+1,034 KB, or 369 KB with gzip. Rollup, Vite and webpack give similar sizes.
 
-| Consumer app                          | esbuild (browser)¹ | rollup (browser)¹ | vite (app) | webpack (web)² | esbuild (Node)³ | rollup (Node)³ |
-| ------------------------------------- | ------------------ | ----------------- | ---------- | -------------- | --------------- | -------------- |
-| `taglib-wasm` — `TagLib.initialize()` | 84,983             | 82,248            | 87,962     | 85,889         | 152,363         | 141,705        |
-| `taglib-wasm/simple` — `getTagLib()`  | 84,705             | 82,511            | 87,696     | 86,713         | 153,370         | 142,088        |
-| `taglib-wasm/folder` — `scanFolder`⁴  | —                  | 145,454⁴          | 154,848⁴   | —              | 156,868         | 145,454        |
+- **Import what you need** – In a Node.js bundle, an import from `taglib-wasm` adds only what
+  you use. The browser entries are bundled in advance, so they cost about the same whatever
+  you import.
+- **No bundler settings** – esbuild, Vite and webpack need no options. Rollup needs
+  `nodeResolve({ browser: true, exportConditions: ["browser", "default"] })` for a browser.
+- **`taglib-wasm/folder` needs a file system** – A browser build of it stops with an error in
+  esbuild and webpack. Scan on a server and send the result. `groupAlbums` and
+  `discFolderInfo` from `taglib-wasm` or `taglib-wasm/disc-folder` run anywhere.
 
-¹ the `browser` `exports` condition. ² `target: "web"`. ³ the Node `exports`
-condition. ⁴ Node-only entry — see below.
-
-**`./folder` is Node-only.** The subpath declares no `browser` export condition
-because `scanFolder` and friends read and write a filesystem, so a
-browser-targeted build resolves the Node-oriented graph and fails: esbuild
-`--platform=browser` reports `Could not resolve "node:fs/promises"`, and webpack
-`target: "web"` fails with three errors (`node:buffer`, `node:fs/promises`,
-`node:fs`). That outcome is the design: a build error beats a stub that throws
-on the first call in production. If the same cells were reachable they would
-come from shimming Node builtins into a bundle that cannot work — which is
-exactly what vite and rollup did before the condition was declared. `./rating`
-and `./disc-folder` are pure JavaScript and build for either target. In a
-browser, scan on a server and post the result; the pure
-`groupAlbums` / `discFolderInfo` half is exported from `taglib-wasm` and
-`taglib-wasm/disc-folder` and runs anywhere.
-
-**`./web` builds for the browser.** It declares a `browser` condition, so a
-browser-targeted build resolves an Emscripten-only build of that entry and pulls
-**`taglib-web.wasm` alone** – Measured with the vite invocation above on
-`pictureToDataURL` from `taglib-wasm/web`: one 691,553-byte Wasm asset, where
-the vite build on the `node` condition instead emits both `taglib-web.wasm` and
-`taglib-wasi.wasm` (1,464,029 bytes of assets for a call that needs neither
-engine). The browser build is a pre-bundled file like `index.browser.js`, so it
-barely tree-shakes: that call is 86,179 bytes in the vite app build and 83,663
-under the esbuild browser column, against 205 bytes under esbuild's Node column —
-and importing any pure helper from the barrel costs ~85 KB there too. Rollup is
-the exception: it shakes the pre-bundled file down to 784 bytes, though still
-not to the 210-byte leaf its Node column reaches. That granularity is a property
-of the pre-bundled browser entries, not of this subpath.
-
-**TypeScript resolves the same condition.** A browser consumer gets the matching
-type surface only if TypeScript is told about it — in `tsconfig.json`:
+TypeScript reads the browser's types only if `tsconfig.json` names the condition. An import of
+`scanFolder` in browser code is then a compile error:
 
 ```json
 {
@@ -757,74 +689,18 @@ type surface only if TypeScript is told about it — in `tsconfig.json`:
 }
 ```
 
-With that condition, `dist/index.browser.d.ts` is the declaration file used, so
-`import { scanFolder } from "taglib-wasm"` is a compile error naming the missing
-export (`TS2305: Module '"taglib-wasm"' has no exported member 'scanFolder'`)
-instead of a bundler error — and importing `bwf`, `groupAlbums`,
-`discFolderInfo`, or any type (including `FolderScanResult`) compiles. Without
-`customConditions`, TypeScript reads the Node declarations from
-`dist/index.d.ts` while the bundler still ships `dist/index.browser.js`; that
-mismatch is what produced the original silent failure.
-
-**Bundler interop.** `dist/taglib-wrapper.js` — the Emscripten glue — contains a
-dynamic `import("module")`, and browser targets have no such builtin, so the
-two targets need one line each: esbuild `--external:module`, webpack
-`externals: { module: "module" }` (webpack `target: "web"` alone fails on it).
-Rollup needs nothing extra; vite externalizes it for the browser with a warning.
-The `browser` condition itself is resolved by default by esbuild
-(`--platform=browser`), vite, and webpack (`target: "web"`); rollup needs
-`nodeResolve({ browser: true, exportConditions: ["browser", "default"] })`.
-
-**The barrel is not a tax.** Adding an API to an import that already loads the
-engine costs only that API. Against the `taglib-wasm` row above (esbuild, Node
-column): adding `scanFolder` costs **4,386 bytes** and adding
-`pictureToDataURL` costs **187 bytes**, because neither drags in the rest of the
-Folder or Web module tree.
-
-**The browser barrel's export list is already paid for.** The browser entry is a
-pre-bundled file, so a consumer of the barrel downloads the whole file whatever
-it imports; adding the pure `bwf` / `groupAlbums` / `discFolderInfo` exports to
-that file's export list therefore costs nothing measurable. Bundling
-`import { TagLib }` against the entry with and without those three export names
-gives identical bytes under esbuild and rollup and only a few bytes more under
-vite. Nothing else moved: the Folder and Web APIs are still reached only when
-imported, and the Node entries are unchanged.
-
-**Entry-point choice is not a size lever.** `taglib-wasm` and
-`taglib-wasm/simple` differ by about a kilobyte either way — in a browser bundle
-`simple` is 278 bytes _smaller_, on Node 1,007 bytes _larger_, because
-`getTagLib()` reaches the full `TagLib` class through a dynamic import. Pick by
-API surface. The lever that does matter is the `browser` export condition: a
-browser-targeted bundle is ~85 KB where a Node-targeted one is ~152 KB.
-
-**`"sideEffects": false`** is set in `package.json`, so a bundler may drop any
-module whose exports go unused. Before that field, importers of the sub-entries
-paid ~17 KB for property-metadata tables that were kept only because module-level
-table building looked impure; those bundles are now a few hundred bytes or less.
-Measured on the **`node` condition** — esbuild `--platform=node`, rollup with
-default `node-resolve` options, and vite's app build with
-`resolve.conditions: ["node"]` — the combination under which all four apps build
-under every bundler:
-
-| Consumer app                                                   | esbuild off → on  | rollup off → on   | vite off → on     |
-| -------------------------------------------------------------- | ----------------- | ----------------- | ----------------- |
-| `import "taglib-wasm/web"` (uses nothing)                      | 17,224 → 0        | 16,428 → 1        | 17,328 → 711      |
-| `import "taglib-wasm/folder"` (uses nothing)                   | 17,428 → 0        | 16,479 → 1        | 17,669 → 711      |
-| `pictureToDataURL` from `taglib-wasm/web`                      | 17,428 → 205      | 16,637 → 210      | 17,540 → 923      |
-| `import { TagLib } from "taglib-wasm"`, referenced by `typeof` | 144,582 → 143,579 | 133,090 → 133,039 | 141,847 → 141,456 |
-
 ## Runtime Compatibility
 
 `taglib-wasm` works across all major JavaScript runtimes:
 
-| Runtime                | Status  | Installation              | Notes                                                                                                                                           |
-| ---------------------- | ------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Node.js**            | Full    | `npm install taglib-wasm` | TypeScript via tsx                                                                                                                              |
-| **Bun**                | Partial | `bun add taglib-wasm`     | Import + init verified; covered by `pnpm run test:bun` and the cross-runtime smoke                                                              |
-| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                               |
-| **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                |
-| **Cloudflare Workers** | Full    | `npm install taglib-wasm` | Buffer-based (Emscripten) with a statically imported `taglib-web.wasm`; no filesystem. See [Workers guide](docs/advanced/cloudflare-workers.md) |
-| **Electron**           | Node.js | `npm install taglib-wasm` | Main process; renderer via IPC                                                                                                                  |
+| Runtime                | Status  | Installation              | Notes                                                                                                                                                              |
+| ---------------------- | ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Node.js**            | Full    | `npm install taglib-wasm` | TypeScript via tsx                                                                                                                                                 |
+| **Bun**                | Partial | `bun add taglib-wasm`     | Import + init verified; covered by `pnpm run test:bun` and the cross-runtime smoke                                                                                 |
+| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                                                  |
+| **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                                   |
+| **Cloudflare Workers** | Full    | `npm install taglib-wasm` | Buffer-based (Emscripten) with a statically imported `taglib-web.wasm`; no filesystem, and no Simple API. See [Workers guide](docs/advanced/cloudflare-workers.md) |
+| **Electron**           | Node.js | `npm install taglib-wasm` | Main process; renderer via IPC                                                                                                                                     |
 
 ## Known Limitations
 

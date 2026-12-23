@@ -22,7 +22,7 @@ Changes save to disk without extra steps:
 // Read from path
 const tags = await readTags("song.mp3");
 
-// Write to disk (path in, void out)
+// Write to disk (path in, `{ notStored }` out)
 await applyTagsToFile("song.mp3", { title: "New Title" });
 
 // edit() with a path saves to disk and returns void
