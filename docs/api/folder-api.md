@@ -169,7 +169,8 @@ function writeTagsBatch(
 
 **Returns:** Promise with per-file `ok`/`error` items in input order plus
 `duration`. An `ok` item has `data.notStored`, the fields that this file cannot
-hold. Each file is changed where it is, as by
+hold, and `data.leftOut`, the
+[fields of the audio](./index.md#fields-of-the-audio) of another file. Each file is changed where it is, as by
 [`saveToFile()`](./index.md#savetofile). Abort is
 honored between files, never mid-save.
 

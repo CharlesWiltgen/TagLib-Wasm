@@ -736,7 +736,7 @@ describe("the four fields of the ASF content description", () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const file = await tl.open(source.slice());
       try {
-        expect(file.setProperties(edit)).toStrictEqual([]);
+        expect(file.setProperties(edit).notStored).toStrictEqual([]);
         expect(file.save()).toBe(true);
         return file.getFileBuffer();
       } finally {

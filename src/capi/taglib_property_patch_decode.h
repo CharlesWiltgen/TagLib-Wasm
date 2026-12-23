@@ -2,7 +2,7 @@
  * @fileoverview Decode a native property patch, and encode what it did, for both
  * bindings.
  *
- * A patch is MessagePack `{edits: {key: values, ...}, strict: boolean, check: boolean}`
+ * A patch is MessagePack `{edits: {key: values, ...}, strict: boolean}`
  * (src/taglib/property-merge.ts NativePropertyPatch, encoded by
  * src/msgpack/encoder.ts), and its outcome `{changed: boolean, notStored: [key,
  * ...]}`. The WASI export tl_live_set_properties and the Embind
@@ -168,15 +168,15 @@ inline tl_error_code read_patch_edits(
 }
 
 /*!
- * Decode a property patch, `{edits: {key: values, ...}, strict: boolean, check:
- * boolean}` (src/taglib/property-merge.ts NativePropertyPatch). `edits` is required and
+ * Decode a property patch, `{edits: {key: values, ...}, strict: boolean}`
+ * (src/taglib/property-merge.ts NativePropertyPatch). `edits` is required and
  * nothing else is accepted. This is the one decoder: both bindings pass it the
  * bytes src/msgpack/encoder.ts produces. Refused before the module has the
  * spellings table, without which an edit would leave other spellings behind.
  */
 inline tl_error_code decode_property_patch(
     const uint8_t* data, size_t len,
-    std::vector<taglib_wasm::PropertyEdit>& edits, bool& strict, bool& check) {
+    std::vector<taglib_wasm::PropertyEdit>& edits, bool& strict) {
     if (data == nullptr || len == 0 || property_spellings().empty()) {
         return TL_ERROR_INTERNAL;
     }
@@ -196,9 +196,6 @@ inline tl_error_code decode_property_patch(
             rc = read_patch_edits(reader, edits);
         } else if (field == "strict") {
             strict = mpack_expect_bool(&reader);
-            if (mpack_reader_error(&reader) != mpack_ok) rc = TL_ERROR_INTERNAL;
-        } else if (field == "check") {
-            check = mpack_expect_bool(&reader);
             if (mpack_reader_error(&reader) != mpack_ok) rc = TL_ERROR_INTERNAL;
         } else {
             rc = TL_ERROR_INTERNAL;
@@ -240,14 +237,12 @@ inline tl_error_code run_property_patch(TagLib::File* file, const uint8_t* data,
                                         size_t* outSize) {
     std::vector<PropertyEdit> edits;
     bool strict = false;
-    bool check = false;
-    if (const tl_error_code rc =
-            decode_property_patch(data, len, edits, strict, check);
+    if (const tl_error_code rc = decode_property_patch(data, len, edits, strict);
         rc != TL_SUCCESS) {
         return rc;
     }
-    return encode_property_outcome(apply_property_patch(file, edits, strict, check),
-                                   outBuf, outSize);
+    return encode_property_outcome(apply_property_patch(file, edits, strict), outBuf,
+                                   outSize);
 }
 
 /*!

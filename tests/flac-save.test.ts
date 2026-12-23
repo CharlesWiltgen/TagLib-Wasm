@@ -53,7 +53,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
     const edited = async (source: Uint8Array, edit: PropertyMap) => {
       const file = await open(source);
       const before = file.properties();
-      const notStored = file.setProperties(edit);
+      const { notStored } = file.setProperties(edit);
       file.save();
       const saved = await open(file.getFileBuffer().slice());
       const after = saved.properties();

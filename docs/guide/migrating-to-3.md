@@ -96,8 +96,10 @@ change too. `clearTags()`, `applyCoverArt()` and the other functions for picture
 resolve to the bytes.
 
 `applyTagsToFile()`, `updateFile()` and `copyWithTags()` resolved to nothing and now resolve to
-`{ notStored }`. `setProperties()` returns the names of what was not stored, and each result of
-`writeTagsBatch()` has them in `data.notStored`. With `{ strict: true }` these functions throw
+`{ notStored, leftOut }`, and so does `setProperties()`. Each result of `writeTagsBatch()` has
+both in `data`. `leftOut` names the
+[fields of the audio](https://charleswiltgen.github.io/TagLib-Wasm/api/#fields-of-the-audio)
+of another file, which are not copied. That is no failure. With `{ strict: true }` these functions throw
 instead, and write nothing. Use it where a file with a field missing is worse than no change.
 
 ### Errors have codes instead of classes
@@ -185,7 +187,7 @@ of your own callback: its result is a `BatchResult<void, Error>`.
 ### Smaller changes of types
 
 - **`writeTagsBatch()`** – It resolves to a `BatchResult<TagWriteResult>`, no longer to a
-  `BatchResult<void>`: each `data` has `notStored`.
+  `BatchResult<void>`: each `data` has `notStored` and `leftOut`.
 
 - **`getProperty("compilation")`** – It is typed as `string[]`, no longer as `boolean[]`. The
   values were always text: compare with `"1"`.
@@ -358,11 +360,11 @@ it. So a file can show an artist or a cover that 2.x did not. See
   `taglib-wasm@3.0.0`. The code of 2.x does not start with the Wasm file of 3.0, so with
   `@latest` in the address a site on 2.x stops when 3.0.0 comes out, before you upgrade it.
 - **`copy.setProperties(source.properties())`** – It leaves what `copy` says about its own
-  audio, such as `appleGaplessInfo`, and returns the names of those fields. In 2.x, it wrote
+  audio, such as `appleGaplessInfo`, and returns the names of those fields in `leftOut`. In 2.x, it wrote
   the values of the source, with which players can cut the sound of a newly encoded file.
   The `properties` of `writeTagsBatch()` work the same. `setProperty()`, `setMP4FreeformItems()`
   and `setId3v2Frames()` write what you give them. So if you copy with those, leave out the
-  [fields of the audio](https://charleswiltgen.github.io/TagLib-Wasm/api/#applytags).
+  [fields of the audio](https://charleswiltgen.github.io/TagLib-Wasm/api/#fields-of-the-audio).
 - **`clearTags()`** – It leaves what the file says about its own audio, such as the data for
   gapless playback.
 - **`PROPERTIES` and `FormatMappings`** – The track number of a WAV is `IPRT`, no longer `ITRK`.

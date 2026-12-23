@@ -103,8 +103,10 @@ const { bytes } = await applyTags("song.mp3", { title: "New" }); // The modified
 // your names (["artist"] for a MOD file, ["ALBUM"] for a name that is no field),
 // [] when all is stored. A third argument
 // { strict: true } throws PROPERTY_NOT_STORED instead and writes nothing. So do
-// updateFile() and copyWithTags(); writeTagsBatch() reports data.notStored per
-// file, and with strict that file's item is the error.
+// updateFile(), copyWithTags() and AudioFile.setProperties(); writeTagsBatch() reports
+// data.notStored per file, and with strict that file's item is the error.
+// All of them also give leftOut: fields about the audio of another file, such as
+// appleGaplessInfo, that a copy must not bring. That is no failure, and never throws.
 const buf2 = await applyCoverArt("song.mp3", imgData, "image/jpeg");
 
 // Batch: concurrency, progress, one result per file
@@ -685,7 +687,7 @@ await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 // Their text forms (RATING, CHAPTER001NAME) are in notStored, unless the tags also have
 // ratings or chapters.
 // What a file says about its own audio stays with it, also in clearTags() and in
-// setProperties(otherFile.properties()), which returns the names: gapless info,
+// setProperties(otherFile.properties()). The names are in leftOut: gapless info,
 // a FLAC's speaker layout, WMA's ISVBR/PEAKVALUE/..., mp3gain's undo data, TLEN. The list
 // is INTRINSIC_PROPERTIES (src/utils/tag-mapping-shared.ts). ReplayGain does go along.
 ```

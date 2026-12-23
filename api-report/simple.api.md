@@ -87,7 +87,7 @@ export interface AudioFile {
     setMP4Item(key: string, value: string): void;
     setPictures(pictures: Picture[]): void;
     // Warning: (ae-forgotten-export) The symbol "PropertyInput" needs to be exported by the entry point simple.d.ts
-    setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[];
+    setProperties(properties: PropertyInput, options?: PropertyWriteOptions): TagWriteResult;
     // Warning: (ae-forgotten-export) The symbol "PropertyValue" needs to be exported by the entry point simple.d.ts
     setProperty<K extends PropertyKey_2>(key: K, value: PropertyValue<K>): void;
     setProperty(key: string, value: string): void;
@@ -574,6 +574,7 @@ export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown ? TagLi
 
 // @public
 export interface TagWriteResult {
+    leftOut: string[];
     notStored: string[];
 }
 

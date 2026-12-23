@@ -882,13 +882,11 @@ inline std::vector<TagContent> contents_of(const PropertyTargets& targets) {
  * TagLib::PropertyMap upper-cases each key (String::upper), so the caller's
  * canonical wire spellings arrive as one map; every tag the edit reaches loses
  * a field's other spellings (taglib_property_spellings.h). With \a strict, nothing
- * is written when a field would be in PropertyOutcome::notStored. With \a check, nothing is
- * written at all: the caller refuses the edit, and wants every field to name.
+ * is written when a field would be in PropertyOutcome::notStored.
  */
 inline PropertyOutcome apply_property_patch(TagLib::File* file,
                                             const std::vector<PropertyEdit>& edits,
-                                            bool strict = false,
-                                            bool check = false) {
+                                            bool strict = false) {
     using namespace property_patch_detail;
     if (file == nullptr || edits.empty()) return {};
     const PropertySpellings& spellings = property_spellings();
@@ -938,7 +936,7 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
         outcome.notStored.push_back(it == spelled.end() ? field.to8Bit(true)
                                                         : it->second);
     }
-    if (check || (strict && !outcome.notStored.empty())) return outcome;
+    if (strict && !outcome.notStored.empty()) return outcome;
     const bool sets = std::any_of(writes.begin(), writes.end(), [](const auto& write) {
         return std::any_of(write.delta.begin(), write.delta.end(), [](const auto& field) {
             return has_text_value(field.second);

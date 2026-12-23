@@ -10,7 +10,11 @@ import type {
   RawPicture,
   RawSynchronizedLyrics,
 } from "../../wasm.ts";
-import type { PropertyInput, RawMP4FreeformItem } from "../../types/tags.ts";
+import type {
+  PropertyInput,
+  RawMP4FreeformItem,
+  TagWriteResult,
+} from "../../types/tags.ts";
 import type { AudioProperties, SaveOptions } from "../../types.ts";
 import type { FileIdentity } from "../../utils/file-identity.ts";
 import type { FileContent } from "../../utils/publish.ts";
@@ -202,12 +206,12 @@ export class WasiFileHandle implements FileHandle {
   setProperties(
     properties: PropertyInput,
     options?: PropertyEditOptions,
-  ): string[] {
+  ): TagWriteResult {
     this.checkNotDestroyed();
     // A failed apply can leave part of the edit applied, so the cached
     // projection is dropped whether or not the write is accepted.
     invalidate(this.state);
-    const { changed, notStored } = runPropertyEdit(
+    const { changed, ...result } = runPropertyEdit(
       properties,
       options,
       () => this.getFormat(),
@@ -215,7 +219,7 @@ export class WasiFileHandle implements FileHandle {
         this.edit(() => setLiveProperties(this.state.wasi, this.live, patch)),
     );
     if (changed) markEdited(this.state);
-    return notStored;
+    return result;
   }
 
   getProperty(key: string): string {

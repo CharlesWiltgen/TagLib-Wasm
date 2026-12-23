@@ -12,7 +12,12 @@ import {
 } from "../constants/properties.ts";
 import type { UnsyncedLyrics } from "../constants/complex-properties.ts";
 import type { AudioFile } from "../taglib/audio-file-interface.ts";
-import type { PropertyMap, PropertyWriteOptions, TagInput } from "../types.ts";
+import type {
+  PropertyMap,
+  PropertyWriteOptions,
+  TagInput,
+  TagWriteResult,
+} from "../types.ts";
 import { legacyKeyRemoval } from "./basic-tag.ts";
 import { sameValue } from "./same-value.ts";
 import {
@@ -25,7 +30,6 @@ import {
   type ResolvedField,
   resolveField,
 } from "./tag-mapping-shared.ts";
-import { OF_OTHER_AUDIO } from "../taglib/property-merge.ts";
 
 /** Typed fields, and raw properties that win over them. */
 export interface TagUpdate {
@@ -42,17 +46,18 @@ interface GivenField extends ResolvedField {
 }
 
 /**
- * Write `update` as one property edit. Returns what the file does not have afterwards,
+ * Write `update` as one property edit. `notStored` has what the file does not have afterwards,
  * by the names the caller used and in that order: what no tag of it can hold, a name that
  * is no tag field ("ALBUM", a misspelling), and a field that loses against another one of
  * its property (a year beside a date of another year). In strict mode it throws with them
- * instead, and `file` must be dropped, for it has the edit.
+ * instead, and `file` must be dropped, for it has the edit. `leftOut` has the fields that
+ * say something about the audio of another file.
  */
 export function writeTagUpdate(
   file: AudioFile,
   { tags = {}, properties = {} }: TagUpdate,
   options?: PropertyWriteOptions,
-): string[] {
+): TagWriteResult {
   const raw = Object.entries(properties).filter(([, v]) => v !== undefined);
   const rawProperties = new Set(raw.map(([key]) => canonicalPropertyKey(key)));
   const fields = givenFields(tags, file.properties()).filter(
@@ -66,9 +71,8 @@ export function writeTagUpdate(
     ),
     ...changed,
   };
-  const refused = new Set(
-    file.setProperties({ ...typed, ...Object.fromEntries(raw) }),
-  );
+  const result = file.setProperties({ ...typed, ...Object.fromEntries(raw) });
+  const refused = new Set(result.notStored);
   const written = mapPropertiesToExtendedTag(typed) as Record<string, unknown>;
   const refusedProperties = new Set([...refused].map(canonicalPropertyKey));
   const isLost = ({ field, value, property, kind }: GivenField): boolean => {
@@ -87,16 +91,17 @@ export function writeTagUpdate(
     const reasons = lost
       .filter(({ property }) => !refusedProperties.has(property))
       .map(reasonOf);
-    if (raw.some(([key]) => refused.has(key) && isOfTheAudio(key))) {
-      reasons.push(OF_OTHER_AUDIO);
-    }
     throw propertyNotStored(notStored, file.getFormat(), reasons);
   }
-  return notStored;
+  const leftOut = edited
+    .filter(({ property }) => INTRINSIC_PROPERTIES.includes(property))
+    .filter(({ field, value }) => !isAbsence(value) || file.getProperty(field))
+    .map(({ field }) => field);
+  return { notStored, leftOut: [...leftOut, ...result.leftOut] };
 }
 
-const isOfTheAudio = (key: string): boolean =>
-  INTRINSIC_PROPERTIES.includes(canonicalPropertyKey(key));
+const isAbsence = (value: unknown): boolean =>
+  value === "" || (Array.isArray(value) && !value.some(Boolean));
 
 const inputOf = (fields: readonly GivenField[]): Partial<TagInput> =>
   Object.fromEntries(fields.map(({ field, value }) => [field, value]));
@@ -173,7 +178,7 @@ export function mergeTagUpdates(
   file: AudioFile,
   tags: Partial<TagInput>,
   options?: PropertyWriteOptions,
-): string[] {
+): TagWriteResult {
   return writeTagUpdate(file, { tags }, options);
 }
 

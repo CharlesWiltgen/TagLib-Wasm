@@ -130,6 +130,7 @@ function applyTags(
 interface AppliedTags {
   bytes: Uint8Array;
   notStored: string[];
+  leftOut: string[];
 }
 ```
 
@@ -145,7 +146,8 @@ interface AppliedTags {
 
 #### Returns
 
-Promise resolving to `bytes`, the modified audio file, and `notStored`, the
+Promise resolving to `bytes`, the modified audio file, `leftOut`, the
+[fields of the audio of another file](#fields-of-the-audio), and `notStored`, the
 fields that were not stored, by the names you used. It is empty when everything is
 stored, and otherwise has:
 
@@ -173,8 +175,13 @@ file (`setBext()`, `setIxml()`). Some formats state a rating or chapters
 as text, such as `RATING` or `CHAPTER001NAME`: `notStored` names these unless `tags` also
 has `ratings` or `chapters`, and `setProperty()` writes them.
 
-What a file says about its own audio is not written either, and `notStored` does not name it,
-for it would be wrong in another file. To write such a value yourself, use `setProperty()`:
+#### Fields of the audio
+
+What a file says about its own audio is not written either, for it would be wrong in another
+file: with the gapless information of a shorter song, players cut the sound. The file keeps
+what it says itself, and `leftOut` names each such field for which the tags have another
+value. That is no failure, and `{ strict: true }` does not throw for it. To write such a value
+yourself, use `setProperty()`:
 
 | Written by          | Fields                                                                                                                                                                            |
 | ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -243,6 +250,7 @@ function applyTagsToFile(
 
 interface TagWriteResult {
   notStored: string[];
+  leftOut: string[];
 }
 ```
 
@@ -258,8 +266,8 @@ interface TagWriteResult {
 #### Returns
 
 Promise that resolves when the file has been successfully updated on disk, with
-`notStored`: the fields that the file cannot hold, as in
-[`applyTags()`](#applytags).
+`notStored`, the fields that the file cannot hold, and `leftOut`, the fields of the audio of
+another file, as in [`applyTags()`](#applytags).
 
 #### Example
 
@@ -898,9 +906,9 @@ function writeTagsBatch(
 ```
 
 Each item with the status `ok` has `data.notStored`: the fields that this file
-cannot hold, typed ones first, and those of `properties` that
-[belong to the audio of another file](#setproperties). With `{ strict: true }`, such a file is left as it
-is, and its item is an error with the code `PROPERTY_NOT_STORED`.
+cannot hold, typed ones first. With `{ strict: true }`, such a file is left as it
+is, and its item is an error with the code `PROPERTY_NOT_STORED`. `data.leftOut` has the
+[fields of the audio](#fields-of-the-audio) of another file.
 
 Each update is applied in one save through TagLib's `PropertyMap`
 (`setProperties`), merging the typed `tags` and raw `properties` channels. Raw entries
@@ -1166,7 +1174,8 @@ updateFile(
 
 ##### Returns
 
-Promise with `notStored`, the fields that the file cannot hold.
+Promise with `notStored`, the fields that the file cannot hold, and `leftOut`, the
+[fields of the audio](#fields-of-the-audio) of another file.
 
 ##### Throws
 
@@ -1267,7 +1276,8 @@ copyWithTags(
 
 ##### Returns
 
-Promise with `notStored`, the fields that the copy cannot hold.
+Promise with `notStored`, the fields that the copy cannot hold, and `leftOut`, the
+[fields of the audio](#fields-of-the-audio) of another file.
 
 ##### Example
 
@@ -1572,31 +1582,47 @@ changes, as in every method that writes text: no tag can store one. Write
 several values as separate list entries.
 
 Not every format has a place for every field. `setProperties()` writes what the
-file can hold and returns the keys it cannot, as you wrote them: a MOD file has
+file can hold and returns the keys it cannot in `notStored`, as you wrote them: a MOD file has
 no artist, and the BPM of an MP4 file is a whole number up to 32767. Such a
 field keeps the value it had. One of which only a part fits, such as the first of
-two titles, is written that far, and returned too. The list is empty when everything
+two titles, is written that far, and is in the list too. The list is empty when everything
 is stored.
 A removal is never in it. `setProperty()` and `tag()` do not report this.
 
 What a file says about its own audio, such as `appleGaplessInfo`, belongs to that audio:
 with the value of another file, players can cut the sound. So a map does not
-write the fields in the [table of `applyTags()`](#applytags). The file keeps what it has,
-and the list names each field for which the map has another value, so
+write the [fields of the audio](#fields-of-the-audio). The file keeps what it has, and
+`leftOut` names each field for which the map has another value, so
 `copy.setProperties(source.properties())` is safe for audio that was encoded anew. To write
 such a value, name the field: `file.setProperty("appleGaplessInfo", value)`.
 
 ```typescript
-const notStored = file.setProperties({ artist: ["Ann"], bpm: ["70000"] });
+const { notStored } = file.setProperties({ artist: ["Ann"], bpm: ["70000"] });
 if (notStored.length > 0) console.warn("Not in the file:", notStored);
 ```
 
-With `{ strict: true }`, a key that would be returned throws a `TagLibError`
+A map does not say which file it is from. So to bring back a file's own values after you
+changed or removed them, write what is in `leftOut` by name:
+
+```typescript
+const before = file.properties();
+file.setProperties({ title: "New", appleGaplessInfo: [] });
+
+const { leftOut } = file.setProperties(before);
+for (const key of leftOut) file.setProperty(key, before[key]?.[0] ?? "");
+```
+
+With `{ strict: true }`, a key that would be in `notStored` throws a `TagLibError`
 with the code `PROPERTY_NOT_STORED` instead (`details.keys`, `details.format`),
 and nothing is written.
 
 ```typescript
-setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[]
+setProperties(properties: PropertyInput, options?: PropertyWriteOptions): TagWriteResult
+
+interface TagWriteResult {
+  notStored: string[];
+  leftOut: string[];
+}
 
 interface PropertyWriteOptions {
   strict?: boolean;

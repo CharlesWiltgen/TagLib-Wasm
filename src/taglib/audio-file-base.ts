@@ -6,6 +6,7 @@ import type {
   PropertyInput,
   PropertyMap,
   PropertyWriteOptions,
+  TagWriteResult,
 } from "../types.ts";
 import {
   canonicalPropertyKey,
@@ -109,7 +110,7 @@ export abstract class BaseAudioFileImpl {
   setProperties(
     properties: PropertyInput,
     options?: PropertyWriteOptions,
-  ): string[] {
+  ): TagWriteResult {
     // Keys go through as the caller spelled them: toNativePropertyPatch
     // resolves them, and needs every spelling to settle one named twice.
     const leave = fieldsOfOtherAudio(properties, () =>

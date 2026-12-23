@@ -66,8 +66,14 @@ for (const backend of ["wasi", "emscripten"] as const) {
         const { items } = await writeTagsBatch([{ path: batched, tags }]);
         expect([applied.notStored, toFile, items]).toStrictEqual([
           [],
-          { notStored: [] },
-          [{ status: "ok", path: batched, data: { notStored: [] } }],
+          { notStored: [], leftOut: [] },
+          [
+            {
+              status: "ok",
+              path: batched,
+              data: { notStored: [], leftOut: [] },
+            },
+          ],
         ]);
         for (const copy of [applied.bytes, byPath, batched]) {
           expect(await readTags(copy)).toStrictEqual(tags);
@@ -289,7 +295,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
           [title, album, date],
           { CHAPTER001NAME, RATING },
         ]).toStrictEqual([
-          [{ status: "ok", path, data: { notStored: [] } }],
+          [{ status: "ok", path, data: { notStored: [], leftOut: [] } }],
           [["New"], ["Yes"], "2001"],
           text,
         ]);

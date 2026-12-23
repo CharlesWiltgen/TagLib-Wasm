@@ -14,7 +14,11 @@ import type {
   RawPicture,
   WasmFileHandle,
 } from "../wasm.ts";
-import type { PropertyInput, RawMP4FreeformItem } from "../types/tags.ts";
+import type {
+  PropertyInput,
+  RawMP4FreeformItem,
+  TagWriteResult,
+} from "../types/tags.ts";
 import {
   ID3V1_SAVE_MODES,
   ID3V1_UPDATE,
@@ -164,15 +168,15 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
   const applyPropertyPatch = (
     update: PropertyInput,
     options?: PropertyEditOptions,
-  ): string[] => {
-    const outcome = runPropertyEdit(
+  ): TagWriteResult => {
+    const { changed, ...result } = runPropertyEdit(
       update,
       options,
       () => rawProperties.getFormat(),
       (patch) => rawProperties.setProperties(patch),
     );
-    unchanged = !outcome.changed;
-    return outcome.notStored;
+    unchanged = !changed;
+    return result;
   };
   const setSingle = (key: string, value: string): boolean => {
     applyPropertyPatch({ [key]: value });
@@ -226,7 +230,7 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
     setProperties(
       update: PropertyInput,
       options?: PropertyEditOptions,
-    ): string[] {
+    ): TagWriteResult {
       return applyPropertyPatch(update, options);
     },
     setProperty(key: string, value: string): boolean {

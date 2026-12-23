@@ -556,7 +556,7 @@ as 3 of 4464, and track `"A1"` as 0. A TV season above 2147483647 was read as a 
 number.
 
 **TagLib-Wasm.** A field keeps its number when the new one does not fit, and
-`setProperties()` returns the key, or throws with `{ strict: true }`. The whole part of
+`setProperties()` returns the key in `notStored`, or throws with `{ strict: true }`. The whole part of
 a decimal is stored: 128.5 as 128. `setMP4Item()` has the same limits and throws.
 
 **Tests.** `tests/not-stored.test.ts` ("keeps an MP4 number").
@@ -572,7 +572,7 @@ It returns nothing for a value that it stores as another one: `Größe` on an MP
 gets a garbled name, `COMMENT:foo` there is never written, and Japanese letters in a MOD
 title or in the web addresses of ID3v2 become others.
 
-**TagLib-Wasm.** `setProperties()` returns the keys that no tag of the file holds in
+**TagLib-Wasm.** `setProperties()` returns, in `notStored`, the keys that no tag of the file holds in
 full. When none can hold any of the new value, the old one stays; otherwise as much is
 written as fits, such as the first of two titles. With `{ strict: true }` it throws `PROPERTY_NOT_STORED` before it writes anything.
 
@@ -897,11 +897,10 @@ speaker layout of a FLAC, the bit rate mode of a WMA, the undo data of mp3gain. 
 anew, players can cut it: Apple's decoder plays 2 of 10 seconds of an MP3 that has the
 `iTunSMPB` of a shorter one.
 
-**TagLib-Wasm.** `setProperties()` leaves these fields as the file has them, and returns the
-name of each for which the map has another value. With `{ strict: true }` it throws. The tag
-functions such as `applyTags()` do not write them either. `setProperty()` names one field, so
-it writes it. The list is `INTRINSIC_PROPERTIES`. Sound Check and ReplayGain are metadata, and
-are copied.
+**TagLib-Wasm.** `setProperties()` and the tag functions such as `applyTags()` leave these
+fields as the file has them, and return the name of each for which they were given another
+value in `leftOut`. `setProperty()` names one field, so it writes it. The list is
+`INTRINSIC_PROPERTIES`. Sound Check and ReplayGain are metadata, and are copied.
 
 **Tests.** `tests/copy-audio-facts.test.ts` and `tests/copy-tags.test.ts`.
 

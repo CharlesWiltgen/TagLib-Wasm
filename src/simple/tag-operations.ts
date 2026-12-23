@@ -65,7 +65,7 @@ export interface AppliedTags extends TagWriteResult {
  * @param file - File path, Uint8Array, ArrayBuffer, or File object
  * @param tags - Partial tag fields to merge with existing metadata
  * @param options - `strict`: throw instead when a field cannot be stored
- * @returns The modified file, and the fields it cannot store
+ * @returns The modified file, the fields it cannot store, and those left out
  * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
  * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
  * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
@@ -76,11 +76,11 @@ export async function applyTags(
   tags: Partial<TagInput>,
   options?: PropertyWriteOptions,
 ): Promise<AppliedTags> {
-  let notStored: string[] = [];
+  let result: TagWriteResult = { notStored: [], leftOut: [] };
   const bytes = await withAudioFileSave(bindPath(file), (audioFile) => {
-    notStored = mergeTagUpdates(audioFile, tags, options);
+    result = mergeTagUpdates(audioFile, tags, options);
   });
-  return { bytes, notStored };
+  return { bytes, ...result };
 }
 
 /**
@@ -93,7 +93,7 @@ export async function applyTags(
  * @param tags - Partial tag fields to merge with existing metadata
  * @param options - `strict`: throw instead, and leave the file, when a field
  *   cannot be stored
- * @returns The fields that the file cannot store, once it has been written
+ * @returns The fields that the file cannot store, and those left out, once it is written
  * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode
  * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
@@ -113,18 +113,18 @@ export async function applyTagsToFile(
     );
   }
 
-  let notStored: string[] = [];
+  let result: TagWriteResult = { notStored: [], leftOut: [] };
   const bound = resolveAbsolutePath(file);
   await editInTurn([bound], (destination) =>
     withAudioFileSaveToFile(
       bound,
       (audioFile) => {
-        notStored = mergeTagUpdates(audioFile, tags, options);
+        result = mergeTagUpdates(audioFile, tags, options);
       },
       destination,
     ),
   );
-  return { notStored };
+  return result;
 }
 
 /**

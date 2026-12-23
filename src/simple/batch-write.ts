@@ -205,7 +205,7 @@ async function executeWriteBatch<D, E extends Error>(
  * progress, abort), and `strict`: a file that cannot store a field is left as
  * it is and becomes that file's error, `PROPERTY_NOT_STORED`.
  * @returns A `BatchItem` per update in input order, with what that file cannot
- * store in `data.notStored`, plus total duration in ms.
+ * store in `data.notStored` and what was left out in `data.leftOut`, plus total duration in ms.
  * @throws If `continueOnError` is `false` and any file fails to process.
  */
 export async function writeTagsBatch(
@@ -220,15 +220,15 @@ export async function writeTagsBatch(
     ),
     options,
     async ({ boundPath, slot }, destination) => {
-      let notStored: string[] = [];
+      let result: TagWriteResult = { notStored: [], leftOut: [] };
       await withAudioFileSaveToFile(
         boundPath,
         (audioFile) => {
-          notStored = writeTagUpdate(audioFile, given[slot.index], options);
+          result = writeTagUpdate(audioFile, given[slot.index], options);
         },
         destination,
       );
-      return { notStored };
+      return result;
     },
     (error): TagLibError => unexpectedError(error, "write"),
   );

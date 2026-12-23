@@ -155,7 +155,11 @@ describe("a Vorbis comment field that TagLib does not read", () => {
       const source = await flacHolding(["TITLE=T", "GRößE=1", "A~B=2", "text"]);
       let refused: string[] = [];
       const { all, bytes } = await edited(source, (file) => {
-        refused = file.setProperties({ GRößE: "9", "A~B": [], title: "New" });
+        refused = file.setProperties({
+          GRößE: "9",
+          "A~B": [],
+          title: "New",
+        }).notStored;
       });
       expect({
         refused,
@@ -280,7 +284,7 @@ describe("a Vorbis comment field that TagLib does not read", () => {
       expect([
         file.setProperties({ "A~B": "New" }),
         file.getProperty("A~B"),
-      ]).toStrictEqual([[], ["New"]]);
+      ]).toStrictEqual([{ notStored: [], leftOut: [] }, ["New"]]);
     });
 
     it(`[${backend}] opens a field of millions of NULs in a moment`, async () => {

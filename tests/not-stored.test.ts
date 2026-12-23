@@ -1,6 +1,6 @@
 /**
  * @fileoverview What no tag of a file can hold is reported, not lost in silence
- * (ADR-011, Decision 3): `setProperties()` returns those keys, and with
+ * (ADR-011, Decision 3): `setProperties()` returns those keys in `notStored`, and with
  * `{ strict: true }` it throws before it writes anything.
  */
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -41,7 +41,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
       let notStored: string[] = [];
       for (const edit of edits) {
         const file = await open(bytes);
-        notStored = file.setProperties(edit);
+        ({ notStored } = file.setProperties(edit));
         file.save();
         bytes = file.getFileBuffer().slice();
         file.dispose();
@@ -201,7 +201,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
 
     it("reports neither a removal nor a value written back as it was read", async () => {
       const file = await open(mod);
-      const seen = file.setProperties({
+      const { notStored: seen } = file.setProperties({
         artist: [],
         title: file.properties().title ?? [],
       });
@@ -262,7 +262,9 @@ for (const backend of ["wasi", "emscripten"] as const) {
         wmaNumber: await kept(wma, { ENCODINGTIME: ["Abc"] }),
         wmaDigits: await kept(wma, { ENCODINGTIME: ["5"] }),
         wmaLargest: await kept(wma, { ENCODINGTIME: ["18446744073709551615"] }),
-        wmaTooLarge: await kept(wma, { PEAKVALUE: ["4294967296"] }),
+        wmaTooLarge: await kept(wma, {
+          ENCODINGTIME: ["18446744073709551616"],
+        }),
         // An ISO date reads with a space, and a podcast is a flag, there or not.
         date: await kept(mp3, { date: ["2024-05-06T07:00:00Z"] }),
         podcast: await kept(mp3, { PODCAST: ["true"] }),
@@ -284,7 +286,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
         wmaNumber: [["ENCODINGTIME"], [undefined]],
         wmaDigits: [[], [["5"]]],
         wmaLargest: [[], [["18446744073709551615"]]],
-        wmaTooLarge: [["PEAKVALUE"], [undefined]],
+        wmaTooLarge: [["ENCODINGTIME"], [undefined]],
         date: [[], [["2024-05-06 07:00:00Z"]]],
         podcast: [[], [["1"]]],
         noPodcast: [[], [undefined]],
@@ -328,7 +330,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
 
     it("lists the keys once, in the caller's order", async () => {
       const file = await open(mod);
-      const seen = file.setProperties({
+      const { notStored: seen } = file.setProperties({
         genre: ["G"],
         title: ["T"],
         "ALBUM ARTIST": ["X"],
@@ -375,7 +377,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
       const seen = file.setProperties({ title: ["T"] }, { strict: true });
       const title = file.getProperty("title");
       file.dispose();
-      expect([seen, title]).toStrictEqual([[], ["T"]]);
+      expect([seen, title]).toStrictEqual([
+        { notStored: [], leftOut: [] },
+        ["T"],
+      ]);
     });
   });
 }
@@ -473,7 +478,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
           for (const key of ["trackNumber", "TRACKNUMBER"]) {
             const tl = await TagLib.initialize({ forceWasmType: backend });
             const file = await tl.open(source);
-            const notStored = writeTagUpdate(file, {
+            const { notStored } = writeTagUpdate(file, {
               tags: { totalTracks: 12 },
               properties: { [key]: [] },
             });
@@ -540,6 +545,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect(Buffer.compare(await readFile(path), before)).toBe(0);
         expect(await applyTagsToFile(path, tags)).toStrictEqual({
           notStored: names,
+          leftOut: [],
         });
         expect((await readTags(path)).title).toStrictEqual(["T"]);
       }));
@@ -557,10 +563,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
           {
             status: "ok",
             path: first,
-            data: { notStored: [...typed, "UPC", "composer"] },
+            data: { notStored: [...typed, "UPC", "composer"], leftOut: [] },
           },
-          { status: "ok", path: second, data: { notStored: [] } },
-          { status: "ok", path: third, data: { notStored: [] } },
+          { status: "ok", path: second, data: { notStored: [], leftOut: [] } },
+          { status: "ok", path: third, data: { notStored: [], leftOut: [] } },
         ]);
         const strict = await writeTagsBatch(updates, { strict: true });
         expect(
@@ -593,7 +599,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect([
           await tl.copyWithTags(path, copy, tags),
           await tl.updateFile(path, tags),
-        ]).toStrictEqual([{ notStored: names }, { notStored: names }]);
+        ]).toStrictEqual([
+          { notStored: names, leftOut: [] },
+          { notStored: names, leftOut: [] },
+        ]);
       }));
   });
 }

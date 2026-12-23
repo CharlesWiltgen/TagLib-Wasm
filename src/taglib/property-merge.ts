@@ -20,7 +20,11 @@ import {
 import { propertyNotStored, taglibError } from "../errors/base.ts";
 import { decodeMessagePack } from "../msgpack/decoder.ts";
 import { encodeMessagePack } from "../msgpack/encoder.ts";
-import type { PropertyInput, PropertyWriteOptions } from "../types/tags.ts";
+import type {
+  PropertyInput,
+  PropertyWriteOptions,
+  TagWriteResult,
+} from "../types/tags.ts";
 import { sameValue } from "../utils/same-value.ts";
 import { INTRINSIC_PROPERTIES } from "../utils/tag-mapping-shared.ts";
 import { assertStorableString } from "./string-input.ts";
@@ -75,18 +79,12 @@ export type NativePropertyPatch = {
   edits: Record<string, NativePropertyValue>;
   /** Write nothing when a key would be reported as not stored. */
   strict?: true;
-  /** Write nothing: only report. */
-  check?: true;
 };
 
 /** @internal What a handle takes: `leave` has the fields that the map does not write. */
 export type PropertyEditOptions = PropertyWriteOptions & {
   leave?: readonly string[];
 };
-
-/** Why setProperties() leaves a field of INTRINSIC_PROPERTIES. */
-export const OF_OTHER_AUDIO =
-  "a map does not bring what a file says about its own audio, setProperty() writes it";
 
 /** What the C++ code did with a patch (src/capi/taglib_property_patch.h). */
 type NativePropertyOutcome = { changed: boolean; notStored: string[] };
@@ -197,14 +195,14 @@ export function toNativePropertyPatch(
  *
  * `notStored` has the keys no tag of the file holds in full, as the caller wrote
  * them and in that order. In strict mode the edit throws for one, unwritten.
- * A field in `leave` is not written and counts as one of them.
+ * A field in `leave` is not written, and is in `leftOut` instead.
  */
 export function runPropertyEdit(
   update: PropertyInput,
   options: PropertyEditOptions | undefined,
   format: () => string,
   run: (patch: Uint8Array) => Uint8Array,
-): NativePropertyOutcome {
+): TagWriteResult & { changed: boolean } {
   const fields = settledFields(update);
   const strict = options?.strict === true;
   const left = new Set(options?.leave);
@@ -212,22 +210,17 @@ export function runPropertyEdit(
     new Map([...fields].filter(([field]) => !left.has(field))),
     strict,
   );
-  if (strict && left.size > 0) patch.check = true;
   const { changed, notStored } = decodeMessagePack<NativePropertyOutcome>(
     run(encodeMessagePack(patch)),
   );
-  const refused = new Set([...left, ...notStored]);
-  const keys = [...fields]
-    .filter(([field]) => refused.has(field))
-    .map(([, { key }]) => key);
+  const refused = new Set(notStored);
+  const keysIn = (names: ReadonlySet<string>) =>
+    [...fields].filter(([field]) => names.has(field)).map(([, { key }]) => key);
+  const keys = keysIn(refused);
   if (strict && keys.length > 0) {
-    throw propertyNotStored(
-      keys,
-      format(),
-      left.size > 0 ? [OF_OTHER_AUDIO] : [],
-    );
+    throw propertyNotStored(keys, format());
   }
-  return { changed, notStored: keys };
+  return { changed, notStored: keys, leftOut: keysIn(left) };
 }
 
 /**

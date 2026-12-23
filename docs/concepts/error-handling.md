@@ -106,9 +106,11 @@ The reasons of `SAVE_REFUSED`:
 
 - A file without cover art is no error: `exportCoverArt()` and `exportPictureByType()`
   resolve `undefined` and write nothing, and `copyCoverArt()` resolves `0`.
-- A property that is not stored is reported, not thrown: `applyTags()` and the other
-  writers return it in `notStored`, and `setProperties()` returns its key. Pass
-  `{ strict: true }` to get `PROPERTY_NOT_STORED` instead.
+- A property that is not stored is reported, not thrown: `applyTags()`, `setProperties()`
+  and the other writers return it in `notStored`. Pass `{ strict: true }` to get
+  `PROPERTY_NOT_STORED` instead.
+- A field of the audio of another file, such as `appleGaplessInfo`, is not written. The same
+  functions return it in `leftOut`, and never throw for it.
 - Whatever your own callback throws, such as the one of `edit()`, reaches you unchanged.
   So does the `AbortError` of a signal you passed.
 

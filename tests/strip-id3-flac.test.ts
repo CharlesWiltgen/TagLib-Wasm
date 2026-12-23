@@ -269,7 +269,10 @@ for (const backend of BACKENDS) {
       shown: before,
     });
 
-    expect(file.setProperties({ GROESSE: "XL", GRößE: [] })).toStrictEqual([]);
+    expect(file.setProperties({ GROESSE: "XL", GRößE: [] })).toStrictEqual({
+      notStored: [],
+      leftOut: [],
+    });
     file.stripId3Tags();
     file.save();
     using saved = await tl.open(file.getFileBuffer());

@@ -3,7 +3,11 @@
  */
 
 import type { PropertyEditOptions } from "./taglib/property-merge.ts";
-import type { PropertyInput, RawMP4FreeformItem } from "./types/tags.ts";
+import type {
+  PropertyInput,
+  RawMP4FreeformItem,
+  TagWriteResult,
+} from "./types/tags.ts";
 import type { SaveOptions } from "./types/save-options.ts";
 import type { FileIdentity } from "./utils/file-identity.ts";
 import type { FileContent } from "./utils/publish.ts";
@@ -169,8 +173,11 @@ export interface FileHandle {
   isEdited(): boolean;
   getFormat(): string;
   getProperties(): Record<string, string[]>;
-  /** The keys that no tag of the file holds in full, as `props` spells them. */
-  setProperties(props: PropertyInput, options?: PropertyEditOptions): string[];
+  /** The keys that are not stored in full or are left out, as `props` spells them. */
+  setProperties(
+    props: PropertyInput,
+    options?: PropertyEditOptions,
+  ): TagWriteResult;
   getProperty(key: string): string;
   setProperty(key: string, value: string): void;
   isMP4(): boolean;

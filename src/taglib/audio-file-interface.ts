@@ -6,6 +6,7 @@ import type {
   Picture,
   PropertyInput,
   PropertyWriteOptions,
+  TagWriteResult,
   PropertyMap,
 } from "../types.ts";
 import type { TypedAudioProperties } from "../types/audio-formats.ts";
@@ -67,20 +68,18 @@ export interface AudioFile {
    * `File::setProperties()` would write takes only the named keys, through
    * that tag's API; a removal also reaches the file's other tags.
    *
-   * @returns The keys whose values no tag of the file holds, or none holds in
-   *   full, as the map spells them; empty when everything is stored. A MOD file
-   *   has no artist, and an MP4 file keeps the BPM it had when the new one is
-   *   70000. What a file says about its own audio, such as `appleGaplessInfo`, is
-   *   left as it is and returned when the map has another value, for a map read
-   *   from another file would make players cut the audio: {@link setProperty}
-   *   writes it. Everything else in the map is written.
+   * @returns `notStored`: the keys whose values no tag of the file holds, or none holds
+   *   in full, as the map spells them. A MOD file has no artist, and an MP4 file keeps the
+   *   BPM it had when the new one is 70000. `leftOut`: the keys that say something about
+   *   the audio the map was read from, such as `appleGaplessInfo`. The file keeps its own
+   *   value, and {@link setProperty} writes one. Everything else in the map is written.
    * @throws {TagLibError} With `{ strict: true }`, code `PROPERTY_NOT_STORED` when
-   *   a key would be returned; then nothing is written.
+   *   a key would be in `notStored`; then nothing is written.
    */
   setProperties(
     properties: PropertyInput,
     options?: PropertyWriteOptions,
-  ): string[];
+  ): TagWriteResult;
 
   /**
    * Get a property's values by key (typed version).

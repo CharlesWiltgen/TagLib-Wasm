@@ -397,12 +397,12 @@ export interface PropertyWriteOptions {
   /**
    * Throw an error with the code `PROPERTY_NOT_STORED`, and write nothing, when
    * something was not stored. By default the keys of that are returned as
-   * `notStored` and the rest is written.
+   * `notStored` and the rest is written. What is in `leftOut` is no reason to throw.
    */
   strict?: boolean;
 }
 
-/** What a write of tags to a file reports. */
+/** What a write of properties or tags to a file reports. */
 export interface TagWriteResult {
   /**
    * The fields that were not stored in full, named and ordered as in the call:
@@ -415,6 +415,13 @@ export interface TagWriteResult {
    * Empty when everything is stored.
    */
   notStored: string[];
+  /**
+   * The fields that were left out on purpose, because they say something about the audio
+   * that they were read from, such as `appleGaplessInfo`: with the value of another file,
+   * players can cut the sound. The file keeps what it says itself. A field with the value
+   * that the file has already is not in it. `setProperty()` writes one of these.
+   */
+  leftOut: string[];
 }
 
 /**

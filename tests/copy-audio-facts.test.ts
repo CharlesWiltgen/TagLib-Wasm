@@ -9,9 +9,15 @@ import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { useSimpleBackend } from "./simple-backend.ts";
 import { isTagLibError } from "../src/errors.ts";
-import { writeTagsBatch } from "../src/simple/index.ts";
+import {
+  applyTags,
+  applyTagsToFile,
+  readTags,
+  writeTagsBatch,
+} from "../src/simple/index.ts";
 import { setBufferMode } from "../src/simple/config.ts";
 import { INTRINSIC_PROPERTIES } from "../src/utils/tag-mapping-shared.ts";
+import { sameValue } from "../src/utils/same-value.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 
@@ -81,7 +87,7 @@ describe.each(["wasi", "emscripten"] as const)(
           ]),
         ]).toStrictEqual([
           [OLD],
-          ["appleGaplessInfo"],
+          { notStored: [], leftOut: ["appleGaplessInfo"] },
           [own === undefined ? undefined : [own], ["Source"], [" 00000001"]],
         ]);
       });
@@ -93,28 +99,38 @@ describe.each(["wasi", "emscripten"] as const)(
         expect([
           result,
           await read(data, (file) => file.getProperty("appleGaplessInfo")),
-        ]).toStrictEqual([[], [OWN]]);
+        ]).toStrictEqual([{ notStored: [], leftOut: [] }, [OWN]]);
       });
 
-      it("writes nothing in strict mode", async () => {
-        const file = await taglib.open(await seeded(OWN));
-        try {
-          let error: unknown;
-          try {
-            file.setProperties(
-              { title: "Source", appleGaplessInfo: [OLD] },
-              { strict: true },
-            );
-          } catch (thrown) {
-            error = thrown;
-          }
-          expect(
-            isTagLibError(error, "PROPERTY_NOT_STORED") && error.details.keys,
-          ).toStrictEqual(["appleGaplessInfo"]);
-          expect(file.getProperty("title")).toStrictEqual(["Target"]);
-        } finally {
-          file.dispose();
-        }
+      it("is no reason to throw in strict mode", async () => {
+        const { data, result } = await edited(await seeded(OWN), (file) =>
+          file.setProperties(
+            { title: "Source", appleGaplessInfo: [OLD] },
+            { strict: true },
+          ),
+        );
+        expect([
+          result,
+          await read(data, (file) => [
+            file.getProperty("title"),
+            file.getProperty("appleGaplessInfo"),
+          ]),
+        ]).toStrictEqual([
+          { notStored: [], leftOut: ["appleGaplessInfo"] },
+          [["Source"], [OWN]],
+        ]);
+      });
+
+      it("gives the names to restore the file's own values", async () => {
+        const { result } = await edited(await seeded(OWN), (file) => {
+          const before = file.properties();
+          file.setProperties({ title: "Other", appleGaplessInfo: [] });
+          const { leftOut } = file.setProperties(before);
+          for (const key of leftOut)
+            file.setProperty(key, before[key]?.[0] ?? "");
+          return [leftOut, sameValue(file.properties(), before)];
+        });
+        expect(result).toStrictEqual([["appleGaplessInfo"], true]);
       });
 
       it("removes it for an empty list, and setProperty() writes it", async () => {
@@ -124,7 +140,11 @@ describe.each(["wasi", "emscripten"] as const)(
           file.setProperty("appleGaplessInfo", OWN);
           return [report, removed, file.getProperty("appleGaplessInfo")];
         });
-        expect(result).toStrictEqual([[], undefined, [OWN]]);
+        expect(result).toStrictEqual([
+          { notStored: [], leftOut: [] },
+          undefined,
+          [OWN],
+        ]);
       });
     });
 
@@ -147,15 +167,17 @@ describe.each(["wasi", "emscripten"] as const)(
         INTRINSIC_PROPERTIES.filter((key) => file.getProperty(key)),
       );
       expect([result, left]).toStrictEqual([
-        Object.keys(map).filter((key) => key !== "title"),
+        {
+          notStored: [],
+          leftOut: Object.keys(map).filter((key) => key !== "title"),
+        },
         [],
       ]);
     });
 
-    it("names every refused field in strict mode, with the reason", async () => {
+    it("tells it apart from what the file cannot store", async () => {
       const map = { bpm: "70000", appleGaplessInfo: OLD, title: "Source" };
-      const data = await fixture(FILES.m4a);
-      const file = await taglib.open(data.slice());
+      const file = await taglib.open(await fixture(FILES.m4a));
       try {
         const before = file.getProperty("title");
         let error: unknown;
@@ -166,35 +188,73 @@ describe.each(["wasi", "emscripten"] as const)(
         }
         expect([
           isTagLibError(error, "PROPERTY_NOT_STORED") && error.details.keys,
-          String(error).includes("its own audio"),
           file.getProperty("title"),
-          file.save() && file.getFileBuffer().length,
           file.setProperties(map),
         ]).toStrictEqual([
-          ["bpm", "appleGaplessInfo"],
-          true,
+          ["bpm"],
           before,
-          data.length,
-          ["bpm", "appleGaplessInfo"],
+          { notStored: ["bpm"], leftOut: ["appleGaplessInfo"] },
         ]);
       } finally {
         file.dispose();
       }
     });
 
-    it("gives the reason in a batch too", async () => {
+    it("is reported alike by the functions that write tags", async () => {
       const dir = await mkdtemp(join(tmpdir(), "taglib-copy-"));
       try {
-        const path = join(dir, "a.mp3");
-        await writeFile(path, await fixture(FILES.mp3));
         await useSimpleBackend(backend === "emscripten");
-        const { items } = await writeTagsBatch(
-          [{ path, properties: { appleGaplessInfo: [OLD] } }],
-          { strict: true },
-        );
-        expect(
-          items.map((item) => item.status === "error" && item.error.message),
-        ).toStrictEqual([expect.stringContaining("its own audio")]);
+        const seeded = async (value: string) =>
+          (
+            await edited(await fixture(FILES.mp3), (file) =>
+              file.setProperty("appleGaplessInfo", value),
+            )
+          ).data;
+        const [source, target] = [await seeded(OLD), await seeded(OWN)];
+        const tags = await readTags(source);
+        const path = (name: string) => join(dir, `${name}.mp3`);
+        for (const name of ["file", "update", "batch", "copy"]) {
+          await writeFile(path(name), target);
+        }
+        const { bytes, ...applied } = await applyTags(target, tags, {
+          strict: true,
+        });
+        const { items } = await writeTagsBatch([
+          { path: path("batch"), tags },
+          { path: path("batch"), properties: { appleGaplessInfo: [OLD] } },
+        ]);
+        const { bytes: _, ...own } = await applyTags(source, tags);
+        const reports = [
+          applied,
+          await applyTagsToFile(path("file"), tags),
+          await taglib.updateFile(path("update"), tags),
+          await taglib.copyWithTags(path("copy"), path("new"), tags),
+          ...items.map((item) => item.status === "ok" && item.data),
+        ];
+        const left = { notStored: [], leftOut: ["appleGaplessInfo"] };
+        const kept = [
+          bytes,
+          ...(await Promise.all(
+            ["file", "update", "batch", "new"].map((name) =>
+              readFile(path(name)),
+            ),
+          )),
+        ];
+        expect([
+          reports,
+          own,
+          await Promise.all(
+            kept.map((data) =>
+              read(new Uint8Array(data), (file) =>
+                file.getProperty("appleGaplessInfo"),
+              ),
+            ),
+          ),
+        ]).toStrictEqual([
+          reports.map(() => left),
+          { notStored: [], leftOut: [] },
+          kept.map(() => [OWN]),
+        ]);
       } finally {
         setBufferMode(false);
         await rm(dir, { recursive: true });

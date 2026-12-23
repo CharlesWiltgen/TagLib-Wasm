@@ -132,7 +132,7 @@ export interface AudioFile {
     setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
     setMP4Item(key: string, value: string): void;
     setPictures(pictures: Picture[]): void;
-    setProperties(properties: PropertyInput, options?: PropertyWriteOptions): string[];
+    setProperties(properties: PropertyInput, options?: PropertyWriteOptions): TagWriteResult;
     setProperty<K extends PropertyKey_2>(key: K, value: PropertyValue<K>): void;
     setProperty(key: string, value: string): void;
     setRating(rating: number, email?: string): void;
@@ -1182,6 +1182,7 @@ export type TagLibErrorOf<C extends TagLibErrorCode> = C extends unknown ? TagLi
 
 // @public
 export interface TagWriteResult {
+    leftOut: string[];
     notStored: string[];
 }
 

@@ -272,7 +272,7 @@ export class TagLib {
    * @param tags - Tag fields to update (partial update supported).
    * @param options - `strict`: throw instead, and leave the file, when a field
    *   cannot be stored.
-   * @returns The fields that the file cannot store.
+   * @returns The fields that the file cannot store, and those left out.
    * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode.
    * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
    * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
@@ -290,9 +290,9 @@ export class TagLib {
         destination.expectation(),
       );
       try {
-        const notStored = mergeTagUpdates(file, tags, options);
+        const result = mergeTagUpdates(file, tags, options);
         await saveToDestination(file, bound, destination);
-        return { notStored };
+        return result;
       } finally {
         file.dispose();
       }
@@ -306,7 +306,7 @@ export class TagLib {
    * @param tags - Tag fields to set on the copy.
    * @param options - `strict`: throw instead, and write no copy, when a field
    *   cannot be stored.
-   * @returns The fields that the copy cannot store.
+   * @returns The fields that the copy cannot store, and those left out.
    * @throws {TagLibError} `PROPERTY_NOT_STORED`, in strict mode.
    * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
    * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
@@ -329,9 +329,9 @@ export class TagLib {
       // re-reads the complete source and replays the accepted edits.
       const file = await this.open(boundSource);
       try {
-        const notStored = mergeTagUpdates(file, tags, options);
+        const result = mergeTagUpdates(file, tags, options);
         await saveToDestination(file, boundDest, destination);
-        return { notStored };
+        return result;
       } finally {
         file.dispose();
       }
