@@ -23,10 +23,7 @@ function bytesFromBase64(value) {
 export default {
   async fetch(_request, env) {
     try {
-      const taglib = await TagLib.initialize({
-        wasmModule: taglibWasm,
-        forceWasmType: "emscripten",
-      });
+      const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
       const file = await taglib.open(bytesFromBase64(env.FIXTURE_B64));
       try {
         return Response.json({

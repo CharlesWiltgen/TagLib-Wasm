@@ -36,6 +36,7 @@ const fixture = await readFile(FIXTURE);
 // Miniflare cannot follow the browser bundle's dynamic `import()` of
 // taglib-wrapper.js, so bundle the JS into one module. The static wasm import
 // stays external: Miniflare's CompiledWasm rule turns it into a Module.
+// Nothing else is external or stubbed: a user's `wrangler deploy` has no stub.
 const bundled = await build({
   entryPoints: [WORKER],
   bundle: true,
@@ -47,49 +48,43 @@ const bundled = await build({
   write: false,
   outfile: "smoke-worker.mjs",
   logLevel: "silent",
-  plugins: [
-    {
-      // The Emscripten wrapper's dead Node branch imports "module" for
-      // createRequire. Workerd never takes that branch, but esbuild still
-      // resolves it; a stub keeps the bundle self-contained.
-      name: "stub-node-module",
-      setup(build) {
-        build.onResolve({ filter: /^module$/ }, () => ({
-          path: "module",
-          namespace: "taglib-node-stub",
-        }));
-        build.onLoad({ filter: /.*/, namespace: "taglib-node-stub" }, () => ({
-          contents:
-            "export function createRequire() { throw new Error('node:module is not available in Workers'); }",
-          loader: "js",
-        }));
-      },
-    },
-  ],
 });
 
 await writeFile(BUNDLE, bundled.outputFiles[0].text);
 
-const mf = new Miniflare({
-  modules: true,
-  modulesRoot: ROOT,
-  scriptPath: BUNDLE,
-  compatibilityDate: "2025-01-01",
-  modulesRules: [{ type: "CompiledWasm", include: ["**/*.wasm"] }],
-  bindings: { FIXTURE_B64: fixture.toString("base64") },
-});
+const CONFIGURATIONS = [
+  { compatibilityDate: "2024-01-01" },
+  { compatibilityDate: "2026-06-01", compatibilityFlags: ["nodejs_compat"] },
+];
+
+async function readTagInWorker(configuration) {
+  const mf = new Miniflare({
+    modules: true,
+    modulesRoot: ROOT,
+    scriptPath: BUNDLE,
+    modulesRules: [{ type: "CompiledWasm", include: ["**/*.wasm"] }],
+    bindings: { FIXTURE_B64: fixture.toString("base64") },
+    ...configuration,
+  });
+  try {
+    const response = await mf.dispatchFetch("http://localhost/");
+    return await response.json();
+  } finally {
+    await mf.dispose();
+  }
+}
 
 try {
-  const response = await mf.dispatchFetch("http://localhost/");
-  assert.equal(response.status, 200, `HTTP ${response.status}`);
-  const data = await response.json();
-  assert.deepEqual(
-    { ok: data.ok, title: data.title },
-    { ok: true, title: "Kiss" },
-    `Workers read failed: ${JSON.stringify(data)}`,
-  );
-  console.log("Workers smoke passed: static wasm module read");
+  for (const configuration of CONFIGURATIONS) {
+    const name = JSON.stringify(configuration);
+    const data = await readTagInWorker(configuration);
+    assert.deepEqual(
+      { ok: data.ok, title: data.title },
+      { ok: true, title: "Kiss" },
+      `Workers read failed with ${name}: ${JSON.stringify(data)}`,
+    );
+    console.log(`Workers smoke passed with ${name}`);
+  }
 } finally {
-  await mf.dispose();
   await rm(BUNDLE, { force: true });
 }

@@ -27,12 +27,10 @@ import process from "node:process";
  * Each patch declares:
  *   find     — matches the UNPATCHED construct
  *   replace  — string or function, as for String.replace
- *   applied  — optional: matches glue this patch has ALREADY been applied to,
+ *   applied  — matches glue this patch has ALREADY been applied to,
  *              so a re-run reports success rather than a spurious failure.
- *              When present it is checked BEFORE find, so a patch can never
- *              run a second time over its own output. Omitted when `find`
- *              deliberately matches its own output (patch 2), which is
- *              idempotent by construction.
+ *              It is checked BEFORE find, so a patch can never run a second
+ *              time over its own output.
  */
 /**
  * Whitespace that may also contain comments. A minified build has none of this;
@@ -45,18 +43,21 @@ const GAP = String.raw`(?:\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/))*\s*`;
 
 export const PATCHES = [
   {
-    // Emscripten has no Deno branch: it sees `process` and assumes Node.
+    // Emscripten has no Deno branch: it sees `process` and assumes Node. A
+    // Cloudflare Worker with `nodejs_compat` has a `process` too, but no
+    // files: it takes the web path.
     // The trailing lookahead makes this refuse its own output, so a re-run does
     // not insert a second definition. Every `find` here must do that or match
     // its output exactly; that is what keeps the set idempotent.
     name: "deno-environment-detection",
     find: /var\s+ENVIRONMENT_IS_NODE\s*=\s*globalThis\.process\?\.versions\?\.node\s*&&\s*globalThis\.process\?\.type\s*!=\s*"renderer"(?!\s*&&\s*!ENVIRONMENT_IS_DENO)/,
-    replace: `var ENVIRONMENT_IS_DENO=typeof Deno!=="undefined";var ENVIRONMENT_IS_NODE=globalThis.process?.versions?.node&&globalThis.process?.type!="renderer"&&!ENVIRONMENT_IS_DENO`,
+    replace: `var ENVIRONMENT_IS_DENO=typeof Deno!=="undefined";var ENVIRONMENT_IS_NODE=globalThis.process?.versions?.node&&globalThis.process?.type!="renderer"&&!ENVIRONMENT_IS_DENO&&globalThis.navigator?.userAgent!="Cloudflare-Workers"`,
     applied: /var\s+ENVIRONMENT_IS_DENO\s*=/,
   },
   {
-    // Normalises the createRequire block; `find` deliberately also matches its
-    // own output, so this one is idempotent without an `applied` probe.
+    // Every name the glue requires is a Node builtin, which Node and Bun give
+    // without an import. Bundlers for browsers and Workers follow the import
+    // even though the branch never runs there, and fail to resolve it.
     // emcc <=6.0.9 emitted `await import("node:module")`; 6.0.12 parenthesizes
     // the call (`await(import("node:module"))`), so both shapes are accepted.
     name: "node-module-loading",
@@ -69,7 +70,8 @@ export const PATCHES = [
         GAP +
         `var\\s+require\\s*=\\s*createRequire\\(\\s*import\\.meta\\.url\\s*\\)\\s*;?\\s*\\}`,
     ),
-    replace: `if(ENVIRONMENT_IS_NODE){const{createRequire}=await import("module");var require=createRequire(import.meta.url)}`,
+    replace: `if(ENVIRONMENT_IS_NODE){var require=name=>process.getBuiltinModule(name)}`,
+    applied: /process\.getBuiltinModule\(/,
   },
   {
     name: "deno-file-reading",
@@ -138,7 +140,7 @@ export function applyDenoCompatPatches(source) {
   for (const patch of PATCHES) {
     // Check the already-patched probe first: a patch whose `find` could still
     // match a prefix of its own output must never apply twice.
-    if (patch.applied?.test(content)) {
+    if (patch.applied.test(content)) {
       applied.push(patch.name);
       continue;
     }

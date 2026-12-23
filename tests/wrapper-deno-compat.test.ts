@@ -116,8 +116,10 @@ describe("fix-deno-compat", () => {
     const wrapper = readFileSync(WRAPPER, "utf8");
     expect(wrapper).toContain("var ENVIRONMENT_IS_DENO=typeof Deno");
     expect(wrapper).toContain(
-      'if(ENVIRONMENT_IS_NODE){const{createRequire}=await import("module")',
+      "if(ENVIRONMENT_IS_NODE){var require=name=>process.getBuiltinModule(name)}",
     );
+    // Bundlers for browsers and Workers cannot resolve a Node builtin.
+    expect(wrapper).not.toMatch(/\bimport\s*\(/);
     expect(wrapper).toContain("if(ENVIRONMENT_IS_DENO){readBinary=async");
     expect(wrapper).toContain("(!ENVIRONMENT_IS_NODE||ENVIRONMENT_IS_DENO)");
     // The JSR unfurl alias: bare key (the build guard greps it) plus the
@@ -138,6 +140,7 @@ describe("fix-deno-compat", () => {
       for (const name of PATCH_NAMES) expect(result.stdout).toContain(name);
       const patched = readFileSync(absolute, "utf8");
       expect(patched).toMatch(/var\s+ENVIRONMENT_IS_DENO\s*=/);
+      expect(patched).not.toMatch(/\bimport\s*\(/);
       expectBomDecoderPatched(patched);
       expect(patched).toMatch(/var imports=\{[A-Za-z_$][\w$]*:wasmImports/);
       expect(patched).toContain('"./a":wasmImports');
