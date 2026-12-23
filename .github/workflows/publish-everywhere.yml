@@ -64,8 +64,8 @@ concurrency:
 #
 # CI gate: release-safe.sh already waits for ci.yml to pass before dispatching.
 # The wait step here is belt-and-suspenders for the workflow_dispatch path and
-# for direct release edits — it uses scripts/wait-for-ci.sh with per-leg
-# classification so flaky legs don't block a publish. Windows is gated
+# for direct release edits — it uses scripts/wait-for-ci.sh, which
+# requires the whole run to succeed. Windows is gated
 # separately by the test-windows job below because ci.yml is ubuntu-only.
 
 jobs:
@@ -449,7 +449,7 @@ jobs:
             echo "::endgroup::"
 
             # Idempotent: treat "already published" as success.
-            if echo "$OUTPUT" | grep -qiE "already published|already exists"; then
+            if grep -qiE "already published|already exists" <<<"$OUTPUT"; then
               echo "✅ JSR version already published, treating as success"
               echo "published=true" >> "$GITHUB_OUTPUT"
               exit 0
@@ -622,7 +622,7 @@ jobs:
             echo "::endgroup::"
 
             # Idempotent: treat "already published" / 409 as success.
-            if echo "$OUTPUT" | grep -qiE "previously published|cannot publish over|EPUBLISHCONFLICT|403 Forbidden.*cannot publish"; then
+            if grep -qiE "previously published|cannot publish over|EPUBLISHCONFLICT|403 Forbidden.*cannot publish" <<<"$OUTPUT"; then
               echo "✅ NPM version already published, treating as success"
               echo "published=true" >> "$GITHUB_OUTPUT"
               exit 0
@@ -811,7 +811,7 @@ jobs:
             echo "::endgroup::"
 
             # Idempotent: treat "already published" / 409 as success.
-            if echo "$OUTPUT" | grep -qiE "previously published|cannot publish over|EPUBLISHCONFLICT|409 Conflict"; then
+            if grep -qiE "previously published|cannot publish over|EPUBLISHCONFLICT|409 Conflict" <<<"$OUTPUT"; then
               echo "✅ GitHub Packages version already published, treating as success"
               echo "published=true" >> "$GITHUB_OUTPUT"
               exit 0
@@ -1142,7 +1142,10 @@ jobs:
             echo "Release ${TAG}." > "$NOTES"
           fi
 
-          PREV=$(git describe --tags --abbrev=0 "${TAG}^" 2>/dev/null || echo "")
+          # A stable release covers everything since the last stable one.
+          EXCLUDE=()
+          case "$VERSION" in *-*) ;; *) EXCLUDE=(--exclude '*-*') ;; esac
+          PREV=$(git describe --tags --abbrev=0 "${EXCLUDE[@]}" "${TAG}^" 2>/dev/null || echo "")
           if [ -n "$PREV" ]; then
             printf '\n**Full Changelog**: https://github.com/%s/compare/%s...%s\n' \
               "${{ github.repository }}" "$PREV" "$TAG" >> "$NOTES"

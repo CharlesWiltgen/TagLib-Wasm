@@ -327,11 +327,11 @@ run_preflight_checks() {
         exit 1
     fi
     # Check for essential files
-    if ! echo "$pack_output" | grep -q "dist/index.js"; then
+    if ! grep -q "dist/index.js" <<<"$pack_output"; then
         print_error "dist/index.js missing from NPM package"
         exit 1
     fi
-    if ! echo "$pack_output" | grep -q "dist/index.d.ts"; then
+    if ! grep -q "dist/index.d.ts" <<<"$pack_output"; then
         print_error "dist/index.d.ts missing from NPM package"
         exit 1
     fi
@@ -448,6 +448,29 @@ unwrap_release_notes() {
     '
 }
 
+# Refuse a release without notes, and one whose install notice does not fit it:
+# README.md and AGENTS.md are frozen into the published package.
+check_release_text() {
+    local version=$1 file has_notice wants_notice=no
+    [[ "$version" == *-* ]] && wants_notice=yes
+
+    if [ -z "$(read_changelog_section "$version")$(read_changelog_section Unreleased)" ]; then
+        print_error "CHANGELOG.md has no notes for $version"
+        print_warning "Write them under '## Unreleased': they are the body of the GitHub release"
+        exit 1
+    fi
+
+    for file in README.md AGENTS.md; do
+        has_notice=no
+        grep -q 'taglib-wasm@beta' "$file" && has_notice=yes
+        if [ "$has_notice" != "$wants_notice" ]; then
+            print_error "$file: beta install notice present: $has_notice, needed for $version: $wants_notice"
+            exit 1
+        fi
+    done
+    print_success "Release notes and install notices fit $version"
+}
+
 cut_changelog_section() {
     local new_version=$1
     local changelog="CHANGELOG.md"
@@ -481,7 +504,6 @@ cut_changelog_section() {
 }
 
 # Function to wait for remote CI to pass on the current HEAD commit.
-# Required legs must succeed; flaky legs (Windows/macOS) are tolerated.
 # This blocks the release flow so we never tag a commit that hasn't validated.
 wait_for_remote_ci() {
     local commit_sha
@@ -788,33 +810,27 @@ publish_release() {
     fi
 
     print_step "Dispatching the publish workflow for $version..."
-    if ! gh workflow run publish-everywhere.yml "${dispatch_args[@]}"; then
+    # The run is the one gh names. Looking it up by commit finds the previous
+    # attempt when a failed release is started a second time.
+    local dispatched run_id
+    if ! dispatched=$(gh workflow run publish-everywhere.yml "${dispatch_args[@]}" 2>&1); then
+        printf '%s\n' "$dispatched" >&2
         print_error "Could not dispatch the publish workflow"
         print_warning "Dispatch it manually: gh workflow run publish-everywhere.yml -f version=$version -f notes=\"\$(the version's CHANGELOG section)\""
         exit 1
     fi
 
-    # Find the run we just queued: match the commit whose CI we waited on.
-    local commit_sha run_id=""
-    commit_sha=$(git rev-parse HEAD)
+    run_id=$(grep -oE 'actions/runs/[0-9]+' <<<"$dispatched" | grep -oE '[0-9]+$' || true)
 
-    # Probed before the polling loop so every return path below can say whether
-    # an approval gate is on the critical path: the run-not-appeared path returns
+    # Probed first so every return path below can say whether
+    # an approval gate is on the critical path: the unknown-run path returns
     # without a run id, and its operator is the one least likely to learn by
     # other means that the release may be sitting on a human.
     local gate_rules
     gate_rules=$(release_environment_rules)
 
-    for _ in $(seq 1 12); do
-        run_id=$(gh run list --workflow=publish-everywhere.yml --limit 10 \
-            --json databaseId,headSha,event \
-            --jq "[.[] | select(.headSha == \"$commit_sha\" and .event == \"workflow_dispatch\")][0].databaseId // empty" 2>/dev/null || true)
-        [ -n "$run_id" ] && break
-        sleep 5
-    done
-
     if [ -z "$run_id" ]; then
-        print_warning "Dispatched, but the run has not appeared yet."
+        print_warning "Dispatched, but gh did not name the run."
         print_warning "Monitor: https://github.com/CharlesWiltgen/TagLib-Wasm/actions/workflows/publish-everywhere.yml"
         announce_approval_gate "" "$gate_rules"
         return 0
@@ -928,6 +944,12 @@ main() {
         local current_version
         current_version=$(node -p "require('./package.json').version")
 
+        if [[ "$current_version" == *-* ]]; then
+            print_error "The version after $current_version is your decision: name it"
+            print_warning "For example: pnpm run release -- ${current_version%%-*}"
+            exit 1
+        fi
+
         # Parse version components
         IFS='.' read -ra VERSION_PARTS <<< "$current_version"
         local major="${VERSION_PARTS[0]}"
@@ -958,6 +980,7 @@ main() {
         check_main_branch
         check_clean_working_tree
         check_up_to_date
+        check_release_text "$new_version"
     fi
 
     # Check current version synchronization. The declaration is split from the
