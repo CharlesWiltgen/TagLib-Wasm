@@ -169,13 +169,14 @@ When using `deno compile`, you need to handle the WASM file:
 
 ```typescript
 // Option 1: Embed the WASM file in your binary
-const wasmData = await Deno.readFile("./taglib.wasm");
-const taglib = await TagLib.initialize({ wasmData });
+const wasmBinary = await Deno.readFile("./taglib-web.wasm");
+const taglib = await TagLib.initialize({ wasmBinary });
 
 // Option 2: Load from a URL
 const taglib = await TagLib.initialize({
+  // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
 });
 ```
 

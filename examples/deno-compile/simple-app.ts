@@ -9,6 +9,7 @@
  */
 
 import { readTags, TagLib } from "../../src/index.ts";
+import { VERSION } from "../../src/version.ts";
 import { isMainModule } from "../common/is-main.ts";
 
 // Create a test WAV file with minimal valid header
@@ -72,8 +73,7 @@ async function main() {
     // Initialize TagLib with CDN URL
     console.log("Initializing TagLib from CDN...");
     const taglib = await TagLib.initialize({
-      wasmUrl:
-        "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+      wasmUrl: `https://cdn.jsdelivr.net/npm/taglib-wasm@${VERSION}/dist/taglib-web.wasm`,
     });
     console.log("✅ TagLib initialized successfully!\n");
 

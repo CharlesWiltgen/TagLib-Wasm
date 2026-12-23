@@ -60,10 +60,6 @@ npm package too.
 
 ## Installation
 
-> **Beta:** This README describes 3.0. A plain install gives 2.x, where some of these
-> samples do not work. For 3.0, use `taglib-wasm@beta` in place of `taglib-wasm`, or
-> `jsr:@charlesw/taglib-wasm@^3.0.0-beta.1` from JSR.
-
 ### Node.js
 
 ```bash
@@ -674,7 +670,7 @@ A one-file app that calls the function named, minified by esbuild, without the W
 | `pictureToDataURL` from `taglib-wasm/web` | 156 KB         | 0.2 KB         |
 
 A browser bundle is 51 KB with gzip. The browser also loads `taglib-web.wasm`, which is
-1,034 KB, or 369 KB with gzip. Rollup, Vite and webpack give similar sizes.
+1,038 KB, or 370 KB with gzip. Rollup, Vite and webpack give similar sizes.
 
 - **Import what you need** – In a Node.js bundle, an import from `taglib-wasm` adds only what
   you use. The browser entries are bundled in advance, so they cost about the same whatever

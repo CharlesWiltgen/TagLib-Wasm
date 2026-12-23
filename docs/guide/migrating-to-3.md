@@ -6,9 +6,6 @@ paths are the same as in 2.x.
 
 ## Checklist
 
-> **Beta:** 3.0.0 is not out yet. Until then, use `taglib-wasm@beta` in place of
-> `taglib-wasm@3`, or `jsr:@charlesw/taglib-wasm@^3.0.0-beta.1`.
-
 1. Run your tests on 2.x and note the result, so that you can tell old failures from new ones.
 2. Install 3.0 with `npm install taglib-wasm@3`, `pnpm add taglib-wasm@3` or
    `bun add taglib-wasm@3`. In Deno, import `npm:taglib-wasm@3` or
@@ -67,6 +64,7 @@ has the 3.0 API, recipes and common mistakes in one file. It is in the npm packa
 | `isValidAudioFile()` for a path that may not exist                                 | [`try` and `catch`](#questions-about-a-file-have-an-answer-or-an-error)                                 |
 | `scanFolder()` without `extensions`                                                | [Expect more files](#smaller-changes-at-run-time)                                                       |
 | `"COMMENT:ITUNNORM"` or `"COMMENT:ITUNSMPB"` from `properties()`                   | [`appleSoundCheck`, `appleGaplessInfo`](#smaller-changes-at-run-time)                                   |
+| `wasmUrl` with `@latest` or another version in it                                  | [The exact version that you installed](#smaller-changes-at-run-time)                                    |
 | `ITRK`, `involvedPeople` or `producer` from `PROPERTIES` or `FormatMappings`       | [The new names](#smaller-changes-at-run-time)                                                           |
 
 The rest of this page explains each change, first what the compiler finds, then what behaves
@@ -355,6 +353,9 @@ it. So a file can show an artist or a cover that 2.x did not. See
   `TXXX` frame, which iTunes does not use for them. Such a frame is still read, and writing
   another value moves it. To move an unchanged value, call `removeProperty()` before
   `setProperty()`.
+- **`wasmUrl`** – The Wasm file must be of the release that you installed, such as
+  `taglib-wasm@3.0.0`. The code of 2.x does not start with the Wasm file of 3.0, so with
+  `@latest` in the address a site on 2.x stops when 3.0.0 comes out, before you upgrade it.
 - **`clearTags()`** – It leaves what the file says about its own audio, such as the data for
   gapless playback.
 - **`PROPERTIES` and `FormatMappings`** – The track number of a WAV is `IPRT`, no longer `ITRK`.

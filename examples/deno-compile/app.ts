@@ -16,13 +16,14 @@ import {
   readTags,
   TagLib,
 } from "../../src/index.ts";
+import { VERSION } from "../../src/version.ts";
 import { isMainModule } from "../common/is-main.ts";
 
 // Configuration from environment
 const USE_EMBEDDED = Deno.env.get("USE_EMBEDDED_WASM") === "true";
 const WASM_URL =
   Deno.env.get("WASM_URL") ||
-  "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm";
+  `https://cdn.jsdelivr.net/npm/taglib-wasm@${VERSION}/dist/taglib-web.wasm`;
 
 /**
  * Initialize TagLib with appropriate WASM loading strategy

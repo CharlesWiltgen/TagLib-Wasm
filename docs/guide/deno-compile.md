@@ -67,8 +67,9 @@ For online-only tools, use a CDN URL:
 import { TagLib } from "npm:taglib-wasm";
 
 const taglib = await TagLib.initialize({
+  // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
 });
 
 using file = await taglib.open("audio.mp3");
@@ -189,8 +190,9 @@ async function initializeTagLib(): Promise<TagLib> {
 
   // Development or fallback
   return await TagLib.initialize({
+    // The version that you installed
     wasmUrl:
-      "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+      "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
   });
 }
 
@@ -323,9 +325,10 @@ resolves paths relative to the entry point or the library module.
 Support runtime configuration:
 
 ```typescript
+// The version that you installed
 const WASM_URL =
   Deno.env.get("TAGLIB_WASM_URL") ||
-  "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm";
+  "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm";
 ```
 
 ## Comparison Table
@@ -396,4 +399,5 @@ Complete working examples are available in the repository:
 - **Cache the Wasm file**: frequently used tools should keep it on local disk
 - **Use your own CDN**: Host the WASM file on your infrastructure for
   reliability
-- **Version pinning**: Use specific versions instead of `@latest` for stability
+- **Version pinning**: Give `wasmUrl` the exact version that you installed, never
+  `@latest`. The Wasm file of another release can make `TagLib.initialize()` fail

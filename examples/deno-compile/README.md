@@ -44,8 +44,9 @@ import { readTags, TagLib } from "../../src/index.ts";
 
 // Initialize with CDN URL (uses streaming compilation)
 const taglib = await TagLib.initialize({
+  // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
 });
 
 // Read tags from a file

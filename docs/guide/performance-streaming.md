@@ -8,8 +8,9 @@ When you initialize TagLib-Wasm with a URL:
 
 ```typescript
 const taglib = await TagLib.initialize({
+  // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
 });
 ```
 
@@ -53,8 +54,9 @@ import { TagLib } from "taglib-wasm";
 
 // Recommended: Load from CDN with streaming
 const taglib = await TagLib.initialize({
+  // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
 });
 
 // Also good: Use your own CDN
@@ -63,8 +65,10 @@ const ownCdnTaglib = await TagLib.initialize({
 });
 ```
 
-> **Production:** pin an exact version (`taglib-wasm@2.2.3`) rather than
-> `@latest`, so a new release can't swap the Wasm under a running deployment.
+> **Use the exact version that you installed**, not `@latest` or `@3`. The code and the
+> Wasm file of one release belong together. With `@latest`, a new release gives your site
+> another Wasm file, and `TagLib.initialize()` can fail. To serve the file yourself, let your
+> build copy it from `node_modules/taglib-wasm/dist/taglib-web.wasm`, so that it always fits.
 > See [Deno Compile → Tips for Production](./deno-compile.md#tips-for-production).
 
 ### 2. Ensure Proper Server Headers
@@ -82,8 +86,9 @@ Cache-Control: public, max-age=31536000
 ```typescript
 console.time("TagLib initialization");
 const taglib = await TagLib.initialize({
+  // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@latest/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
 });
 console.timeEnd("TagLib initialization");
 // The first call includes the Wasm download; the second is served from cache.
