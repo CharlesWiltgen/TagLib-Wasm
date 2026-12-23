@@ -449,7 +449,7 @@ unwrap_release_notes() {
 }
 
 # Refuse a release without notes, and one whose install notice does not fit it:
-# README.md is frozen into the published package, and AGENTS.md says the same.
+# README.md and AGENTS.md are frozen into the published package.
 check_release_text() {
     local version=$1 file has_notice wants_notice=no
     [[ "$version" == *-* ]] && wants_notice=yes

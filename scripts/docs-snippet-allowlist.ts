@@ -9,6 +9,8 @@
  * Key format: `<doc path>#<1-based ordinal among that file's TS fences>`.
  */
 export const ALLOWLIST: Record<string, string> = {
+  "AGENTS.md#10":
+    "Shows the Deno and Node.js imports as alternatives in one block; duplicate TagLib and readTags bindings are intentional.",
   "README.md#1":
     "Shows the JSR and npm import specifiers as alternatives in one block; the duplicate TagLib binding is intentional.",
   "docs/advanced/troubleshooting.md#1":

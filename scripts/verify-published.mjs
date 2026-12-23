@@ -161,7 +161,7 @@ if (localArtifact) {
   }
 
   // The delivered set. `files` names dist/** plus package.json, README.md,
-  // LICENSE, NOTICE and the migration guide (scripts/check-package-files.sh pins that allowlist on the repo
+  // LICENSE, NOTICE, AGENTS.md and the migration guide (scripts/check-package-files.sh pins that allowlist on the repo
   // side); npm filters anything else at pack time, so extra staging files
   // are harmless and omissions are not.
   // cannot ship — but a file the staging step forgot to copy is lost silently
@@ -175,6 +175,7 @@ if (localArtifact) {
     "NOTICE",
     "legal/COPYING.LGPL",
     "docs/guide/migrating-to-3.md",
+    "AGENTS.md",
   ].filter((f) => !existsSync(join(installed, f)));
   if (missing.length > 0 || !existsSync(join(installed, "dist"))) {
     console.error(`\n✗ ${label} is missing files the registry must receive:`);

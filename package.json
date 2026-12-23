@@ -34,6 +34,7 @@
     "url": "git+https://github.com/CharlesWiltgen/TagLib-Wasm.git"
   },
   "files": [
+    "AGENTS.md",
     "dist/**/*",
     "docs/guide/migrating-to-3.md",
     "README.md",

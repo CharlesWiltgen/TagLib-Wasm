@@ -13,11 +13,11 @@ cd "$ROOT"
 # top-level entry (a vendored subtree, a stray build dir) must be a deliberate
 # edit here too — that is the point. Keep it equal to what the Publish
 # workflow's "Prepare publish directory" steps copy: `dist/` plus
-# package.json, README.md, LICENSE, NOTICE and the migration guide. A `files` entry that the workflow
+# package.json, README.md, LICENSE, NOTICE, AGENTS.md and the migration guide. A `files` entry that the workflow
 # does not stage ships in `npm pack` but never in the published package, which makes
 # every local tarball test a test of the wrong artifact.
 EXPECTED="$(printf '%s\n' \
-  'LICENSE' 'NOTICE' 'README.md' 'dist/**/*' \
+  'AGENTS.md' 'LICENSE' 'NOTICE' 'README.md' 'dist/**/*' \
   'docs/guide/migrating-to-3.md' 'legal/COPYING.LGPL' | LC_ALL=C sort)"
 ACTUAL="$(node -e 'process.stdout.write(require("./package.json").files.slice().sort().join("\n"))')"
 if [ "$EXPECTED" != "$ACTUAL" ]; then
@@ -46,7 +46,7 @@ if [ -n "$STRAY" ]; then
 fi
 
 # (c) The packed set is exactly what the publish workflow stages: everything
-# under dist/ plus package.json, README.md, LICENSE, NOTICE and the migration guide. This is the half (a)
+# under dist/ plus package.json, README.md, LICENSE, NOTICE, AGENTS.md and the migration guide. This is the half (a)
 # cannot see: (a) pins the allowlist text, this pins the resulting file set, so
 # an entry that makes `npm pack` ship files the workflow never copies fails
 # here instead of shipping a tarball nobody tested.
@@ -60,6 +60,7 @@ OUTSIDE="$(printf '%s' "$PACK" | node -e '
       "NOTICE",
       "legal/COPYING.LGPL",
       "docs/guide/migrating-to-3.md",
+      "AGENTS.md",
     ]);
     const files = JSON.parse(s)[0].files.map((f) => f.path);
     process.stdout.write(
@@ -88,6 +89,7 @@ REQUIRED_MISSING="$(printf '%s' "$PACK" | node -e '
       "NOTICE",
       "legal/COPYING.LGPL",
       "docs/guide/migrating-to-3.md",
+      "AGENTS.md",
     ];
     const files = new Set(JSON.parse(s)[0].files.map((f) => f.path));
     process.stdout.write(required.filter((f) => !files.has(f)).join("\n"));

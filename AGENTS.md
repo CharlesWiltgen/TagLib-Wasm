@@ -61,6 +61,7 @@ import {
   applyCoverArt,
   applyTags,
   applyTagsToFile,
+  editTagsBatch,
   readCoverArt,
   readMediaChecksum,
   readMetadataBatch,
@@ -68,6 +69,7 @@ import {
   readPropertiesBatch,
   readTags,
   readTagsBatch,
+  writeTagsBatch,
 } from "taglib-wasm/simple";
 
 // Read
@@ -161,7 +163,7 @@ interface Tag {
 }
 
 // ExtendedTag adds (all optional):
-//   albumArtist, composer, conductor, copyright, isrc, lyricist: string[]
+//   albumArtist, composer, conductor, copyright, encodedBy, isrc, lyricist: string[]
 //   label, subtitle, producer: string[]
 //   originalArtist, originalAlbum, originalDate: string[]
 //   titleSort, artistSort, albumSort, albumArtistSort, composerSort: string[]
@@ -183,7 +185,7 @@ interface Tag {
 //     -2.23828125 dB). readTags() converts int/256; a number you pass to
 //     applyTags() is converted with round(dB*256) (lossless for values that
 //     came from a file), a string[] passes the raw wire integer verbatim.
-//   appleSoundCheck (iTunNORM), appleGaplessInfo (iTunSMPB): string[]
+//   appleSoundCheck (iTunNORM): string[]
 //   trackNumber: string | string[]  — RAW track field ("03", "3/12"); counts more
 //     than the numeric `track` on write, as `date` than `year` and `itunesAdvisory`
 //     than `advisory` (a loser that says something else is in notStored; where only
@@ -191,7 +193,11 @@ interface Tag {
 //     round-trip without destroying a "/total" suffix
 //   discNumber, totalTracks, totalDiscs, bpm: number
 //   compilation: boolean
-//   pictures: Picture[]; ratings, lyrics, chapters: array types
+//   lyrics: an array of objects
+// Only read, never written by applyTags():
+//   pictures, ratings, chapters  — write with setPictures(), setRatings(), setChapters()
+//   appleGaplessInfo (iTunSMPB)  — write with setProperty()
+//   bext, bextData, ixml, extraProperties
 ```
 
 ## Full API Reference
@@ -731,6 +737,8 @@ input.addEventListener("change", async (e) => {
 
 ## Contributing
 
+This part is for work in the TagLib-Wasm repository. To use the package, stop here.
+
 ### Setup
 
 ```bash
@@ -837,9 +845,8 @@ catches bundler-resolution breaks — e.g. a JSR import that isn't an npm
 dependency — that pass the test suite but break the published package.
 
 **What actually ships.** The published package is `dist/` plus `package.json`,
-`README.md`, `LICENSE`, `NOTICE` and `legal/COPYING.LGPL` — nothing else: neither
-`src/` nor `AGENTS.md` is
-published. (`LICENSE` is the MIT text only, so GitHub detects the license;
+`README.md`, `AGENTS.md`, `docs/guide/migrating-to-3.md`, `LICENSE`, `NOTICE` and
+`legal/COPYING.LGPL` — nothing else: `src/` is not published. (`LICENSE` is the MIT text only, so GitHub detects the license;
 `NOTICE` and `legal/COPYING.LGPL` carry the LGPL notice and text for the
 compiled TagLib in the Wasm binaries.)
 `package.json` `files` (plus npm's own auto-includes) decides what the

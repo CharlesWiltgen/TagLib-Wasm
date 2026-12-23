@@ -540,7 +540,7 @@ jobs:
           # Create a clean directory with only files to publish
           mkdir -p publish-dir
           cp -r dist publish-dir/
-          cp package.json README.md LICENSE NOTICE publish-dir/
+          cp package.json README.md AGENTS.md LICENSE NOTICE publish-dir/
           cp -r legal publish-dir/
           cp --parents docs/guide/migrating-to-3.md publish-dir/
           cd publish-dir
@@ -711,7 +711,7 @@ jobs:
           # Create a clean directory with only files to publish
           mkdir -p publish-dir
           cp -r dist publish-dir/
-          cp package.json README.md LICENSE NOTICE publish-dir/
+          cp package.json README.md AGENTS.md LICENSE NOTICE publish-dir/
           cp -r legal publish-dir/
           cp --parents docs/guide/migrating-to-3.md publish-dir/
 

@@ -2,7 +2,7 @@
 /**
  * Docs snippets gate (taglib-d8dy).
  *
- * Documentation is a primary API surface: README and docs/ carry hundreds of
+ * Documentation is a primary API surface: README, AGENTS.md and docs/ carry hundreds of
  * TypeScript fences, and before this gate nothing type-checked them —
  * `docs:coverage` only checks that a public NAME appears somewhere. A snippet
  * could call a signature that no longer exists and every gate stayed green.
@@ -47,7 +47,7 @@ const REPO = process.cwd();
 // Spawned through Node: pnpm's .cmd shim cannot be spawned without a shell on
 // Windows (Node >=18.20.2 refuses .cmd without shell: true).
 const TSC = join(REPO, "node_modules", "typescript", "lib", "tsc.js");
-const DOC_ROOTS = ["README.md", "docs"];
+const DOC_ROOTS = ["README.md", "AGENTS.md", "docs"];
 const SKIP_DIRS = new Set(["node_modules", ".vitepress", "dist", "cache"]);
 
 interface Snippet {

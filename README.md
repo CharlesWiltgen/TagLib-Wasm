@@ -24,6 +24,9 @@ TagLib-Wasm is the **universal tagging library for TypeScript/JavaScript**
 Its checklist says what to search for and what to change. The npm package has it as
 `docs/guide/migrating-to-3.md`.
 
+**For AI agents:** [AGENTS.md](AGENTS.md) has the API, recipes and common mistakes in one file. It is in the
+npm package too.
+
 ## Features
 
 - **Local filesystem support** – On Node.js and Deno, WASI enables seek-based
