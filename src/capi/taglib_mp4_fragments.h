@@ -4,15 +4,14 @@
  *
  * THE TAGLIB BEHAVIOR. A fragmented file is a row of fragments, each a moof and its
  * audio. A moof can state where the audio starts, counted from the beginning of the
- * file. A tag in front moves them all; TagLib corrects that in the first moof alone
- * (mp4tag.cpp updateOffsets, and the same in mp4qtchapterlist.cpp), so players read
- * the audio of every other one from the wrong place. Nor does it correct the index at
- * the end (mfra), which players can seek by.
+ * file. A tag in front moves them all. TagLib corrects that in each moof since our fix
+ * there (#1510, on top of 2.3.2 in lib/taglib), but not where the audio of a fragment
+ * stands in front of the tag, and not the index at the end (mfra), which players can
+ * seek by.
  *
  * Here the positions that a file states are noted before TagLib saves it. After that
  * each is written anew, moved by as much as the atom of the file that it leads to. The
- * atoms are listed here: TagLib stops at 50,000, and takes four zeros at the end of
- * user data, as QuickTime writes them, for an atom that hides all behind it.
+ * atoms are listed here, as TagLib stops at 50,000.
  *
  * DELETE mp4_positions() and settle_mp4_positions() when tests/mp4-fragments.test.ts
  * passes without them, and hides_mp4_parts() when tests/mp4-hidden-tracks.test.ts says
@@ -187,10 +186,8 @@ inline size_t count_written(TagLib::File* file, const Atom& parent, int depth) {
 
 /**
  * Whether the moov of \a file holds audio positions or a tag that TagLib does not find
- * (taglib-mfmy.74). It takes the four zeros that can end user data, as QuickTime
- * writes it, for an atom up to the end of the file, which hides what follows. Nor does
- * it look into a compressed moov (cmov, taglib-mfmy.76). A save would leave the
- * positions as they are and lose that audio.
+ * (taglib-mfmy.74): it does not look into a compressed moov (cmov, taglib-mfmy.76). A
+ * save would leave the positions as they are and lose that audio.
  */
 inline bool hides_mp4_parts(TagLib::File* file) {
     using namespace mp4_fragments_detail;

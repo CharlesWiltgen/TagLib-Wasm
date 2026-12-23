@@ -667,11 +667,12 @@ shown.
 
 **TagLib.** Some MP4 files, often made for streaming, are a row of fragments. Each can
 state where its audio starts, counted from the beginning of the file. A new or longer
-tag moves them all, and TagLib corrects that in the first fragment only. Players then
+tag moves them all, and TagLib 2.3.2 corrects that in the first fragment only. Players then
 read the audio of every other one from the wrong place. The save reports success. The
 index that players use to skip to a point in time is not corrected either.
 
-**TagLib-Wasm.** After a save, every such position moves by as much as the part of the
+**TagLib-Wasm.** Built with TagLib's own fix for the fragments (#1510), and corrects the index
+itself: after a save, every such position moves by as much as the part of the
 file that it lies in. Ordinary M4A files have no fragments and were not affected.
 
 **Tests.** `tests/mp4-fragments.test.ts` reads the audio from where the file says that it
@@ -679,16 +680,16 @@ is, as a player does.
 
 ## MP4: QuickTime user data hides tracks, and a save breaks their audio
 
-**TagLib.** The user data of a track can end in four zeros, as QuickTime writes it.
-TagLib takes them for an atom up to the end of the file and sees neither the tracks nor
-the tag behind it. Such a file usually shows no tags. When a save moves the audio, the positions
-of the hidden tracks are not corrected: their audio is lost, and the save reports success.
-The same happens to an old QuickTime file whose `moov` atom is compressed (`cmov`).
+**TagLib.** The user data of a track can end in four zeros, as QuickTime writes it. TagLib
+2.3.2 takes them for an atom up to the end of the file and sees neither the tracks nor the
+tag behind it. Such a file usually shows no tags. When a save moves the audio, the positions of
+the hidden tracks are not corrected: their audio is lost, and the save reports success. The
+same happens to an old QuickTime file whose `moov` atom is compressed (`cmov`).
 
-**TagLib-Wasm.** A save that would change such a file throws `SAVE_REFUSED` and
-writes nothing. Reading it has to be solved in TagLib. Until then, a tag that is not shown
-cannot be removed either: `clearTags()` finds nothing to clear, and returns the file as it
-is.
+**TagLib-Wasm.** Built with TagLib's own fix for the zeros (#1511), which TagLib 2.3.2 does
+not have yet, so the tags are shown and a save keeps the audio. A file with a compressed `moov`
+still shows no tags. A save that would change it throws `SAVE_REFUSED` and writes nothing, and
+`clearTags()` returns it as it is.
 
 **Tests.** `tests/mp4-hidden-tracks.test.ts`.
 
@@ -703,7 +704,7 @@ file. The save reports success.
 
 **TagLib-Wasm.** Built with TagLib's own fix (TagLib commit ab3526af, #1469), which
 writes such a size in one more byte. That fix is in no TagLib release yet, so TagLib-Wasm
-uses TagLib 2.3.2 with this one commit added, until the next release includes it.
+uses TagLib 2.3.2 with this commit added, until the next release includes it.
 
 **Tests.** `tests/live-edit-model.test.ts` ("a Matroska tag of 127 bytes keeps the one
 after it").

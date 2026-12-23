@@ -213,8 +213,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "The MP4 file has tracks or tags that cannot be read, as "
-            "in a compressed moov or behind user data that ends in zeros, which "
-            "QuickTime writes. A save could damage the audio";
+            "in a compressed moov. A save could damage the audio";
         return outcome;
     }
     if (taglib_wasm::has_unstatable_audio(established)) {

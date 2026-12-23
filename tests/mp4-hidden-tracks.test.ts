@@ -1,12 +1,11 @@
 /**
- * An MP4 in which TagLib cannot find every part is not written (taglib-mfmy.74).
- * QuickTime may end a track's user data with four zeros. TagLib takes them for an atom
- * up to the end of the file and sees nothing behind it. A tag that then moves the audio
- * leaves the positions of the hidden tracks as they were, and their audio is lost.
- * The same goes for a compressed moov, an old QuickTime form (taglib-mfmy.76).
+ * QuickTime may end a track's user data with four zeros. TagLib 2.3.2 takes them for an
+ * atom up to the end of the file and sees nothing behind it: a tag that then moves the
+ * audio leaves the positions of the hidden tracks as they were, and their audio is lost
+ * (taglib-mfmy.74). Our fix for it (TagLib #1511) is in lib/taglib.
  *
- * When such a file can be saved with its tags and audio, TagLib has learned to read it:
- * remove hides_mp4_parts() in src/capi/taglib_mp4_fragments.h.
+ * A compressed moov, an old QuickTime form, still hides everything (taglib-mfmy.76), so
+ * such a file is not written.
  */
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
@@ -142,32 +141,39 @@ async function compressedMoov(): Promise<Uint8Array> {
   );
 }
 
+/** The bytes at each position that the file states for its audio. */
+function chunkStarts(file: Buffer): Buffer {
+  const table = file.indexOf("stco") + 8;
+  return Buffer.concat(
+    Array.from({ length: file.readUInt32BE(table) }, (_, i) => {
+      const at = file.readUInt32BE(table + 4 + 4 * i);
+      return file.subarray(at, at + 64);
+    }),
+  );
+}
+
 describe("an MP4 with parts that TagLib cannot find", () => {
   for (const backend of ["wasi", "emscripten"] as const) {
     const open = async (data: Uint8Array) =>
       (await TagLib.initialize({ forceWasmType: backend })).open(data.slice());
 
-    it(`[${backend}] is refused by a save, and stays as it is`, async () => {
-      const source = await trackData(ZEROS);
-      const file = await open(source);
-      try {
-        // Without an edit there is nothing to write.
+    it(`[${backend}] is saved with its audio when user data ends in zeros`, async () => {
+      for (const source of [await trackData(ZEROS), await audioHidden()]) {
+        const file = await open(source);
+        const shown = file.getProperty("artist");
+        file.setProperty("title", "New".repeat(1000));
         expect(file.save()).toBe(true);
-        file.setProperty("title", "New");
-        expect(() => file.save()).toThrow(withCode("SAVE_REFUSED"));
-        expect(() => file.save()).toThrow(/QuickTime/);
-        expect(Buffer.from(file.getFileBuffer()).equals(source)).toBe(true);
-        expect(file.getProperty("title")).toStrictEqual(["New"]);
-      } finally {
+        const saved = Buffer.from(file.getFileBuffer());
         file.dispose();
+        const again = await open(saved);
+        expect([
+          shown,
+          again.getProperty("title"),
+          chunkStarts(saved).equals(chunkStarts(Buffer.from(source))),
+          saved.includes(terminated),
+        ]).toStrictEqual([["Prince"], ["New".repeat(1000)], true, true]);
+        again.dispose();
       }
-    });
-
-    it(`[${backend}] is refused when only its audio is hidden`, async () => {
-      const file = await open(await audioHidden());
-      file.setProperty("title", "New");
-      expect(() => file.save()).toThrow(withCode("SAVE_REFUSED"));
-      file.dispose();
     });
 
     it(`[${backend}] is refused when its moov is compressed`, async () => {
