@@ -93,8 +93,8 @@ describe("typed write totals", () => {
       const reopened = await tl.open(saved);
       try {
         const props = reopened.properties() as Record<string, string[]>;
-        expect(props.trackNumber).toStrictEqual(["3/15"]);
-        expect(props.totalTracks).toStrictEqual(undefined);
+        expect(props.trackNumber).toStrictEqual(["3"]);
+        expect(props.totalTracks).toStrictEqual(["15"]);
       } finally {
         reopened.dispose();
       }

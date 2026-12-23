@@ -724,15 +724,19 @@ the number field (`TRCK` `"3/12"`, the `trkn` pair), so:
 the pair is kept consistent (`src/capi/taglib_pair_totals.h`):
 
 - A bare number keeps the total. `"n/t"` states both, as one value.
-- A total replaces the denominator; removing it (or writing `0`) drops the
-  denominator, and a `"0/12"` left with no total is removed.
+- **A new total is stored once in each tag:** in the tag's own total field if it can have one,
+  and else in the number. Over `"3/12"` in a FLAC file, a total of 14 gives `TRACKNUMBER` `3`
+  and `TRACKTOTAL` `14`; in an MP3 file, it gives `"3/14"`. One edit or two store the same.
+- Removing the total (or writing `0`) removes both forms, and a `"0/12"` left with no
+  total is removed.
 - When one edit states a pair and a different total, as `applyTags()` of a
   `readTags()` result with one of them changed does, the one that differs
   from the file wins (the total if both do), so no contradictory pair and
   total is stored. If both do, the number is in `notStored`: its own total was lost.
 - ID3v2 and MP4 fold the total into the number field (`"0/12"` when there is
-  no number) and drop any separate total spelling. Vorbis comments and APEv2
-  keep a separate total and update every slash-form number to match.
+  no number) and drop any separate total spelling. Vorbis comments, Matroska, ASF and
+  the APEv2 tag of a WavPack or Monkey's Audio file have a total field. RIFF INFO has none, and
+  an APEv2 tag in an MP3 keeps the form that it has.
 - A total stored under another spelling (`TOTALTRACKS`, a `TXXX:TOTALDISCS`)
   is the same field: it is folded or replaced with the rest, never left
   behind to win the next read.
@@ -753,7 +757,8 @@ The same rule holds for `setProperty`, `setProperties`, `tag().setTrack` and
 the typed `applyTags`/`mergeTagUpdates` fields.
 
 **Tests.** `tests/property-raw-values.test.ts` ("track and disc totals land in
-the standard on-disk field"), `tests/live-authority-removal.test.ts`
+the standard on-disk field", "a new total over a stored 'n/t' is stored once"),
+`tests/live-handle-preservation.test.ts` (RIFF INFO), `tests/live-authority-removal.test.ts`
 ("pair/total ownership at the storage owner"),
 `tests/ape-physical-delta.test.ts` and `tests/mp4-items.test.ts`.
 

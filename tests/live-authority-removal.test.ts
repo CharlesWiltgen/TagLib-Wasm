@@ -374,7 +374,7 @@ describe("pair/total ownership at the storage owner", () => {
     }
   });
 
-  it("FLAC: a total update reconciles an existing slash-form number and stays separate", async () => {
+  it("FLAC: a total update takes the old total out of the number and stays separate", async () => {
     const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seedFile = await tlSeed.open(
       new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -405,13 +405,13 @@ describe("pair/total ownership at the storage owner", () => {
       try {
         expect(
           reopened.properties().trackNumber,
-          `${backend}: track denominator reconciled`,
-        ).toStrictEqual(["3/11"]);
+          `${backend}: track without the old total`,
+        ).toStrictEqual(["3"]);
         expect(reopened.properties().totalTracks).toStrictEqual(["11"]);
         expect(
           reopened.properties().discNumber,
-          `${backend}: disc denominator reconciled`,
-        ).toStrictEqual(["2/6"]);
+          `${backend}: disc without the old total`,
+        ).toStrictEqual(["2"]);
         expect(reopened.properties().totalDiscs).toStrictEqual(["6"]);
       } finally {
         reopened.dispose();
@@ -1048,7 +1048,7 @@ describe("round-8 physical owner precedence", () => {
     }
   });
 
-  it("FLAC: total reconciliation preserves every slash-bearing track value", async () => {
+  it("FLAC: a total update keeps every track value", async () => {
     const tlSeed = await TagLib.initialize({ forceWasmType: "emscripten" });
     const seedFile = await tlSeed.open(
       new Uint8Array(await readFile(FIXTURE_PATH.flac)),
@@ -1078,8 +1078,8 @@ describe("round-8 physical owner precedence", () => {
       try {
         expect(
           reopened.properties().trackNumber,
-          `${backend}: multiplicity or denominator lost`,
-        ).toStrictEqual(["3/11", "4/11"]);
+          `${backend}: a track value lost, or its old total kept`,
+        ).toStrictEqual(["3", "4"]);
         expect(reopened.properties().totalTracks).toStrictEqual(["11"]);
       } finally {
         reopened.dispose();

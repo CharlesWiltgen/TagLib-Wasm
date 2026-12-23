@@ -704,8 +704,8 @@ describe("APEv2 slash-form track total reconciliation", () => {
         }
         expect(
           itemOf(saved, "TRACK"),
-          `${backend}/${format.name}: physical TRACK denominator`,
-        ).toStrictEqual({ key: "TRACK", value: "3/11", flags: 1 });
+          `${backend}/${format.name}: physical TRACK without the old total`,
+        ).toStrictEqual({ key: "TRACK", value: "3", flags: 1 });
         expect(
           itemOf(saved, "COMPOSER"),
           `${backend}/${format.name}: untouched item and flag`,
@@ -715,7 +715,7 @@ describe("APEv2 slash-form track total reconciliation", () => {
           expect(
             reopened.properties().trackNumber,
             `${backend}/${format.name}: projected track`,
-          ).toStrictEqual(["3/11"]);
+          ).toStrictEqual(["3"]);
           expect(reopened.properties().totalTracks).toStrictEqual(["11"]);
         } finally {
           reopened.dispose();

@@ -116,11 +116,12 @@ Object.values(PROPERTIES).forEach((prop) => {
   `"5/12"`). `"n/t"` is one value, also
   [across tags](../concepts/files-with-multiple-tags.md#track-and-disc-numbers). A
   `totalTracks`/`totalDiscs` write
-  replaces the denominator, and removing the total drops it. ID3v2 and MP4
+  replaces the total wherever it stands, and removing the total drops it. Each tag states
+  a new total once. ID3v2 and MP4
   store the total inside `TRCK`/`TPOS` and `trkn`/`disk` (a total with no
   number is `"0/t"`, and an alias spelling such as `TOTALTRACKS` is folded
-  too); Vorbis comments and APEv2 keep a separate
-  `TRACKTOTAL`/`DISCTOTAL` and update any slash-form number to match; a pair
+  too); Vorbis comments, APEv2, Matroska and ASF store it as
+  `TRACKTOTAL`/`DISCTOTAL`, and a number of `"3/12"` becomes `"3"`; a pair
   written as `"n/t"` there replaces a different separate total. When one edit states a
   pair and a different total (as a `readTags()` result with one field changed
   does), the one that differs from the file wins, the total if both do. See

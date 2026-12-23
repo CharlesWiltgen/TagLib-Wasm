@@ -1448,6 +1448,110 @@ describe("an MPEG save adds no ID3v1 copy of a field ID3v2 holds in another fram
   }
 });
 
+// A tag with a total field of its own takes a new total there, and the number then
+// carries none, so the file states it once and one edit or two store the same.
+describe("a new total over a stored 'n/t' is stored once", () => {
+  type Edit = (file: AudioFile) => void;
+  const EDITS: Record<string, Edit> = {
+    "both at once": (file) =>
+      file.setProperties({
+        trackNumber: ["4"],
+        totalTracks: ["10"],
+        discNumber: ["2"],
+        totalDiscs: ["5"],
+      }),
+    "number, then total": (file) => {
+      file.setProperty("trackNumber", "4");
+      file.setProperty("totalTracks", "10");
+      file.setProperty("discNumber", "2");
+      file.setProperty("totalDiscs", "5");
+    },
+    "total, then number": (file) => {
+      file.setProperty("totalTracks", "10");
+      file.setProperty("trackNumber", "4");
+      file.setProperty("totalDiscs", "5");
+      file.setProperty("discNumber", "2");
+    },
+    "total only": (file) => {
+      file.setProperty("totalTracks", "10");
+      file.setProperty("totalDiscs", "5");
+    },
+    "the read with a new total": (file) =>
+      file.setProperties({
+        ...file.properties(),
+        totalTracks: ["10"],
+        totalDiscs: ["5"],
+      }),
+    "number only": (file) => {
+      file.setProperty("trackNumber", "4");
+      file.setProperty("discNumber", "2");
+    },
+    "a pair with its total": (file) =>
+      file.setProperties({
+        trackNumber: ["4/10"],
+        totalTracks: ["10"],
+        discNumber: ["2/5"],
+        totalDiscs: ["5"],
+      }),
+    "the same total": (file) => {
+      file.setProperty("totalTracks", "9");
+      file.setProperty("totalDiscs", "3");
+    },
+    "no total": (file) => {
+      file.removeProperty("totalTracks");
+      file.removeProperty("totalDiscs");
+    },
+  };
+  const BOTH = ["4", "10", "2", "5"];
+  const STORED = {
+    "both at once": BOTH,
+    "number, then total": BOTH,
+    "total, then number": BOTH,
+    "total only": ["3", "10", "1", "5"],
+    "the read with a new total": ["3", "10", "1", "5"],
+    "number only": ["4/9", undefined, "2/3", undefined],
+    "a pair with its total": ["4/10", undefined, "2/5", undefined],
+    "the same total": ["3/9", undefined, "1/3", undefined],
+    "no total": ["3", undefined, "1", undefined],
+  };
+
+  for (const format of ["flac", "ogg", "opus", "wv", "mka", "wma"] as const) {
+    it(`[${format}]`, async () => {
+      for (const writer of BACKENDS) {
+        const stored: Record<string, (string | undefined)[]> = {};
+        for (const [name, edit] of Object.entries(EDITS)) {
+          const path = await tempCopy(format);
+          await seedProperties(writer, path, {
+            trackNumber: ["3/9"],
+            discNumber: ["1/3"],
+          });
+          const file = await taglibs[writer].open(path);
+          try {
+            edit(file);
+            file.save();
+            await writeFile(path, file.getFileBuffer());
+          } finally {
+            file.dispose();
+          }
+          const reopened = await taglibs[writer].open(path);
+          try {
+            const props = reopened.properties();
+            stored[name] = [
+              props.trackNumber,
+              props.totalTracks,
+              props.discNumber,
+              props.totalDiscs,
+            ].map((values) => values?.join("|"));
+          } finally {
+            reopened.dispose();
+          }
+        }
+        expect(stored, writer).toStrictEqual(STORED);
+      }
+    });
+  }
+});
+
 describe("track and disc totals land in the standard on-disk field", () => {
   // Every totals test in the suite used FLAC, which stores TRACKTOTAL as its own
   // Vorbis field — so nothing covered the formats where the total belongs INSIDE
@@ -1953,7 +2057,11 @@ describe("track and disc totals land in the standard on-disk field", () => {
         }
       }
       expect(results).toStrictEqual({
-        "total changed": { trackNumber: ["3/15"], totalTracks: 15 },
+        // FLAC has a field for the total.
+        "total changed": {
+          trackNumber: [format === "flac" ? "3" : "3/15"],
+          totalTracks: 15,
+        },
         "pair changed": { trackNumber: ["3/20"], totalTracks: 20 },
         "total cleared": { trackNumber: ["3"], totalTracks: undefined },
       });

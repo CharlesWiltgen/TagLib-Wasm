@@ -15,14 +15,17 @@
  *     value: with either half new, every holder of a number takes both. A tag
  *     that states a total on its own and another in its number has the one
  *     of its own, as a read shows it (own_total).
- *   - A total replaces the denominator of every slash-form number the tag
- *     holds; an empty or "0" total removes it, and a "0/t" losing its total
- *     is removed, since it states no number.
+ *   - A tag states a new total once: in its total field if it has one, and
+ *     its number then loses the denominator, else in the number. An empty or
+ *     "0" total removes both, and a "0/t" losing its total is removed, since
+ *     it states no number.
  *   - Combined-form tags fold the total into the number (a total with no
  *     number is "0/<total>") and lose any separate total spelling.
  *   - Separate-form tags store the total as its own key; a pair written as
  *     "n/t" carries its own total, so a different separate one is removed. A
  *     tag that has that total already keeps its form.
+ *   - A RIFF INFO tag has no field for a total, so one that holds "n/t" takes
+ *     the total in the number.
  *   - A tag outside TagLib's fan-out keeps the form it has: one that holds a
  *     separate total and no number takes the new total there, and one that
  *     holds "n/t" (an APEv2 "7/12") takes it in the number.
@@ -37,6 +40,7 @@
 
 #include <id3v1tag.h>
 #include <id3v2tag.h>
+#include <infotag.h>
 #include <mp4item.h>
 #include <mp4tag.h>
 #include <tag.h>
@@ -149,16 +153,12 @@ inline TagLib::String with_total(const TagLib::String& value,
     return number + "/" + total;
 }
 
-/**
- * \a values with \a total applied (to slash-form values only if
- * \a slashOnly). An empty entry is not a number and stays empty.
- */
+/** \a values with \a total applied. An empty entry is not a number and stays empty. */
 inline TagLib::StringList map_with_total(const TagLib::StringList& values,
-                                         const TagLib::String& total,
-                                         bool slashOnly) {
+                                         const TagLib::String& total) {
     TagLib::StringList out;
     for (const auto& value : values) {
-        if (value.isEmpty() || (slashOnly && !has_slash(value))) {
+        if (value.isEmpty()) {
             out.append(value);
         } else if (const TagLib::String next = with_total(value, total);
                    !next.isEmpty()) {
@@ -166,6 +166,11 @@ inline TagLib::StringList map_with_total(const TagLib::StringList& values,
         }
     }
     return out;
+}
+
+/** \a values without their denominators. */
+inline TagLib::StringList without_totals(const TagLib::StringList& values) {
+    return map_with_total(values, TagLib::String());
 }
 
 /** The denominator of the tag's first slash-form number, or "". */
@@ -226,6 +231,11 @@ inline bool is_combined(TagLib::Tag* tag) {
            dynamic_cast<TagLib::MP4::Tag*>(tag) != nullptr;
 }
 
+/** Whether \a tag can hold a total as a field of its own. */
+inline bool has_total_field(TagLib::Tag* tag) {
+    return !is_combined(tag) && dynamic_cast<TagLib::RIFF::Info::Tag*>(tag) == nullptr;
+}
+
 /**
  * Rewrite one pair of \a delta for \a tag; see the file comment. \a fanOut
  * says the tag takes every key of the edit; any other tag takes only what it
@@ -247,7 +257,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
     const bool combined =
         is_combined(tag)
             ? fanOut || !current.isEmpty()
-            : !fanOut && !currentTotal.isEmpty() &&
+            : !(fanOut && has_total_field(tag)) && !currentTotal.isEmpty() &&
                   first_non_empty(held.value(totalKey)).isEmpty();
     const TagLib::String total =
         hasTotal ? stated(first_non_empty(delta[totalKey])) : TagLib::String();
@@ -282,12 +292,12 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
             return;
         }
         if (combined) {
-            delta[numberKey] = map_with_total(numbers, hasTotal ? total : ownTotal, false);
+            delta[numberKey] = map_with_total(numbers, hasTotal ? total : ownTotal);
             delta[totalKey] = TagLib::StringList();
         } else if (sameTotal || !hasTotal) {
             // A number that carried a total carries the tag's own.
             delta[numberKey] = map_with_total(
-                numbers, currentTotal.isEmpty() ? TagLib::String() : ownTotal, false);
+                numbers, currentTotal.isEmpty() ? TagLib::String() : ownTotal);
         }
         return;
     }
@@ -295,7 +305,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
     if (combined) {
         delta[totalKey] = TagLib::StringList();
         if (!current.isEmpty()) {
-            const TagLib::StringList rewritten = map_with_total(current, total, false);
+            const TagLib::StringList rewritten = map_with_total(current, total);
             if (rewritten != current) delta[numberKey] = rewritten;
         } else if (!total.isEmpty()) {
             const TagLib::String fallback =
@@ -304,7 +314,7 @@ inline void reconcile_pair(TagLib::Tag* tag, const TagLib::PropertyMap& held,
         }
         return;
     }
-    const TagLib::StringList rewritten = map_with_total(current, total, true);
+    const TagLib::StringList rewritten = without_totals(current);
     if (rewritten != current) delta[numberKey] = rewritten;
 }
 
@@ -337,7 +347,7 @@ inline bool file_states(const TagLib::PropertyMap& projected, const PairKeys& pa
  * One edit stating a pair "n/t" and a different separate total, as
  * readTags() -> applyTags() does when one of them changed. The one that
  * differs from the file's read wins, the total when both do (owner,
- * 2026-12-16), and the edit is rewritten so the two agree. A changed number
+ * 2026-12-16), and the edit is rewritten to state it once. A changed number
  * is a changed pair. When neither differs, the edit echoes a file that
  * already disagrees with itself and changes neither. Decided once, so every
  * tag takes the same answer. Returns whether the pair is new and its total lost.
@@ -359,7 +369,7 @@ inline bool resolve_pair_conflict(const TagLib::PropertyMap& projected,
     const bool pairChanged = numbers != projected.value(numberKey) ||
                              !file_states(projected, pair, spellings, pairTotal);
     if (!file_states(projected, pair, spellings, total)) {
-        delta[numberKey] = map_with_total(numbers, total, false);
+        delta[numberKey] = without_totals(numbers);
         delta[totalKey] = total.isEmpty() ? TagLib::StringList()
                                           : TagLib::StringList(total);
         return pairChanged;

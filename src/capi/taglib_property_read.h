@@ -198,8 +198,7 @@ inline TagLib::StringList number_beside_total(const MergedRead& merged,
     const bool agrees = own.contains(key) && own.value(pair->totalKey) ==
                                                  merged.fields.value(pair->totalKey);
     return agrees ? values
-                  : pair_totals_detail::map_with_total(values, TagLib::String(),
-                                                       false);
+                  : pair_totals_detail::without_totals(values);
 }
 
 /** The pair \a field is the total of, or nullptr. */

@@ -90,10 +90,15 @@ for (const backend of ["wasi", "emscripten"] as const) {
       const first = { trackNumber: ["5/12"], totalTracks: ["12"] };
       const newNumber = { trackNumber: ["5/9"], totalTracks: ["12"] };
       const newTotal = { trackNumber: ["5/12"], totalTracks: ["9"] };
+      const results = [];
       for (const edit of [newNumber, newTotal]) {
         const { notStored, shown } = await write(flac, first, edit);
-        expect([notStored, shown.trackNumber]).toStrictEqual([[], ["5/9"]]);
+        results.push([notStored, shown.trackNumber, shown.totalTracks]);
       }
+      expect(results).toStrictEqual([
+        [[], ["5/9"], undefined],
+        [[], ["5"], ["9"]],
+      ]);
     });
 
     it("reports an ID3v2 date in which TagLib reads a T as a space", async () => {

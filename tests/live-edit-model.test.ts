@@ -3649,7 +3649,7 @@ describe("an edit that differs little from what was read is made", () => {
         "flac total": {
           unchanged: false,
           shown: [3, 12, 1, 5],
-          stored: [["3/12"], ["12"], ["1/2"], ["5"]],
+          stored: [["3"], ["12"], ["1/2"], ["5"]],
         },
         "flac disc": {
           unchanged: false,
@@ -3857,7 +3857,7 @@ describe("an edit that differs little from what was read is made", () => {
         "wma total": {
           unchanged: false,
           shown: [14, 3, 12],
-          stored: [["3/12"], ["12"]],
+          stored: [["3"], ["12"]],
         },
         "wma pair": {
           unchanged: false,

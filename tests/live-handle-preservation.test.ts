@@ -17,6 +17,7 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { TagLib } from "../src/taglib.ts";
+import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { supportsExnref } from "../src/runtime/detector.ts";
 import { recordEdits, type RecordedEdit } from "../src/taglib/partial-edits.ts";
 import type { TagLibModule, WasmFileHandle } from "../src/wasm.ts";
@@ -375,6 +376,52 @@ for (const backend of BACKENDS) {
       const info = infoFields(saved);
       expect(info.IART, "INFO IART is untouched").toStrictEqual("InfoArtist");
       expect(info.INAM, "INFO INAM is the read title").toStrictEqual(title);
+    });
+
+    it("WAV: RIFF INFO, which has no field for a total, keeps it in the number", async () => {
+      taglibs[backend] ??= await TagLib.initialize({ forceWasmType: backend });
+      const fixture = new Uint8Array(await readFile(FIXTURE_PATH.wav));
+      const seed = buildRiff(
+        riffChunks(fixture)
+          .filter((chunk) => chunk.id !== "id3 ")
+          .map((chunk) => ({
+            id: chunk.id,
+            payload:
+              chunk.id === "LIST"
+                ? enc.encode(
+                    decLatin1.decode(chunk.payload).replace("ITRK", "IPRT"),
+                  )
+                : chunk.payload,
+          })),
+      );
+      const track = async (edit: (file: AudioFile) => void) => {
+        const file = await taglibs[backend].open(
+          patchInfoField(seed, "IPRT", "3/9"),
+        );
+        try {
+          edit(file);
+          file.save();
+          return infoFields(file.getFileBuffer()).IPRT;
+        } finally {
+          file.dispose();
+        }
+      };
+      expect({
+        total: await track((file) => file.setProperty("totalTracks", "10")),
+        both: await track((file) =>
+          file.setProperties({ trackNumber: ["4"], totalTracks: ["10"] }),
+        ),
+        inTurn: await track((file) => {
+          file.setProperty("trackNumber", "4");
+          file.setProperty("totalTracks", "10");
+        }),
+        none: await track((file) => file.removeProperty("totalTracks")),
+      }).toStrictEqual({
+        total: "3/10",
+        both: "4/10",
+        inTurn: "4/10",
+        none: "3",
+      });
     });
 
     it("FLAC: an embedded ID3v2 is not flattened into a Vorbis COMMENT", async () => {

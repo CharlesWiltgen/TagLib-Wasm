@@ -61,7 +61,7 @@ inline TagLib::PropertyMap giving_delta(TagLib::Tag* own, TagLib::PropertyMap lo
             lost.erase(pair.totalKey);
         } else {
             // The total stands apart. Beside it, the slash of "3/0" would clear it.
-            lost[pair.numberKey] = map_with_total(numbers, TagLib::String(), false);
+            lost[pair.numberKey] = without_totals(numbers);
         }
     }
     return with_spellings_removed(

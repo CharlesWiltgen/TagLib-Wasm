@@ -2623,8 +2623,8 @@ interface TagInput {
 
 `totalTracks` and `totalDiscs` write the `TRACKTOTAL` and `DISCTOTAL`
 properties, which are paired with the number: on ID3v2 and MP4 the total lands
-in `TRCK`/`TPOS` or `trkn`/`disk`, and on Vorbis and APEv2 a slash-form number
-is updated to match. When one update gives `trackNumber: "3/12"` and a
+in `TRCK`/`TPOS` or `trkn`/`disk`, and elsewhere it is a field of its own, and a
+number stored as `"3/12"` becomes `"3"`. When one update gives `trackNumber: "3/12"` and a
 different `totalTracks`, the one that differs from the file wins (the total if
 both do, and `trackNumber` is then in `notStored`), so a `readTags()` result with one field
 changed writes back as intended. Removing the number, as with `track: 0`, also removes a
