@@ -40,7 +40,10 @@
  *
  * TEXT THAT CANNOT BE DECODED (taglib-mfmy.68). TagLib keeps no text of such a
  * frame, UTF-16 without a byte order mark say, and no bytes either, so a save
- * that writes it anew empties it. It is read as of unknown content here.
+ * that writes it anew empties it. It is read as of unknown content here. So is a
+ * comment, lyrics or named field whose text is like that (taglib-mfmy.156). Where only
+ * a description is, the rest would be hidden with it: it is read by its likely byte
+ * order, or as Latin-1.
  *
  * CREDITS WITHOUT A NAME (taglib-mfmy.68). TagLib passes over the empty fields of
  * a list of credits, so every name behind one goes to the wrong role. A list that
@@ -67,10 +70,14 @@
 #include <id3v1genres.h>
 #include <id3v2framefactory.h>
 #include <id3v2tag.h>
+#include <mpeg/id3v2/frames/attachedpictureframe.h>
 #include <mpeg/id3v2/frames/chapterframe.h>
+#include <mpeg/id3v2/frames/commentsframe.h>
 #include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpeg/id3v2/frames/textidentificationframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
+#include <mpeg/id3v2/frames/unsynchronizedlyricsframe.h>
+#include <mpeg/id3v2/frames/urllinkframe.h>
 #include <mpeg/id3v2/id3v2synchdata.h>
 #include <tbytevectorlist.h>
 #include <tiostream.h>
@@ -175,6 +182,59 @@ inline bool undecoded_text(const TagLib::ByteVector& text,
     };
     const TagLib::ByteVectorList parts = text_parts(text, encoding);
     return std::any_of(parts.begin(), parts.end(), states);
+}
+
+/** \a text as TagLib reads it, or where it reads none, by its likely byte order. */
+inline TagLib::String likely_text(const TagLib::ByteVector& text,
+                                  TagLib::String::Type encoding) {
+    using TagLib::String;
+    const String read(text, encoding);
+    if (!undecoded_text(text, read, encoding)) return read;
+    if (encoding != String::UTF16) return String(text, String::Latin1);
+    // Most text has the high byte 0, the first of the two in UTF-16BE.
+    int first = 0;
+    for (unsigned int i = 0; i + 1 < text.size(); i += 2) {
+        first += (text[static_cast<int>(i)] == 0) - (text[static_cast<int>(i) + 1] == 0);
+    }
+    return String(text, first > 0 ? String::UTF16BE : String::UTF16LE);
+}
+
+/** What the frames with a description hold: COMM, USLT, TXXX, WXXX and APIC. */
+struct DescribedContent {
+    TagLib::String::Type encoding = TagLib::String::Latin1;
+    TagLib::ByteVector description;
+    /** What is behind the description, or everything where nothing ends one. */
+    TagLib::ByteVector rest;
+};
+
+/** The parts of \a content, that of a frame \a id; nothing for any other frame. */
+inline std::optional<DescribedContent> described_content(const TagLib::ByteVector& id,
+                                                         const TagLib::ByteVector& content) {
+    using TagLib::String;
+    unsigned int at = 1;
+    if (id == "COMM" || id == "USLT") {
+        at = 4;
+    } else if (id == "APIC") {
+        const int end = content.find('\0', 1);
+        if (end < 0) return {};
+        at = static_cast<unsigned int>(end) + 2;
+    } else if (id != "TXXX" && id != "WXXX") {
+        return {};
+    }
+    if (content.size() <= at || static_cast<unsigned char>(content[0]) > 3) return {};
+    DescribedContent parts;
+    parts.encoding = static_cast<String::Type>(content[0]);
+    const unsigned int width =
+        parts.encoding == String::Latin1 || parts.encoding == String::UTF8 ? 1 : 2;
+    const TagLib::ByteVector text = content.mid(at);
+    const int end = text.find(TagLib::ByteVector(width, '\0'), 0, static_cast<int>(width));
+    if (end < 0) {
+        parts.rest = text;
+        return parts;
+    }
+    parts.description = text.mid(0, static_cast<unsigned int>(end));
+    parts.rest = text.mid(static_cast<unsigned int>(end) + width);
+    return parts;
 }
 
 /** \a genre as an ID3v2.3 TCON states it as text: a leading "(" is escaped. */
@@ -481,10 +541,64 @@ private:
         if (!packed && (header->frameID() == "CHAP" || header->frameID() == "CTOC")) {
             return create_chapter_frame(data, header, tagHeader);
         }
+        if (const auto parts =
+                described_content(header->frameID(), data.mid(header->size()))) {
+            return create_described_frame(*parts, data, header, tagHeader);
+        }
         if (header->frameID() == "TXXX") {
             return FrameFactory::createFrame(data, header, tagHeader);
         }
         return create_text_frame(data, header, tagHeader);
+    }
+
+    /** The frame in \a data as one of unknown content, for \a header, which TagLib took. */
+    TagLib::ID3v2::Frame* create_undecoded_frame(
+        const TagLib::ByteVector& data, const TagLib::ID3v2::Frame::Header& header,
+        const TagLib::ByteVector& id, const TagLib::ID3v2::Header* tagHeader) const {
+        // The frame owns the header it was made with.
+        auto own =
+            std::make_unique<TagLib::ID3v2::Frame::Header>(data, header.version());
+        own->setFrameID(id);
+        own->setFrameSize(header.frameSize());
+        return create_opaque_frame(data, own.release(), tagHeader);
+    }
+
+    /** The frame in \a data, which has the \a parts; see the file comment. */
+    TagLib::ID3v2::Frame* create_described_frame(
+        const DescribedContent& parts, const TagLib::ByteVector& data,
+        TagLib::ID3v2::Frame::Header* header,
+        const TagLib::ID3v2::Header* tagHeader) const {
+        using namespace TagLib::ID3v2;
+        const TagLib::ByteVector id = header->frameID();
+        std::unique_ptr<Frame> frame(
+            FrameFactory::createFrame(data, header, tagHeader));
+        const auto hides = [&](const TagLib::StringList& read) {
+            return undecoded_text(parts.rest, read, parts.encoding);
+        };
+        const auto describe = [&](auto* read) {
+            if (undecoded_text(parts.description, read->description(), parts.encoding)) {
+                read->setDescription(likely_text(parts.description, parts.encoding));
+            }
+        };
+        bool isHidden = false;
+        if (auto* comment = dynamic_cast<CommentsFrame*>(frame.get())) {
+            isHidden = hides(comment->text());
+            describe(comment);
+        } else if (auto* lyrics = dynamic_cast<UnsynchronizedLyricsFrame*>(frame.get())) {
+            isHidden = hides(lyrics->text());
+            describe(lyrics);
+        } else if (auto* field = dynamic_cast<UserTextIdentificationFrame*>(frame.get())) {
+            TagLib::StringList values = field->fieldList();
+            if (!values.isEmpty()) values.erase(values.begin());
+            isHidden = hides(values);
+            describe(field);
+        } else if (auto* link = dynamic_cast<UserUrlLinkFrame*>(frame.get())) {
+            describe(link);
+        } else if (auto* picture = dynamic_cast<AttachedPictureFrame*>(frame.get())) {
+            describe(picture);
+        }
+        return isHidden ? create_undecoded_frame(data, *frame->header(), id, tagHeader)
+                        : frame.release();
     }
 
     /** The frame in \a data, not a TXXX, read by its text; see the file comment. */
@@ -505,12 +619,7 @@ private:
         const TagLib::String::Type encoding = text->textEncoding();
         const TagLib::StringList read = text->fieldList();
         if (undecoded_text(content, read, encoding)) {
-            // The frame owns the header it was made with.
-            auto own = std::make_unique<TagLib::ID3v2::Frame::Header>(
-                data, header->version());
-            own->setFrameID(id);
-            own->setFrameSize(header->frameSize());
-            return create_opaque_frame(data, own.release(), tagHeader);
+            return create_undecoded_frame(data, *header, id, tagHeader);
         }
         if (id == "TCON") {
             text->setText(read_genre_fields(read, tagHeader->majorVersion() < 4));

@@ -23,6 +23,7 @@
 #ifndef TAGLIB_ID3V2_PROPERTY_DELTA_H
 #define TAGLIB_ID3V2_PROPERTY_DELTA_H
 
+#include "taglib_id3v2_factory.h"
 #include "taglib_property_spellings.h"
 
 #include <id3v2framefactory.h>
@@ -190,20 +191,34 @@ inline TagLib::ByteVector unread_id3v2_id(const TagLib::ID3v2::Frame* frame) {
 }
 
 /**
- * The property that \a frame is, when it is a text frame that shows no value
- * (unread_id3v2_id), else "". TagLib is asked what a frame with its ID and a text
- * would show.
+ * The property that \a frame is, when it is a text frame, comment, lyrics or named field
+ * that shows no value (unread_id3v2_id), else "". TagLib is asked what a frame with its ID,
+ * its description and a text would show.
  */
 inline TagLib::String unread_id3v2_field(const TagLib::ID3v2::Frame* frame) {
     using namespace TagLib::ID3v2;
     const TagLib::ByteVector id = unread_id3v2_id(frame);
     if (id.size() != 4) return {};
-    const TagLib::ByteVector body("\0x", 2);
+    TagLib::ByteVector body("\0x", 2);
+    if (const auto* unknown = dynamic_cast<const UnknownFrame*>(frame)) {
+        const TagLib::ByteVector content = unknown->data();
+        if (const auto parts = described_content(id, content); parts && id != "APIC") {
+            constexpr auto kUtf8 = TagLib::String::UTF8;
+            body = TagLib::ByteVector(1, static_cast<char>(kUtf8));
+            if (id != "TXXX") body.append(content.mid(1, 3));
+            body.append(likely_text(parts->description, parts->encoding).data(kUtf8));
+            body.append(TagLib::ByteVector("\0x", 2));
+        }
+    }
     const Header tagHeader;
     const std::unique_ptr<Frame> read(FrameFactory::instance()->createFrame(
         id + SynchData::fromUInt(body.size()) + TagLib::ByteVector(2, '\0') + body,
         &tagHeader));
-    if (dynamic_cast<TextIdentificationFrame*>(read.get()) == nullptr) return {};
+    if (dynamic_cast<TextIdentificationFrame*>(read.get()) == nullptr &&
+        dynamic_cast<CommentsFrame*>(read.get()) == nullptr &&
+        dynamic_cast<UnsynchronizedLyricsFrame*>(read.get()) == nullptr) {
+        return {};
+    }
     const TagLib::PropertyMap shown = id3v2_frame_properties(read.get());
     return shown.isEmpty() ? TagLib::String() : shown.begin()->first;
 }

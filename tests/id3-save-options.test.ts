@@ -980,6 +980,129 @@ describe("a save in another ID3v2 version keeps odd values", () => {
       expect(lost).toStrictEqual([]);
     });
 
+    // The language, a description and a text, each in UTF-16 with or without its mark.
+    const wide = (value: string, isMarked: boolean) =>
+      Buffer.concat([
+        Buffer.from(isMarked ? [0xff, 0xfe] : []),
+        Buffer.from(value, "utf16le"),
+      ]);
+    const END = Buffer.alloc(2);
+    const described = (
+      id: string,
+      description: Uint8Array,
+      text: Uint8Array,
+    ): [string, Uint8Array] => [
+      id,
+      new Uint8Array(
+        Buffer.concat([
+          Buffer.from([1]),
+          Buffer.from(id === "TXXX" ? "" : "eng"),
+          description,
+          END,
+          text,
+        ]),
+      ),
+    ];
+    const FIELDS = [
+      ["COMM", "COMMENT"],
+      ["USLT", "LYRICS"],
+      ["TXXX", "MY FIELD"],
+    ] as const;
+    /** The \a id frame that shows as \a key, whose text has no mark. */
+    const hidden = (id: string, key: string) =>
+      described(
+        id,
+        wide(id === "TXXX" ? key : "", true),
+        wide("Old text", false),
+      );
+
+    it(`[${backend}] comments, lyrics and named fields that cannot be decoded keep their bytes`, async () => {
+      const lost: string[] = [];
+      for (const [id, key] of FIELDS) {
+        for (const major of [3, 4] as const) {
+          for (const path of [[3], [4], [3, 4], [4, 3]] as const) {
+            let bytes = tagged(major, [hidden(id, key)]);
+            for (const id3v2Version of path) {
+              bytes = await saveAs(backend, bytes, { id3v2Version }, (file) =>
+                file.tag().setTitle(`As ${id3v2Version}`),
+              );
+            }
+            if (!holds(bytes, wide("Old text", false))) {
+              lost.push(`${id} of v2.${major} as ${path.join()}`);
+            }
+          }
+        }
+      }
+      expect(lost).toStrictEqual([]);
+    });
+
+    it(`[${backend}] an edit and clearing replace such a comment, lyrics or named field`, async () => {
+      const wrong: string[] = [];
+      for (const [id, key] of FIELDS) {
+        const source = tagged(4, [hidden(id, key), ["TIT2", "Title"]]);
+        const old = wide("Old text", false);
+        const edited = await saveAs(backend, source, {}, (file) =>
+          file.setProperty(key, "New text"),
+        );
+        const shown = await read(backend, edited, (f) => [
+          f.getProperty(key),
+          f.getId3v2Frames(id).length,
+        ]);
+        expect(shown, id).toStrictEqual([["New text"], 1]);
+        if (holds(edited, old)) wrong.push(`${id} after an edit`);
+        const cleared = await clearWith(backend, source);
+        if (holds(cleared, old)) wrong.push(`${id} after clearing`);
+        const other = await saveAs(backend, source, {}, (file) =>
+          file.setProperty(`${key}:other`, "New text"),
+        );
+        if (!holds(other, old)) wrong.push(`${id} after another's edit`);
+      }
+      expect(wrong).toStrictEqual([]);
+    });
+
+    it(`[${backend}] a description that cannot be decoded is read by its likely byte order`, async () => {
+      const text = wide("The text", true);
+      for (const [id, key] of FIELDS) {
+        for (const swapped of [false, true]) {
+          const description = wide("Größe", false);
+          if (swapped) description.swap16();
+          const bytes = await saveAs(
+            backend,
+            tagged(3, [described(id, description, text)]),
+            { id3v2Version: 4 },
+          );
+          const name = id === "TXXX" ? "GRÖSSE" : `${key}:GRÖSSE`;
+          const shown = await read(backend, bytes, (f) => f.properties());
+          expect(
+            Object.entries(shown).map(([k, v]) => [
+              k.toUpperCase().replace("ß", "SS"),
+              v,
+            ]),
+            `${id} ${swapped}`,
+          ).toContainEqual([name, ["The text"]]);
+        }
+      }
+    });
+
+    it(`[${backend}] a picture keeps a description that cannot be decoded`, async () => {
+      const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+      const picture = Buffer.concat([
+        Buffer.from("\x01image/png\0\x03", "latin1"),
+        wide("Front", false),
+        END,
+        image,
+      ]);
+      let bytes = tagged(3, [["APIC", new Uint8Array(picture)]]);
+      for (const id3v2Version of [4, 3] as const) {
+        bytes = await saveAs(backend, bytes, { id3v2Version });
+        const [shown] = await read(backend, bytes, (f) => f.getPictures());
+        expect([shown?.description, [...(shown?.data ?? [])]]).toStrictEqual([
+          "Front",
+          [...image],
+        ]);
+      }
+    });
+
     it(`[${backend}] a date without text leaves the year in its own frame`, async () => {
       for (const id of ["TDRC", "TYER"]) {
         const source = tagged(4, [
