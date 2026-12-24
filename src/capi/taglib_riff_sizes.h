@@ -152,6 +152,9 @@ private:
     /** How many bytes a last chunk behind the audio can lack, and still be one. */
     static constexpr Size kMaxLack = 8;
 
+    /** How much more than its audio a size 4 GB too small can count, as the file's header. */
+    static constexpr Size kMaxOver = 1 << 20;
+
     static void state_size(TagLib::RIFF::File& file, unsigned int i) {
         for (const auto& field : size_fields(file, Audio{i, size_of(file, i)})) {
             file.insert(field.bytes, field.at, field.bytes.size());
@@ -296,7 +299,7 @@ private:
         const Size sox = is_big(file) ? 0x7F000008 : 0x7FFFF000;
         const bool isDoubtful = stated == 0 || stated == kUnknown ||
                                 (stated <= sox && stated > sox - 4096) ||
-                                (hasInDs64 && stated != inDs64) || rest > stated + kUnknown;
+                                (hasInDs64 && stated != inDs64) || rest + kMaxOver > stated + kUnknown;
         if (size_of(file, audio) == stated &&
             (!isDoubtful || is_followed_by_chunks(file, audio))) {
             return stated;

@@ -2452,6 +2452,37 @@ describe("stacked ID3v2 tags fold into the first", () => {
       expect(Buffer.compare(bytes.subarray(end), audio)).toBe(0);
     });
 
+    it(`[${backend}] fields that cannot be decoded stay beside each other`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      // UTF-16 without its mark, which no program can be sure of.
+      const field = (id: string, name: string, value: string): Frame => [
+        id,
+        cat(
+          Uint8Array.of(1),
+          enc.encode(id === "TXXX" ? "" : "eng"),
+          Uint8Array.of(0xff, 0xfe),
+          Buffer.from(`${name}\0${value}`, "utf16le"),
+        ),
+      ];
+      for (const id of ["COMM", "USLT", "TXXX"]) {
+        const source = cat(
+          id3v2([field(id, "Foo", "one")]),
+          id3v2([field(id, "Bar", "two")]),
+          audio,
+        );
+        const bytes = Buffer.from(
+          await edited(tl, source, (f) => f.setProperty("title", "New")),
+        );
+        expect(
+          ["one", "two"].map((value) =>
+            bytes.includes(Buffer.from(value, "utf16le")),
+          ),
+          id,
+        ).toStrictEqual([true, true]);
+      }
+    });
+
     it(`[${backend}] a later tag that takes in audio leaves none of its padding in front of it`, async () => {
       const tl = await init();
       const audio = await audioOf("mp3");

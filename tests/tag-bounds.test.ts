@@ -299,6 +299,15 @@ const INTACT: [string, string, Buffer, Buffer][] = [
       ["two tags", [id3v2(50), id3v2(50), MP3]],
       ["a tag that took in an older one", [id3v2(0, 14 + 74), id3v2(50), MP3]],
       ["nothing but a tag", [id3v2(50)]],
+      [
+        "the header of an older, larger tag in its padding",
+        [
+          id3v2(20, 14 + 60),
+          id3v2(0, 4000).subarray(0, 10),
+          Buffer.alloc(30),
+          MP3,
+        ],
+      ],
     ] as [string, Buffer[]][]
   ).map(([name, parts]): [string, string, Buffer, Buffer] => [
     name,

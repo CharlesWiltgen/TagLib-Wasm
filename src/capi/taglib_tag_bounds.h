@@ -140,7 +140,12 @@ inline bool id3v2_tag_takes_audio(TagLib::File* file, offset_t location,
             // But a damaged footer can be a copy of the header.
             const bool isFooter = TagLib::ID3v2::Header(raw).footerPresent() &&
                                   raw.size() - at == TagLib::ID3v2::Header::size();
-            return isWhole && !isFooter && size > raw.size() - at;
+            // What an older, larger tag left in the padding leads past the right end.
+            const offset_t end = location + stated;
+            const bool isRight =
+                id3v2_layout::is_tag_header(read_at(file, end, TagLib::ID3v2::Header::size())) ||
+                audio_starts(file, end);
+            return isWhole && !isFooter && !isRight && size > raw.size() - at;
         }
         at = skip_zeros(raw, at + size);
     }

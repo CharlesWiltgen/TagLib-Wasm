@@ -497,7 +497,9 @@ frame, named as in the entry above.
 
 The same goes for a comment (`COMM`), lyrics (`USLT`) or a named field (`TXXX`) whose text
 cannot be decoded. Where only its description cannot be, or that of a picture (`APIC`), the
-description is read by its likely byte order, and the text or picture is shown.
+description is read by its likely byte order, and the text or picture is shown. A comment, lyrics
+or web address is then shown under its description too, as `COMMENT:My note`, `LYRICS:My note`
+or `URL:My shop`, like one whose description needs no guess.
 
 A save that writes the frame anew still drops one of several values in a text frame, when it
 alone cannot be decoded. The frame shows the others.

@@ -200,7 +200,8 @@ inline bool tag_holds(TagLib::Tag* tag, const TagLib::PropertyMap& held,
 inline TagLib::PropertyMap delta_for_holder(TagLib::Tag* tag,
                                             const TagLib::PropertyMap& delta,
                                             const PropertySpellings& spellings) {
-    const TagLib::PropertyMap held = tag->properties();
+    // With the fields whose text cannot be decoded.
+    const TagLib::PropertyMap held = property_read_detail::tag_properties(tag);
     TagLib::PropertyMap result;
     for (const auto& [key, values] : delta) {
         if (values.isEmpty() || tag_holds(tag, held, key, spellings)) {

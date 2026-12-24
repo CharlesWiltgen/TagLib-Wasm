@@ -1060,6 +1060,68 @@ describe("a save in another ID3v2 version keeps odd values", () => {
       expect(wrong).toStrictEqual([]);
     });
 
+    it(`[${backend}] removing ID3v1 keeps an ID3v2 field that cannot be decoded`, async () => {
+      const block = Buffer.alloc(128);
+      block.write("TAGV1 title");
+      block.write("A long comment that is cut her", 97);
+      const old = wide("A long comment that is cut here", false);
+      const frames: Frames = [
+        ["COMM", described("COMM", wide("", true), old)[1]],
+        ["TIT2", new Uint8Array(Buffer.concat([Buffer.from([1]), old]))],
+      ];
+      for (const frame of frames) {
+        for (const major of [3, 4] as const) {
+          const source = new Uint8Array(
+            Buffer.concat([tagged(major, [frame]), block]),
+          );
+          const bytes = await saveAs(backend, source, { id3v1: "remove" });
+          expect(holds(bytes, old), `${frame[0]} of v2.${major}`).toBe(true);
+          expect(
+            await read(backend, bytes, (f) => [f.tag().title, f.tag().comment]),
+          ).toStrictEqual(["V1 title", "A long comment that is cut her"]);
+        }
+      }
+    });
+
+    it(`[${backend}] an edit keeps the language and the name of what it replaces`, async () => {
+      const old = wide("Old text", false);
+      for (const [id, key] of FIELDS.slice(0, 2)) {
+        for (const [name, field] of [
+          ["", key],
+          ["My Note", `${key}:MY NOTE`],
+        ]) {
+          const bytes = await saveAs(
+            backend,
+            tagged(4, [described(id, wide(name, true), old)]),
+            {},
+            (file) => file.setProperty(field, "New"),
+          );
+          const [frame] = await read(backend, bytes, (f) =>
+            f.getId3v2Frames(id).map(({ data }) => Buffer.from(data)),
+          );
+          expect(
+            frame.toString("latin1", 1).replaceAll(/[\0ÿþ]/g, ""),
+            field,
+          ).toBe(`eng${name}New`);
+        }
+      }
+    });
+
+    it(`[${backend}] an edit replaces such a field in a FLAC's ID3v2 tag too`, async () => {
+      const flac = await readFile(FIXTURE_PATH.flac);
+      for (const [id, key] of FIELDS) {
+        const tag = tagged(4, [hidden(id, key)]);
+        const size = 10 + ((tag[8] << 7) | tag[9]);
+        const source = new Uint8Array(
+          Buffer.concat([tag.subarray(0, size), flac]),
+        );
+        const bytes = await saveAs(backend, source, {}, (file) =>
+          file.setProperty(key, "New text"),
+        );
+        expect(holds(bytes, wide("Old text", false)), id).toBe(false);
+      }
+    });
+
     it(`[${backend}] a description that cannot be decoded is read by its likely byte order`, async () => {
       const text = wide("The text", true);
       for (const [id, key] of FIELDS) {

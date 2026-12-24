@@ -192,7 +192,15 @@ inline bool give_id3v1_only_fields(TagLib::MPEG::File* mpeg, const Id3v1OnlyFiel
         // does not take them in either, as the read did not.
         id3v23_text_detail::set_older_fields_apart(v2, {"TDAT", "TIME"});
     }
-    tag_removal_detail::give_fields(v2, only.fields, only.before);
+    // Nobody edited a field whose text cannot be decoded: it stays, behind the one given.
+    std::vector<TagLib::ID3v2::Frame*> unread;
+    const auto delta = tag_removal_detail::giving_delta(v2, only.fields, only.before);
+    for (auto* frame : superseded_id3v2_frames(v2, delta)) {
+        if (!unread_id3v2_field(frame).isEmpty()) unread.push_back(frame);
+    }
+    for (auto* frame : unread) v2->removeFrame(frame, false);
+    property_patch_detail::apply_tag_delta(v2, delta, only.before, {});
+    for (auto* frame : unread) v2->addFrame(frame);
     return true;
 }
 

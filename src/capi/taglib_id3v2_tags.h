@@ -154,12 +154,18 @@ inline std::optional<ByteVector> frame_identity(const ByteVector& id, const Byte
  * object frame its owner; synchronized lyrics their language and description;
  * a chapter or table of contents its ID; a volume adjustment, and the like, its
  * identification (frame_identity); any other frame, the lists of credits
- * included, is its frame ID. Each frame TagLib cannot represent is a field apart.
+ * included, is its frame ID. Each frame TagLib cannot represent,
+ * and each comment, lyrics or named field that cannot be decoded, is a field apart.
  */
 inline std::string frame_field(Frame* frame) {
     using namespace TagLib::ID3v2;
     const std::string id = to_std_string(frame->frameID());
     if (is_opaque(frame)) return "opaque:" + id + to_std_string(frame_bytes(frame));
+    // Of these a tag can hold several, by a description.
+    const bool isDescribed = id == "COMM" || id == "USLT" || id == "TXXX";
+    if (isDescribed && !unread_id3v2_field(frame).isEmpty()) {
+        return "unread:" + id + to_std_string(frame_bytes(frame));
+    }
     if (const auto* f = dynamic_cast<ChapterFrame*>(frame)) {
         return "CHAP:" + to_std_string(f->elementID());
     }

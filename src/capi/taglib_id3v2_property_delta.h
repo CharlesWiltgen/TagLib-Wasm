@@ -407,6 +407,18 @@ inline bool frame_identity(const TagLib::ID3v2::Frame* frame,
     return false;
 }
 
+/** The same of a comment or lyrics \a frame whose text cannot be decoded. */
+inline bool unread_frame_identity(const TagLib::ID3v2::Frame* frame,
+                                  FrameIdentity* identity) {
+    const auto* unknown = dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame);
+    const TagLib::ByteVector id = unread_id3v2_id(frame);
+    if (unknown == nullptr || (id != "COMM" && id != "USLT")) return false;
+    const auto parts = described_content(id, unknown->data());
+    if (!parts) return false;
+    *identity = {unknown->data().mid(1, 3), likely_text(parts->description, parts->encoding)};
+    return true;
+}
+
 /**
  * Give a new comment or lyrics frame the language and description of the
  * frame it replaces. FrameFactory creates one in "XXX" (unknown) and names it
@@ -495,7 +507,17 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     if (tag == nullptr || delta.isEmpty()) return;
 
     const auto& [single, tipl, tmcl] = split_delta(delta);
-    for (Frame* frame : superseded_id3v2_frames(tag, delta)) tag->removeFrame(frame);
+    // The identity of the first comment/lyrics frame each key replaces.
+    std::map<String, FrameIdentity> replacedIdentity;
+    const std::set<Frame*> superseded = superseded_id3v2_frames(tag, delta);
+    for (auto* frame : tag->frameList()) {
+        FrameIdentity identity;
+        if (superseded.count(frame) == 0) continue;
+        if (unread_frame_identity(frame, &identity)) {
+            replacedIdentity.emplace(unread_id3v2_field(frame), identity);
+        }
+    }
+    for (Frame* frame : superseded) tag->removeFrame(frame);
 
     // Never copy tag->frameList(): its List deletes the frames it holds.
     std::vector<Frame*> frames;
@@ -527,8 +549,6 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     for (auto* frame : txxxToRemove) tag->removeFrame(frame);
 
     PropertyMap remaining = single;
-    // The identity of the first comment/lyrics frame each key replaces.
-    std::map<String, FrameIdentity> replacedIdentity;
     for (auto* frame : frames) {
         if (skip.count(frame) != 0) continue;
         const PropertyMap frameProps = id3v2_frame_properties(frame);

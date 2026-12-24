@@ -749,6 +749,7 @@ describe.skipIf(process.platform === "win32")(
       ["from a pipe", wav(FULL)],
       ["that never got its size", wav(0)],
       ["whose size lacks the 4 GB that do not fit", wav(AUDIO_SIZE - 2 ** 32)],
+      ["whose size also counts the header", wav(AUDIO_SIZE - 2 ** 32 + 36)],
     ])(
       "of a WAV %s can be read, but not saved: it cannot state the size",
       (_, start) =>
