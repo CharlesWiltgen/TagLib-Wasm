@@ -1068,6 +1068,21 @@ chunks and the audio that they could not find before.
 
 **Tests.** `tests/riff-sizes.test.ts`.
 
+### WAV: an edit deletes INFO text that is not UTF-8
+
+**TagLib.** A WAV can have its text in an `INFO` list. TagLib reads it as UTF-8 only, but many
+Windows programs write Latin-1: the artist `Björk` was not shown. TagLib keeps one value for each
+name, stops at a field that states a wrong size, loses the fields behind one without its padding
+byte, and reads only the first of several lists. A save replaces all lists with what was read, so
+an edit of the title deleted everything else.
+
+**TagLib-Wasm.** Text that is not UTF-8 is read as Latin-1. Of two values for one name, the last
+is shown, as with TagLib, and a second list fills in what the first lacks. A field that an edit
+does not concern keeps its bytes, also one that cannot be read. An edited field is written once,
+as UTF-8. All fields end up in one list. `clearTags()` removes them all.
+
+**Tests.** `tests/wav-info.test.ts`.
+
 ### WAV and AIFF: an edit changes what stands behind the file, or is not stored
 
 **TagLib.** What another program put behind the last chunk, such as an ID3v1 tag, an APEv2 tag or

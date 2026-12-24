@@ -1,6 +1,7 @@
 #include "taglib_bwf.h"
 #include "core/taglib_msgpack_safe.h"
 #include "taglib_flac_save.h"
+#include "taglib_wav_info.h"
 
 #include <tfile.h>
 #include <tstring.h>
@@ -188,6 +189,7 @@ tl_error_code apply_bwf_from_msgpack(
         } else if (std::strcmp(key.data(), "otherComments") == 0) {
             mpack_expect_nil(&reader);
             taglib_wasm::remove_other_comments(file);
+            taglib_wasm::remove_unread_wav_info(file);
         } else {
             taglib_wasm::discard_value(&reader);
         }

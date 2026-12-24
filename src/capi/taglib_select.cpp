@@ -23,6 +23,7 @@
 #include "taglib_pictures_support.h"
 #include "taglib_riff_sizes.h"
 #include "taglib_shim_common.h"
+#include "taglib_wav_info.h"
 #include "taglib_xiph_fields.h"
 
 #include <apefile.h>
@@ -212,6 +213,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     taglib_wasm::restore_id3v23_text(file.get());
     taglib_wasm::fold_later_id3v2_tags(file.get());
     taglib_wasm::keep_unread_xiph_fields(file.get());
+    taglib_wasm::read_wav_info(file.get());
     taglib_wasm::settle_legacy_cover_art(file.get());
     taglib_wasm::note_opened_flac(file.get());
     SelectedFile out;

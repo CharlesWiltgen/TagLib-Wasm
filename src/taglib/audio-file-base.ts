@@ -110,7 +110,7 @@ export abstract class BaseAudioFileImpl {
 
   /**
    * @internal Remove the broadcast data, also where no read shows it, and a FLAC's
-   * Vorbis comments behind the first.
+   * Vorbis comments behind the first, and a WAV's INFO text that no read shows.
    */
   static removeBlocks(file: AudioFile): void {
     if (!(file instanceof BaseAudioFileImpl)) return;

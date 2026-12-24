@@ -12,6 +12,7 @@
 
 #include "taglib_pictures_support.h"
 #include "taglib_rating_core.h"
+#include "taglib_wav_info.h"
 
 #include <flacfile.h>
 #include <mp4file.h>
@@ -36,7 +37,8 @@ inline bool holds_broadcast(const Format* file, bool ixml) {
 
 /**
  * Whether \a file holds \a what: "pictures", "ratings", "bext", "ixml",
- * "otherComments" (a FLAC's behind the first) or "mp4:" and the name of an MP4 atom.
+ * "otherComments" (a FLAC's behind the first, or a WAV's INFO text that no read shows) or
+ * "mp4:" and the name of an MP4 atom.
  */
 inline bool file_holds(TagLib::File* file, const std::string& what) {
     if (file == nullptr) return false;
@@ -44,7 +46,9 @@ inline bool file_holds(TagLib::File* file, const std::string& what) {
     if (what == "ratings") return holds_ratings(file);
     if (what == "otherComments") {
         const auto* flac = dynamic_cast<const FlacFile*>(file);
-        return flac != nullptr && flac->holds_other_comments();
+        const auto* wav = dynamic_cast<const WavFile*>(file);
+        return (flac != nullptr && flac->holds_other_comments()) ||
+               (wav != nullptr && wav->holds_unread_info());
     }
     if (what == "bext" || what == "ixml") {
         const bool ixml = what == "ixml";
