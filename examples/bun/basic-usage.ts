@@ -89,13 +89,11 @@ async function demonstrateBunUsage() {
         file.setProperty("replayGainTrackGain", "-6.54 dB");
         file.setProperty("replayGainTrackPeak", "0.987654");
 
-        // Apple Sound Check for MP4 files
-        if (file.isMP4()) {
-          file.setMP4Item(
-            "----:com.apple.iTunes:iTunNORM",
-            "00000150 00000150 00000150 00000150...",
-          );
-        }
+        // Apple Sound Check: ten numbers in hex, with a space before each one
+        file.setProperty(
+          "appleSoundCheck",
+          " 00000150 00000150 00000150 00000150 00024CA0 00024CA0 00007FFF 00007FFF 00024CA0 00024CA0",
+        );
 
         console.log(
           "✅ Automatic tag mapping set (would be stored format-specifically)",

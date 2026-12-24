@@ -36,9 +36,10 @@ async function demonstrateReplayGainAndSoundCheck() {
       albumPeak: "0.995432", // Album peak value
     };
 
-    // Sample Apple Sound Check data (hex string format used by iTunes)
+    // Ten numbers in hex, each with a space in front, the first one too. Without
+    // that first space, macOS doesn't read the value.
     const appleSoundCheckData =
-      "00000150 00000150 00000150 00000150 00024CA0 00024CA0 00007FFF 00007FFF 00024CA0 00024CA0";
+      " 00000150 00000150 00000150 00000150 00024CA0 00024CA0 00007FFF 00007FFF 00024CA0 00024CA0";
 
     const testFiles = [
       { path: "./tests/test-files/mp3/kiss-snippet.mp3", format: "MP3" },
@@ -48,7 +49,7 @@ async function demonstrateReplayGainAndSoundCheck() {
     ];
 
     for (const { path, format } of testFiles) {
-      console.log(`\\n📁 Processing ${format} file: ${path}`);
+      console.log(`\n📁 Processing ${format} file: ${path}`);
 
       const file = await taglib.open(path);
 
@@ -58,16 +59,13 @@ async function demonstrateReplayGainAndSoundCheck() {
       }
 
       // Show current ReplayGain and Sound Check data
-      console.log("\\n🎚️  Current Volume Normalization Metadata:");
+      console.log("\n🎚️  Current Volume Normalization Metadata:");
       const currentTags = {
         replayGainTrackGain: file.getProperty("replayGainTrackGain")?.[0],
         replayGainTrackPeak: file.getProperty("replayGainTrackPeak")?.[0],
         replayGainAlbumGain: file.getProperty("replayGainAlbumGain")?.[0],
         replayGainAlbumPeak: file.getProperty("replayGainAlbumPeak")?.[0],
-        appleSoundCheck:
-          format === "M4A"
-            ? file.getMP4Item("----:com.apple.iTunes:iTunNORM")
-            : undefined,
+        appleSoundCheck: file.getProperty("appleSoundCheck")?.[0],
       };
       console.log(
         `  ReplayGain Track Gain: ${
@@ -94,7 +92,7 @@ async function demonstrateReplayGainAndSoundCheck() {
       );
 
       // Demonstrate format-agnostic field setting
-      console.log(`\\n✏️  Setting normalization metadata (format-agnostic)...`);
+      console.log(`\n✏️  Setting normalization metadata (format-agnostic)...`);
 
       // Using PropertyMap API for volume normalization metadata
       // Note: Property keys may vary by format
@@ -103,13 +101,10 @@ async function demonstrateReplayGainAndSoundCheck() {
       file.setProperty("replayGainAlbumGain", replayGainData.albumGain);
       file.setProperty("replayGainAlbumPeak", replayGainData.albumPeak);
 
-      // Apple Sound Check may require special handling for MP4
-      if (format === "M4A") {
-        file.setMP4Item("----:com.apple.iTunes:iTunNORM", appleSoundCheckData);
-      }
+      file.setProperty("appleSoundCheck", appleSoundCheckData);
 
       // Show where these would be stored for this format
-      console.log(`\\n📋 Format-specific storage for ${format}:`);
+      console.log(`\n📋 Format-specific storage for ${format}:`);
 
       const trackGainMapping = PROPERTIES.replayGainTrackGain.mappings;
       const trackPeakMapping = PROPERTIES.replayGainTrackPeak.mappings;
@@ -150,14 +145,10 @@ async function demonstrateReplayGainAndSoundCheck() {
         console.log(`  Apple Sound Check → ${soundCheckMapping.mp4}`);
       }
 
-      console.log(
-        `\\n⚠️  Note: Volume normalization writing requires PropertyMap implementation in C++`,
-      );
-
       file.dispose();
     }
 
-    console.log("\\n" + "=".repeat(60));
+    console.log("\n" + "=".repeat(60));
     console.log("🎯 Key Benefits of Format-Agnostic Volume Normalization:");
     console.log("• Single API for both ReplayGain and Apple Sound Check");
     console.log("• Automatic mapping to format-specific storage locations");
@@ -167,7 +158,7 @@ async function demonstrateReplayGainAndSoundCheck() {
     console.log("• Consistent behavior across all audio formats");
     console.log("• Professional audio library integration ready");
 
-    console.log("\\n🔧 Integration Examples:");
+    console.log("\n🔧 Integration Examples:");
     console.log("• Music library management (automatic volume normalization)");
     console.log("• Audio mastering tools (ReplayGain calculation & storage)");
     console.log("• Apple ecosystem compatibility (Sound Check support)");
@@ -178,11 +169,11 @@ async function demonstrateReplayGainAndSoundCheck() {
 }
 
 function showNormalizationMappingTable() {
-  console.log("\\n" + "=".repeat(60));
+  console.log("\n" + "=".repeat(60));
   console.log("📊 Volume Normalization Metadata Mapping Reference");
   console.log("=".repeat(60));
 
-  console.log("\\n🎚️ ReplayGain Fields:");
+  console.log("\n🎚️ ReplayGain Fields:");
   console.log(
     "┌─────────────────┬──────────────────────────────────────┬─────────────────────┬──────────────────────────────────────┐",
   );
@@ -208,7 +199,7 @@ function showNormalizationMappingTable() {
     "└─────────────────┴──────────────────────────────────────┴─────────────────────┴──────────────────────────────────────┘",
   );
 
-  console.log("\\n🍎 Apple Sound Check:");
+  console.log("\n🍎 Apple Sound Check:");
   console.log(
     "┌─────────────────┬──────────────────────────────────────┬─────────────────────┬──────────────────────────────────────┐",
   );
@@ -225,18 +216,18 @@ function showNormalizationMappingTable() {
     "└─────────────────┴──────────────────────────────────────┴─────────────────────┴──────────────────────────────────────┘",
   );
 
-  console.log("\\n💡 Usage Examples:");
+  console.log("\n💡 Usage Examples:");
   console.log("```typescript");
   console.log("// ReplayGain - Using PropertyMap API");
   console.log('file.setProperty("replayGainTrackGain", "-6.54 dB");');
   console.log('file.setProperty("replayGainTrackPeak", "0.987654");');
   console.log("");
-  console.log("// Apple Sound Check for MP4 files");
-  console.log("if (file.isMP4()) {");
   console.log(
-    '  file.setMP4Item("----:com.apple.iTunes:iTunNORM", "00000150 00000150 00000150...");',
+    "// Apple Sound Check: ten numbers, with a space before each one",
   );
-  console.log("}");
+  console.log(
+    'file.setProperty("appleSoundCheck", " 00000150 00000150 00000150 …");',
+  );
   console.log("");
   console.log("// Bulk setting using setProperties");
   console.log("file.setProperties({");
@@ -247,12 +238,12 @@ function showNormalizationMappingTable() {
   console.log("});");
   console.log("```");
 
-  console.log("\\n📖 Technical Notes:");
+  console.log("\n📖 Technical Notes:");
   console.log(
     "• ReplayGain values: Track/Album gain in dB, peak as decimal 0.0-1.0",
   );
   console.log(
-    "• Apple Sound Check: Hex string format used by iTunes/Apple Music",
+    "• Apple Sound Check: Ten numbers in hex, with a space before each one",
   );
   console.log("• Format detection: Automatic based on file type");
   console.log("• Storage location: Follows industry standard conventions");

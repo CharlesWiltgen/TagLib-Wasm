@@ -2359,6 +2359,15 @@ file.setProperty("appleGaplessInfo", iTunSMPB); // silence to skip, for this aud
 file.getProperty("appleGaplessInfo"); // string[] | undefined
 ```
 
+A Sound Check value is ten numbers in hex, each with eight digits and a space in front,
+**the first one too**. Without that first space, macOS doesn't read the value.
+TagLib-Wasm stores the text as you give it, so don't trim it:
+
+```typescript
+const iTunNORM =
+  " 00000745 000006EB 00007497 00006D1A 00024CA8 00024CA8 00007FFF 00007FFF 00024CA8 00024CA8";
+```
+
 #### File Operations
 
 ##### save()

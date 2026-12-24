@@ -184,7 +184,9 @@ interface Tag {
 //     -2.23828125 dB). readTags() converts int/256; a number you pass to
 //     applyTags() is converted with round(dB*256) (lossless for values that
 //     came from a file), a string[] passes the raw wire integer verbatim.
-//   appleSoundCheck (iTunNORM): string[]  — in ID3v2 a COMM frame, where iTunes keeps it
+//   appleSoundCheck (iTunNORM): string[]  — in ID3v2 a COMM frame, where iTunes keeps it;
+//     ten 8-digit hex numbers, each with a space in front, the first one too: without
+//     that first space macOS doesn't read the value, so never trim it
 //   trackNumber: string | string[]  — RAW track field ("03", "3/12"); counts more
 //     than the numeric `track` on write, as `date` than `year` and `itunesAdvisory`
 //     than `advisory` (a loser that says something else is in notStored; where only
