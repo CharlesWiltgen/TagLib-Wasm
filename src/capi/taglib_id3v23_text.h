@@ -115,6 +115,19 @@ inline bool reads_same(const char* id, const StringList& a, const StringList& b)
     return has_text(left) && left == projected(id, b);
 }
 
+/** \a values without the "T" between a day and a time, as a date is shown. */
+inline StringList without_time_mark(StringList values) {
+    constexpr unsigned int kMark = 10;
+    const auto digit = [](wchar_t c) { return c >= L'0' && c <= L'9'; };
+    for (auto& value : values) {
+        if (value.size() > kMark + 1 && value[kMark] == L'T' &&
+            digit(value[kMark - 1]) && digit(value[kMark + 1])) {
+            value[kMark] = L' ';
+        }
+    }
+    return values;
+}
+
 inline void set_text_frame(TagLib::ID3v2::Tag* tag, const char* id,
                            const StringList& values) {
     tag->removeFrames(id);
@@ -211,7 +224,7 @@ inline void set_apart(TagLib::ID3v2::Tag* tag, TagLib::ID3v2::Frame* frame) {
     if (!frame->header()->tagAlterPreservation()) {
         frame->header()->setVersion(4);
         auto* kept = new TagLib::ID3v2::PrivateFrame;
-        kept->setOwner(TagLib::String("taglib-wasm:") +
+        kept->setOwner(TagLib::String(kKeptFrameOwner) +
                        TagLib::String(frame->frameID()));
         kept->setData(frame->render().mid(frame->headerSize()));
         tag->addFrame(kept);
@@ -278,10 +291,10 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
             values.append(user_values(frame));
             tag->removeFrame(frame);
         }
-        // "Rock", not the "17" a TCON may hold for it. A date is kept as it is
-        // stored: with a "T" in front of its time, which is shown without.
+        // "Rock", not the "17" a TCON may hold for it.
         if (const StringList shown = projected(kept.id, values);
-            !kept.yearOnly && shown.size() == values.size() && all_text(shown)) {
+            TagLib::ByteVector(kept.id) == "TCON" &&
+            shown.size() == values.size() && all_text(shown)) {
             values = shown;
         }
         tag->addFrame(new UserTextFrame(kept.description, values,
@@ -311,10 +324,11 @@ inline void restore_id3v23_text(TagLib::File* file) {
             text_of(tag, kept.id) != left) {
             continue;
         }
-        // A genre of "255" shows in a TXXX and not in a TCON: it stays, unless
-        // it would then stand beside a second copy of the other genres.
-        if (!kept.yearOnly && !has_text(left) &&
-            projected(kept.id, values) != values) {
+        // A genre of "255" shows in a TXXX and not in a TCON, and a date of "TBA"
+        // as " BA" in a TDRC: it stays, unless it would then stand beside a second
+        // copy of the other values.
+        const StringList shown = projected(kept.id, values);
+        if (!has_text(left) && shown != values && shown != without_time_mark(values)) {
             continue;
         }
         tag->removeFrame(users.front());

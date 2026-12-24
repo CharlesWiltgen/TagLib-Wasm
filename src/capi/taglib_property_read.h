@@ -17,9 +17,10 @@
  * by a lower one's ALBUMARTIST, and a total also when it stands in the number.
  * Stacked ID3v2 tags are folded into one at open (taglib_later_id3v2.h).
  * Each value read is text, and none is empty. TagLib gives nothing for some values
- * that have a text form; tag_properties() and add_unread_text() give that. A field stored without text (an
- * empty TPE1, a binary MP4 atom) keeps its key here with no values, so that
- * clearTags() can name it; properties() leaves it out (audio-file-base.ts).
+ * that have a text form; tag_properties() and add_unread_text() give that. A field
+ * stored without text (an empty TPE1, a binary MP4 atom, ID3v2 text that cannot be
+ * decoded) keeps its key here with no values, so that clearTags() can name it;
+ * properties() leaves it out (audio-file-base.ts).
  * Formats without a union report File::properties(), plus MP4's native rtng
  * advisory (taglib_mp4_properties.h) and ASF's text attributes outside
  * TagLib's table (taglib_asf_properties.h).
@@ -28,6 +29,7 @@
 
 #include "taglib_asf_properties.h"
 #include "taglib_id3_duplicate.h"
+#include "taglib_id3v2_property_delta.h"
 #include "taglib_mp4_properties.h"
 #include "taglib_pair_totals.h"
 #include "taglib_property_spellings.h"
@@ -91,7 +93,12 @@ inline TagLib::PropertyMap tag_properties(const TagLib::Tag* tag) {
     }
     if (!odd_id3v1_year(tag).isEmpty()) props.erase("DATE");
     const auto* v2 = dynamic_cast<const ID3v2::Tag*>(tag);
-    if (v2 == nullptr || has_value(props, "PODCAST")) return props;
+    if (v2 == nullptr) return props;
+    for (const auto* frame : v2->frameList()) {
+        const String field = unread_id3v2_field(frame);
+        if (!field.isEmpty() && !props.contains(field)) props[field] = StringList();
+    }
+    if (has_value(props, "PODCAST")) return props;
     for (const auto* frame : v2->frameList("PCST")) {
         if (dynamic_cast<const ID3v2::PodcastFrame*>(frame) != nullptr) {
             props["PODCAST"] = StringList("1");

@@ -28,13 +28,17 @@
 #include <id3v2framefactory.h>
 #include <id3v2tag.h>
 #include <mpeg/id3v2/frames/commentsframe.h>
+#include <mpeg/id3v2/frames/privateframe.h>
 #include <mpeg/id3v2/frames/textidentificationframe.h>
 #include <mpeg/id3v2/frames/unsynchronizedlyricsframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
+#include <mpeg/id3v2/id3v2header.h>
+#include <mpeg/id3v2/id3v2synchdata.h>
 #include <tpropertymap.h>
 #include <tstring.h>
 
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <string_view>
@@ -163,6 +167,47 @@ inline std::vector<TagLib::ID3v2::Frame*> unreadable_id3v2_frames(
     return dead;
 }
 
+/** The owner, with the frame's ID behind it, of a PRIV that keeps another frame. */
+inline constexpr const char* kKeptFrameOwner = "taglib-wasm:";
+
+/**
+ * The ID of \a frame when it is one of unknown content (taglib_id3v2_factory.h), or
+ * of the one a PRIV keeps (taglib_id3v23_text.h). Else, and for an encrypted,
+ * compressed or grouped frame, "".
+ */
+inline TagLib::ByteVector unread_id3v2_id(const TagLib::ID3v2::Frame* frame) {
+    using namespace TagLib::ID3v2;
+    if (const auto* kept = dynamic_cast<const PrivateFrame*>(frame)) {
+        const TagLib::String owner(kKeptFrameOwner);
+        if (!kept->owner().startsWith(owner)) return {};
+        return kept->owner().substr(owner.size()).data(TagLib::String::Latin1);
+    }
+    const auto* header = frame->header();
+    const bool unknown = dynamic_cast<const UnknownFrame*>(frame) != nullptr &&
+                         !header->encryption() && !header->compression() &&
+                         !header->groupingIdentity();
+    return unknown ? frame->frameID() : TagLib::ByteVector();
+}
+
+/**
+ * The property that \a frame is, when it is a text frame that shows no value
+ * (unread_id3v2_id), else "". TagLib is asked what a frame with its ID and a text
+ * would show.
+ */
+inline TagLib::String unread_id3v2_field(const TagLib::ID3v2::Frame* frame) {
+    using namespace TagLib::ID3v2;
+    const TagLib::ByteVector id = unread_id3v2_id(frame);
+    if (id.size() != 4) return {};
+    const TagLib::ByteVector body("\0x", 2);
+    const Header tagHeader;
+    const std::unique_ptr<Frame> read(FrameFactory::instance()->createFrame(
+        id + SynchData::fromUInt(body.size()) + TagLib::ByteVector(2, '\0') + body,
+        &tagHeader));
+    if (dynamic_cast<TextIdentificationFrame*>(read.get()) == nullptr) return {};
+    const TagLib::PropertyMap shown = id3v2_frame_properties(read.get());
+    return shown.isEmpty() ? TagLib::String() : shown.begin()->first;
+}
+
 namespace id3v2_delta_detail {
 
 /** One TIPL or TMCL frame and its pending field list. */
@@ -203,7 +248,6 @@ inline bool edit_group_pair(GroupFrame& entry, const TagLib::String& role,
         next.append(folded);
         matched = true;
     }
-    if (fields.size() % 2 != 0) next.append(fields.back());
     if (touched) {
         entry.fields = next;
         entry.changed = true;
@@ -406,6 +450,14 @@ inline std::set<TagLib::ID3v2::Frame*> superseded_id3v2_frames(
                                  : key.substr(Frame::commentPrefix.size());
             add(unreadable_id3v2_frames(tag, frameId, &description));
         }
+    }
+    for (auto* frame : tag->frameList()) {
+        const auto edit = delta.find(unread_id3v2_field(frame));
+        if (edit == delta.end()) continue;
+        // A day or time kept in a PRIV joins no date, so a new date leaves it.
+        const TagLib::ByteVector id = unread_id3v2_id(frame);
+        const bool isPart = id == "TDAT" || id == "TIME";
+        if (!isPart || edit->second.isEmpty()) superseded.insert(frame);
     }
     return superseded;
 }

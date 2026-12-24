@@ -9,9 +9,12 @@
 
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
+import { deflateSync } from "node:zlib";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
+import { setBufferMode } from "../src/simple/config.ts";
+import { clearTags } from "../src/simple/tag-operations.ts";
 import type { SaveOptions } from "../src/types/save-options.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
@@ -581,6 +584,15 @@ describe("a save in another ID3v2 version keeps odd values", () => {
     }
   }
 
+  async function clearWith(backend: Backend, bytes: Uint8Array) {
+    setBufferMode(backend === "emscripten");
+    try {
+      return await clearTags(bytes.slice());
+    } finally {
+      setBufferMode(false);
+    }
+  }
+
   /** The roles and names of a file's credits, by the frame that holds them. */
   const credits = (file: AudioFile) =>
     Object.fromEntries(
@@ -818,6 +830,96 @@ describe("a save in another ID3v2 version keeps odd values", () => {
           }
         }
       }
+    });
+
+    it(`[${backend}] clearing the tags takes text that cannot be decoded`, async () => {
+      const body = unmarked("1999");
+      const left: string[] = [];
+      for (const id of ["TCOP", "TBPM", "TMOO", "TDOR", "TDRC", "GRP1"]) {
+        const source = tagged(4, [
+          [id, body],
+          ["TALB", "Album"],
+        ]);
+        const older = await saveAs(backend, source, { id3v2Version: 3 });
+        for (const bytes of [source, older]) {
+          const cleared = await clearWith(backend, bytes);
+          if (!holds(bytes, body)) left.push(`no ${id} in v2.${bytes[3]}`);
+          if (holds(cleared, body)) left.push(`${id} of v2.${bytes[3]}`);
+        }
+      }
+      expect(left).toStrictEqual([]);
+    });
+
+    it(`[${backend}] a named field DATE without a time reads as it is stored`, async () => {
+      for (const text of ["TBA", "Tuesday", "OCT 1999"]) {
+        const source = tagged(3, [["TXXX", `DATE\0${text}`]]);
+        const later = await saveAs(backend, source, { id3v2Version: 4 });
+        const date = (file: AudioFile) => file.getProperty("date");
+        expect([
+          await read(backend, source, date),
+          await read(backend, later, date),
+          holds(later, latin1(text)),
+        ]).toStrictEqual([[text], [text], true]);
+      }
+    });
+
+    it(`[${backend}] text of NULs is empty, and takes no memory per NUL`, async () => {
+      const nuls = new Uint8Array(4 * 1024 * 1024);
+      const length = Buffer.alloc(4);
+      length.writeUInt32BE(nuls.length);
+      const packed = Buffer.concat([length, deflateSync(nuls)]);
+      const size = Buffer.alloc(4);
+      size.writeUInt32BE(packed.length);
+      const frame = Buffer.concat([
+        latin1("TIT2"),
+        size,
+        Uint8Array.of(0, 0x80),
+        packed,
+      ]);
+      const tagSize = [21, 14, 7, 0].map((n) => (frame.length >> n) & 0x7f);
+      const head = Uint8Array.of(0x49, 0x44, 0x33, 3, 0, 0, ...tagSize);
+      const long = new Uint8Array(Buffer.concat([head, frame, audio]));
+      const before = process.memoryUsage().rss;
+      expect(await read(backend, long, (f) => f.tag().title)).toBe("");
+      const grown = process.memoryUsage().rss - before;
+      expect(grown).toBeLessThan(150 * 1024 * 1024);
+
+      const oneNul = tagged(3, [["TYER", Uint8Array.of(1, 0xff, 0xfe, 0)]]);
+      const saved = await saveAs(backend, oneNul, { id3v2Version: 3 }, (file) =>
+        file.tag().setTitle("New"),
+      );
+      expect(holds(saved, latin1("taglib-wasm:"))).toBe(false);
+    });
+
+    it(`[${backend}] a day that the date states is not kept twice`, async () => {
+      const source = tagged(3, [
+        ["TYER", "2003-05-06T10:20"],
+        ["TDAT", "0605"],
+        ["TIME", "1020"],
+      ]);
+      let bytes = source;
+      for (const id3v2Version of [4, 3, 4] as const) {
+        bytes = await saveAs(backend, bytes, { id3v2Version });
+        expect(
+          await read(backend, bytes, (f) => [
+            f.getProperty("date"),
+            f.getId3v2Frames("PRIV").length,
+          ]),
+        ).toStrictEqual([["2003-05-06 10:20"], 0]);
+      }
+    });
+
+    it(`[${backend}] Apple's text frames that cannot be decoded keep their bytes`, async () => {
+      const body = unmarked("Old");
+      const lost: string[] = [];
+      for (const id of ["GRP1", "MVNM", "MVIN", "WFED"]) {
+        let bytes = tagged(3, [[id, body]]);
+        for (const id3v2Version of [4, 3] as const) {
+          bytes = await saveAs(backend, bytes, { id3v2Version });
+          if (!holds(bytes, body)) lost.push(`${id} as ${id3v2Version}`);
+        }
+      }
+      expect(lost).toStrictEqual([]);
     });
 
     it(`[${backend}] a date without text leaves the year in its own frame`, async () => {

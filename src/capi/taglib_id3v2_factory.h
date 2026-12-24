@@ -51,8 +51,8 @@
  * role get a list of their own.
  *
  * THE DAY AND TIME (taglib-mfmy.65, .68). TagLib joins the TDAT and TIME of an
- * older tag to its year. What it took in is not written beside the date; what it
- * did not is kept.
+ * older tag to its year. One that states what the date then does is not written
+ * beside it; any other is kept.
  *
  * FRAMES IN A CHAPTER (taglib-mfmy.35). TagLib parses the frames inside a CHAP
  * or CTOC with its default factory, so all of the above is lost there, and it
@@ -117,12 +117,22 @@ inline TagLib::StringList read_genre_fields(const TagLib::StringList& fields,
     return genres;
 }
 
-/** The parts between the NULs of \a text, the content of a frame in \a encoding. */
+/**
+ * The parts between the NULs of \a text, the content of a frame in \a encoding, as
+ * TagLib splits it: without the NULs at its end, which can be millions
+ * (textidentificationframe.cpp parseFields).
+ */
 inline TagLib::ByteVectorList text_parts(const TagLib::ByteVector& text,
                                          TagLib::String::Type encoding) {
     using TagLib::String;
-    const int width = encoding == String::Latin1 || encoding == String::UTF8 ? 1 : 2;
-    return TagLib::ByteVectorList::split(text, TagLib::ByteVector(width, '\0'), width);
+    const unsigned int width =
+        encoding == String::Latin1 || encoding == String::UTF8 ? 1 : 2;
+    unsigned int length = text.size();
+    while (length > 0 && text[static_cast<int>(length) - 1] == 0) --length;
+    length += length % width;
+    return TagLib::ByteVectorList::split(text.mid(0, length),
+                                         TagLib::ByteVector(width, '\0'),
+                                         static_cast<int>(width));
 }
 
 /**
@@ -149,19 +159,22 @@ inline TagLib::StringList read_credit_fields(const TagLib::ByteVectorList& parts
     return fields;
 }
 
-/** Whether \a parts, in \a encoding, hold bytes, and \a read, their text, has none. */
-inline bool undecoded_text(const TagLib::ByteVectorList& parts,
+/** Whether \a text, in \a encoding, holds bytes, and \a read, what TagLib read, no text. */
+inline bool undecoded_text(const TagLib::ByteVector& text,
                            const TagLib::StringList& read,
                            TagLib::String::Type encoding) {
+    if (std::any_of(read.begin(), read.end(),
+                    [](const auto& value) { return !value.isEmpty(); })) {
+        return false;
+    }
     const auto states = [&](const TagLib::ByteVector& part) {
         const bool mark = encoding == TagLib::String::UTF16 &&
                           (part == TagLib::ByteVector("\xff\xfe", 2) ||
                            part == TagLib::ByteVector("\xfe\xff", 2));
         return !part.isEmpty() && !mark;
     };
-    return std::any_of(parts.begin(), parts.end(), states) &&
-           std::all_of(read.begin(), read.end(),
-                       [](const auto& text) { return text.isEmpty(); });
+    const TagLib::ByteVectorList parts = text_parts(text, encoding);
+    return std::any_of(parts.begin(), parts.end(), states);
 }
 
 /** \a genre as an ID3v2.3 TCON states it as text: a leading "(" is escaped. */
@@ -277,20 +290,19 @@ public:
     /** TagLib calls this after the last frame, and also when it read none. */
     void rebuildAggregateFrames(TagLib::ID3v2::Tag* tag) const override {
         note_place(tag->header());
-        const auto length = [&] {
-            const auto& dates = tag->frameList("TDRC");
-            return dates.isEmpty() ? 0 : dates.front()->toString().size();
-        };
-        const auto year = length();
         FrameFactory::rebuildAggregateFrames(tag);
-        if (tag->header()->majorVersion() < 4) set_roleless_apart(tag);
-        const auto joined = length() - year;
-        if (joined == 0) return;
-        // What the date took in is not written beside it. The rest stays.
-        constexpr unsigned int kDay = 6;
-        constexpr unsigned int kDayAndTime = 12;
-        mark_taken_in(tag->frameList("TDAT"), joined >= kDay);
-        mark_taken_in(tag->frameList("TIME"), joined >= kDayAndTime);
+        if (tag->header()->majorVersion() >= 4) return;
+        set_roleless_apart(tag);
+        // What the date states, of itself or because TagLib joined it, is not
+        // written beside it. The rest stays.
+        const auto& dates = tag->frameList("TDRC");
+        if (dates.isEmpty()) return;
+        const TagLib::String date = dates.front()->toString();
+        const auto part = [&](unsigned int at) {
+            return date.size() < at + 2 ? TagLib::String() : date.substr(at, 2);
+        };
+        mark_taken_in(tag->frameList("TDAT"), part(8) + part(5));
+        mark_taken_in(tag->frameList("TIME"), part(11) + part(14));
     }
 
     /** Where \a tag was read, when it was the last one read from the stream. */
@@ -367,8 +379,9 @@ private:
         }
     }
 
-    /** Mark \a frames, parts of a date, as \a taken in, but for one that holds more. */
-    static void mark_taken_in(const TagLib::ID3v2::FrameList& frames, bool taken) {
+    /** Mark those of \a frames, parts of a date, that hold only what it \a states. */
+    static void mark_taken_in(const TagLib::ID3v2::FrameList& frames,
+                              const TagLib::String& states) {
         for (auto* frame : frames) {
             const auto* part = dynamic_cast<TagLib::ID3v2::UnknownFrame*>(frame);
             if (part == nullptr) continue;
@@ -376,8 +389,8 @@ private:
                 TagLib::ByteVector("TIT1") +
                 TagLib::ID3v2::SynchData::fromUInt(part->data().size()) +
                 TagLib::ByteVector(2, '\0') + part->data());
-            frame->header()->setTagAlterPreservation(taken &&
-                                                     text.fieldList().size() == 1);
+            frame->header()->setTagAlterPreservation(
+                states.size() == 4 && text.fieldList() == TagLib::StringList(states));
         }
     }
 
@@ -468,30 +481,30 @@ private:
         if (!packed && (header->frameID() == "CHAP" || header->frameID() == "CTOC")) {
             return create_chapter_frame(data, header, tagHeader);
         }
-        if (!header->frameID().startsWith("T") || header->frameID() == "TXXX") {
+        if (header->frameID() == "TXXX") {
             return FrameFactory::createFrame(data, header, tagHeader);
         }
         return create_text_frame(data, header, tagHeader);
     }
 
-    /** The text frame in \a data, one other than a TXXX; see the file comment. */
+    /** The frame in \a data, not a TXXX, read by its text; see the file comment. */
     TagLib::ID3v2::Frame* create_text_frame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const {
         const TagLib::ByteVector id = header->frameID();
         // Parsed under another text frame's ID, TagLib leaves a genre's fields raw.
-        header->setFrameID("TIT1");
+        if (id == "TCON") header->setFrameID("TIT1");
         std::unique_ptr<TagLib::ID3v2::Frame> frame(
             FrameFactory::createFrame(data, header, tagHeader));
-        header->setFrameID(id);
         auto* text =
             dynamic_cast<TagLib::ID3v2::TextIdentificationFrame*>(frame.get());
+        // Another frame can have replaced the header, as an ID3v2.2 picture does.
         if (text == nullptr) return frame.release();
-        const unsigned int start = header->size() + 1;
+        header->setFrameID(id);
+        const TagLib::ByteVector content = data.mid(header->size() + 1);
         const TagLib::String::Type encoding = text->textEncoding();
         const TagLib::StringList read = text->fieldList();
-        const auto parts = text_parts(data.mid(start), encoding);
-        if (undecoded_text(parts, read, encoding)) {
+        if (undecoded_text(content, read, encoding)) {
             // The frame owns the header it was made with.
             auto own = std::make_unique<TagLib::ID3v2::Frame::Header>(
                 data, header->version());
@@ -502,7 +515,7 @@ private:
         if (id == "TCON") {
             text->setText(read_genre_fields(read, tagHeader->majorVersion() < 4));
         } else if (id == "TIPL" || id == "TMCL") {
-            text->setText(read_credit_fields(parts, read));
+            text->setText(read_credit_fields(text_parts(content, encoding), read));
         }
         return frame.release();
     }

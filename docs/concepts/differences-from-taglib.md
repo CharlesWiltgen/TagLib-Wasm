@@ -485,13 +485,17 @@ it go to the wrong roles.
 **TagLib-Wasm.** A role without a name is read as one, and is written with an empty
 name. In an ID3v2.3 file it can come back in the list of musicians (`TMCL`), as
 every role does that `TIPL` has no property for. A day or time leaves the tag only
-when it became part of the date. A text frame that cannot be decoded shows no value
-and keeps its bytes. In an ID3v2.3 save, one whose frame changes its name or does
+when the date states it. A text frame that cannot be decoded shows no value and keeps
+its bytes; an edit of its field, and `clearTags()`, remove it. In an ID3v2.3 save, one whose frame changes its name or does
 not exist there (`TDRC`, `TIPL`, `TCON`, `TMOO` and the like) goes to a private
 frame, named as in the entry above.
 
-If only one of several values in a text frame cannot be decoded, the frame shows
-the others, and a save that writes it anew still drops that one.
+A save that writes the frame anew still drops:
+
+- one of several values in a text frame, when it alone cannot be decoded; the frame
+  shows the others
+- text that cannot be decoded in a comment (`COMM`), lyrics (`USLT`), a named field
+  (`TXXX`) or the description of a picture (`APIC`)
 
 **Tests.** `tests/id3-save-options.test.ts` ("a save in another ID3v2 version keeps
 odd values").
