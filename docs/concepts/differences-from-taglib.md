@@ -1034,12 +1034,12 @@ Either way the tag is now part of the audio: a player plays it as noise, no othe
 it, and the save reports success.
 
 **TagLib-Wasm.** Audio with such a size goes to the end of the file, unless a tag follows it,
-or chunks that fill the file up to its end. One chunk is not enough, because loud samples can
-look like one. A save that writes a tag states the right size. That includes RF64, the form of
-WAV for more than 4 GB, which has the size of the audio in a second place: TagLib-Wasm goes by
-that one where the first states none or does not fit, and a save corrects both. Any other WAV
-or AIFF with more than 4 GB of audio of unknown size cannot state it, so a save throws
-`SAVE_REFUSED` and changes nothing.
+or chunks that go up to the end of the file or to the one that it states. One chunk is not
+enough, because loud samples can look like one. A save that writes a tag states the right size.
+That includes RF64, the form of WAV for more than 4 GB, which has the size of the audio in a
+second place: TagLib-Wasm goes by that one where the first states none or does not fit, and a
+save corrects both. Any other WAV or AIFF with more than 4 GB of audio of unknown size cannot
+state it, so a save throws `SAVE_REFUSED` and changes nothing.
 
 **TagLib, WAV and AIFF just under 4 GB.** A tag that takes the file past 4 GB makes the size of
 the whole file wrap to a small number. The audio is intact, but Apple's software plays only the
@@ -1057,10 +1057,11 @@ title "Kiss me" became "Kx", three zero bytes and "me". A chunk whose name has a
 ASCII text, such as a NUL, ends the chunks for TagLib. Where it is the first one, a save writes
 nothing and reports success.
 
-**TagLib-Wasm.** Where the chunks behind the audio do not fill the file up to its end, they count
-only up to the last tag, or up to the end that the file states for itself. A new tag goes there,
-and all that is behind it stays as it was. In front of the audio, a chunk with such a name counts
-as any other. Where no chunk can be read at all, a save throws `SAVE_REFUSED` and changes nothing.
+**TagLib-Wasm.** Only what is whole counts as a chunk, and an ID3v1 tag never does. A new tag goes
+behind the last chunk, and all that is behind it stays as it was. A last chunk that lacks up to 8
+bytes counts too, and a save corrects its size. In front of the audio, a chunk with such a name
+counts as any other. Where no chunk can be read at all, a save throws `SAVE_REFUSED` and changes
+nothing.
 
 **Tests.** `tests/riff-sizes.test.ts` ("what is no chunk to TagLib").
 

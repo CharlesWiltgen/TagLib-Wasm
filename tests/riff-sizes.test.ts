@@ -13,7 +13,12 @@ import { mkdtemp, open, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
-import { applyTags, applyTagsToFile, readTags } from "../src/simple.ts";
+import {
+  applyTags,
+  applyTagsToFile,
+  readProperties,
+  readTags,
+} from "../src/simple.ts";
 import { expectRejects } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
@@ -254,6 +259,23 @@ for (const backend of ["wasi", "emscripten"] as const) {
       },
     );
 
+    it("keeps the chunks behind a WAV without any audio, and what is behind them", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const cue = Buffer.concat([text("cue "), u32(4), Buffer.alloc(4)]);
+      const start = wav(0).subarray(0, -AUDIO.length);
+      const file = Buffer.concat([start, cue, text("stray bytes")]);
+      u32(start.length + cue.length - 8).copy(file, 4);
+      const { bytes } = await applyTags(file, { title: "T" });
+      expect(chunksOf(bytes, false).slice(1, 4)).toStrictEqual([
+        { name: "data", body: Buffer.alloc(0) },
+        { name: "cue ", body: Buffer.alloc(4) },
+        expect.objectContaining({ name: "ID3 " }),
+      ]);
+      expect(Buffer.from(bytes).subarray(-11)).toStrictEqual(
+        text("stray bytes"),
+      );
+    });
+
     it("saves a WAV that has neither audio nor anything behind it", async () => {
       await useSimpleBackend(backend === "emscripten");
       const { bytes } = await applyTags(wav(0).subarray(0, -AUDIO.length), {
@@ -357,6 +379,69 @@ for (const backend of ["wasi", "emscripten"] as const) {
         samples,
       );
     });
+
+    it("takes no samples for a chunk that lacks a byte", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const samples = Buffer.concat([
+        text("cue "),
+        u32(33, isBig),
+        Buffer.alloc(32, 1),
+      ]);
+      const file = isBig ? aiff(0) : wav(0);
+      const at = file.length - AUDIO.length;
+      const before = Buffer.concat([file.subarray(0, at), samples]);
+      u32(before.length - 8, isBig).copy(before, 4);
+      const { bytes } = await applyTags(before, { title: "T" });
+      const audio = chunksOf(bytes, isBig).find(
+        ({ name }) => name === (isBig ? "SSND" : "data"),
+      );
+      expect(audio?.body.subarray(-samples.length)).toStrictEqual(samples);
+    });
+
+    it.each([
+      ["2 bytes", 2],
+      ["12 bytes", 12],
+    ])(
+      "keeps the chunks behind the audio in a file that lacks %s",
+      async (_, cut) => {
+        await useSimpleBackend(backend === "emscripten");
+        const audio = Buffer.concat([
+          text(isBig ? "SSND" : "data"),
+          u32(4000, isBig),
+          AUDIO.subarray(1),
+        ]);
+        const format = isBig ? COMM : FORMAT;
+        const note = Buffer.concat([
+          text("NOTE"),
+          u32(20, isBig),
+          text("20 characters of it."),
+        ]);
+        const start = wholeFile(isBig).subarray(0, 12);
+        const file = Buffer.concat([start, audio, format, note]);
+        u32(file.length - 8, isBig).copy(file, 4);
+        const { bytes } = await applyTags(file.subarray(0, -cut), {
+          title: "T",
+        });
+        const after = Buffer.from(bytes);
+        const inside = after.subarray(
+          0,
+          8 + (isBig ? after.readUInt32BE(4) : after.readUInt32LE(4)),
+        );
+        // A chunk that lacks more stays behind the tag, as it is.
+        const names = cut === 2 ? ["NOTE"] : [];
+        expect(chunksOf(inside, isBig).map(({ name }) => name)).toEqual([
+          isBig ? "SSND" : "data",
+          isBig ? "COMM" : "fmt ",
+          ...names,
+          "ID3 ",
+          ...(isBig ? [] : ["LIST"]),
+        ]);
+        expect(after.includes(note.subarray(8, -cut))).toBe(true);
+        expect((await readTags(bytes)).title).toStrictEqual(["T"]);
+        const properties = await readProperties(bytes);
+        expect(properties?.sampleRate).toBe(44100);
+      },
+    );
 
     it.each([
       ["a NUL in its name", "ab\0\0"],
