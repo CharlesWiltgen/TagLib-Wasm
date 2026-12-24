@@ -173,6 +173,51 @@ const DAMAGED: [string, string, Buffer][] = [
   ],
 ];
 
+const FLAC = await readFile(FIXTURE_PATH.flac);
+type FlacBlock = { readonly type: number; readonly data: Buffer };
+/** The metadata blocks of a FLAC, and the audio behind them. */
+function flacParts(file: Buffer): { blocks: FlacBlock[]; audio: Buffer } {
+  const blocks: FlacBlock[] = [];
+  for (let at = 4, last = false; !last;) {
+    last = (file[at] & 0x80) !== 0;
+    const size = file.readUIntBE(at + 1, 3);
+    blocks.push({
+      type: file[at] & 0x7f,
+      data: file.subarray(at + 4, at + 4 + size),
+    });
+    at += 4 + size;
+    if (last) return { blocks, audio: file.subarray(at) };
+  }
+  throw new Error("no last block");
+}
+const { blocks: flacBlocks, audio: flacAudio } = flacParts(FLAC);
+/** The FLAC with \a last as its last block, which states \a more bytes than it has. */
+function flacEndingWith(last: FlacBlock, more: number, audio = flacAudio) {
+  const kept = flacBlocks.filter(({ type }) => type === 0 || type === 4);
+  const parts = [...kept, last].map((block, i) => {
+    const isLast = i === kept.length;
+    const header = Buffer.alloc(4);
+    header.writeUIntBE(block.data.length + (isLast ? more : 0), 1, 3);
+    header[0] = block.type | (isLast ? 0x80 : 0);
+    return Buffer.concat([header, block.data]);
+  });
+  return Buffer.concat([text("fLaC"), ...parts, audio]);
+}
+const PADDING = { type: 1, data: Buffer.alloc(8192) };
+const APPLICATION = { type: 2, data: Buffer.from("abcdSome data") };
+DAMAGED.push(
+  ...[1, 10, 5000, flacAudio.length].map((more): [string, string, Buffer] => [
+    `FLAC padding of ${more} bytes too many`,
+    "flac",
+    flacEndingWith(PADDING, more),
+  ]),
+  [
+    "a FLAC block without padding behind it that takes in audio",
+    "flac",
+    flacEndingWith(APPLICATION, 10),
+  ],
+);
+
 /** Unusual files that are right, or where nothing shows that they are not. */
 const INTACT: [string, string, Buffer, Buffer][] = [
   // The atoms inside are right, so a save takes in nothing else.
@@ -181,6 +226,34 @@ const INTACT: [string, string, Buffer, Buffer][] = [
     "m4a",
     atomSize(name, (n) => n + 3000),
     audioAtom,
+  ]),
+  ...(
+    [
+      ["a FLAC", flacEndingWith(PADDING, 0), flacAudio],
+      [
+        "a FLAC with a whole other one in a block",
+        flacEndingWith(
+          { type: 2, data: Buffer.concat([text("abcd"), FLAC]) },
+          0,
+        ),
+        flacAudio,
+      ],
+      [
+        "a FLAC with other bytes in its padding",
+        flacEndingWith({ type: 1, data: Buffer.alloc(500, 0xff) }, 0),
+        flacAudio,
+      ],
+      [
+        "a FLAC without audio",
+        flacEndingWith(PADDING, 0, Buffer.alloc(0)),
+        Buffer.alloc(0),
+      ],
+    ] as [string, Buffer, Buffer][]
+  ).map(([name, file, behind]): [string, string, Buffer, Buffer] => [
+    name,
+    "flac",
+    file,
+    behind,
   ]),
   ...(
     [
@@ -252,6 +325,27 @@ for (const backend of ["wasi", "emscripten"] as const) {
       );
       using again = await open(new Uint8Array(saved));
       expect(again.properties().title).toStrictEqual(["Last"]);
+    });
+  });
+
+  describe(`[${backend}] a Speex file with stray bytes between its pages`, () => {
+    // Behind the first page, TagLib does not find the comment. It stored no edit, and
+    // save() returned true.
+    it("is not saved", async () => {
+      const file = await readFile(
+        join(import.meta.dirname, "test-files/speex/kiss-snippet.spx"),
+      );
+      const second = file.indexOf("OggS", 4, "latin1");
+      const stray = Buffer.concat([
+        file.subarray(0, second),
+        Buffer.alloc(7, 0x55),
+        file.subarray(second),
+      ]);
+      using audio = await open(new Uint8Array(stray));
+      expect(audio.audioProperties()?.sampleRate).toBeGreaterThan(0);
+      audio.setProperties({ title: ["New"] });
+      expectThrows(() => audio.save(), "SAVE_REFUSED", "comment");
+      expect(Buffer.from(audio.getFileBuffer()).equals(stray)).toBe(true);
     });
   });
 

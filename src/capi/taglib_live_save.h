@@ -28,7 +28,8 @@
  * A save is refused, before any byte is written, when an edited APEv2 tag's
  * start cannot be proven (taglib_ape_tag.h), when a FLAC block would be too large
  * (taglib_flac_save.h) or an ID3v2 tag (oversized_id3v2_tag in taglib_id3v2_tags.h),
- * when a Vorbis comment has more fields than are read (taglib_xiph_fields.h), when
+ * when a Vorbis comment has more fields than are read, or that of a Speex file cannot be
+ * found (taglib_xiph_fields.h), when
  * TagLib does not find all parts of an
  * MP4 file (taglib_mp4_fragments.h), when a WAV or AIFF has more audio than it can state,
  * or no chunk (taglib_riff_sizes.h), when the size or position that the file states for
@@ -258,6 +259,13 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "The ID3v2 tag would take more than the 256 MB that the format allows";
+        return outcome;
+    }
+    if (taglib_wasm::hides_speex_comment(established)) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message =
+            "The comment of the Speex file cannot be found, as there are other bytes between "
+            "its pages. A save would store nothing";
         return outcome;
     }
     if (taglib_wasm::exceeds_xiph_limits(established)) {

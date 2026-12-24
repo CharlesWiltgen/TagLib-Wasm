@@ -12,13 +12,14 @@
  * atom rightly states 0, "up to the end of the file": TagLib adds what the tag grew by to
  * that 0 (mp4tag.cpp, updateParents()), and the atom then ends too early.
  *
- * Not checked here: APEv2 (taglib_ape_tag.h), WAV and AIFF, and the blocks of a FLAC file.
+ * Not checked here: APEv2 (taglib_ape_tag.h), WAV and AIFF (taglib_riff_sizes.h).
  *
  * DELETE a format here when its cases in tests/tag-bounds.test.ts pass without it.
  */
 #ifndef TAGLIB_TAG_BOUNDS_H
 #define TAGLIB_TAG_BOUNDS_H
 
+#include "taglib_flac_save.h"
 #include "taglib_id3v2_file.h"
 #include "taglib_id3v2_layout.h"
 
@@ -161,6 +162,52 @@ inline bool id3v2_out_of_bounds(TagLib::File* file) {
     const ByteVector head = read_at(file, location, Header::size());
     return id3v2_layout::is_tag_header(head) &&
            id3v2_tag_takes_audio(file, location, Header(head).completeTagSize());
+}
+
+/** Whether the header of a FLAC frame stands at \a at in \a bytes, by its own checksum. */
+inline bool is_flac_frame(const ByteVector& bytes, unsigned int at) {
+    const auto byte = [&bytes, at](unsigned int i) -> unsigned int {
+        return at + i < bytes.size() ? static_cast<unsigned char>(bytes[static_cast<int>(at + i)])
+                                     : 0U;
+    };
+    if (byte(0) != 0xFF || (byte(1) & 0xFE) != 0xF8) return false;
+    const unsigned int blockSize = byte(2) >> 4;
+    const unsigned int sampleRate = byte(2) & 0x0F;
+    const unsigned int channels = byte(3) >> 4;
+    if (blockSize == 0 || sampleRate == 15 || channels > 10 || (byte(3) & 1) != 0) return false;
+    // The number of the frame has as many bytes as its first byte starts with ones.
+    unsigned int length = 5;
+    for (unsigned int bit = 0x40; (byte(4) & 0x80) != 0 && (byte(4) & bit) != 0; bit >>= 1) {
+        ++length;
+    }
+    length += blockSize == 6 ? 1 : blockSize == 7 ? 2 : 0;
+    length += sampleRate == 12 ? 1 : sampleRate == 13 || sampleRate == 14 ? 2 : 0;
+    if (at + length >= bytes.size()) return false;
+    unsigned int sum = 0;
+    for (unsigned int i = 0; i < length; ++i) {
+        sum ^= byte(i);
+        for (int bit = 0; bit < 8; ++bit) sum = (sum << 1 ^ ((sum & 0x80) != 0 ? 0x07 : 0)) & 0xFF;
+    }
+    return sum == byte(length);
+}
+
+/**
+ * Whether the last metadata block of a FLAC states a size that takes in audio: no frame
+ * stands behind it, and one stands in it. Players look for the first frame.
+ */
+inline bool flac_block_takes_audio(TagLib::File* file) {
+    // The longest header of a frame.
+    constexpr unsigned int kHeader = 16;
+    const std::vector<FlacBlock> blocks = flac_blocks(file);
+    if (blocks.empty()) return false;
+    const FlacBlock& last = blocks.back();
+    const ByteVector bytes = read_at(file, last.at, last.length + kHeader);
+    if (is_flac_frame(bytes, last.length)) return false;
+    for (int at = bytes.find('\xFF'); at >= 0 && static_cast<unsigned int>(at) < last.length;
+         at = bytes.find('\xFF', static_cast<unsigned int>(at) + 1)) {
+        if (is_flac_frame(bytes, static_cast<unsigned int>(at))) return true;
+    }
+    return false;
 }
 
 /** The header of a WMA file has to end where its audio, the data object, starts. */
@@ -354,6 +401,9 @@ bool is_a(const TagLib::File* file) {
  */
 inline const char* tag_out_of_bounds(TagLib::File* file) {
     using namespace tag_bounds_detail;
+    if (is_a<TagLib::FLAC::File>(file) && flac_block_takes_audio(file)) {
+        return "FLAC metadata";
+    }
     if (is_a<TagLib::MPEG::File>(file) || is_a<TagLib::FLAC::File>(file) ||
         is_a<TagLib::TrueAudio::File>(file)) {
         return id3v2_out_of_bounds(file) ? "ID3v2 tag" : "";
