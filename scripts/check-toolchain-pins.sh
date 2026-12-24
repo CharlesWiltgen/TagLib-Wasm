@@ -10,8 +10,9 @@
 # themselves. Runs in CI (lint job) and locally (pnpm run check:all).
 #
 # Covered pins:
-#   emsdk    — .github/workflows/{ci,publish-everywhere}.yml
-#              (mymindstorm/setup-emsdk version:) and build/setup-dev-env.sh
+#   emsdk    — .github/actions/build-emscripten/action.yml and
+#              .github/workflows/publish-everywhere.yml
+#              (mymindstorm/setup-emsdk version:), and build/setup-dev-env.sh
 #              (emsdk install/activate). sonarcloud.yml carries no emsdk pin:
 #              that job runs the tests against the built WASI binary, not an
 #              Emscripten build.
@@ -72,13 +73,20 @@ WF_FILES=(.github/workflows/ci.yml .github/workflows/sonarcloud.yml .github/work
 # check_family's designed "no pin found (file moved, renamed, or format
 # changed?)" diagnostic — the exact confusing-failure class this guard exists
 # to prevent. Never drop the `|| true`.
-emsdk_wf="$(grep -hA2 'mymindstorm/setup-emsdk' "${WF_FILES[@]}" \
-  | grep -oE 'version: [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}' || true)"
+emsdk_pin() { # files
+  grep -hA2 'mymindstorm/setup-emsdk' "$@" \
+    | grep -oE 'version: [0-9]+\.[0-9]+\.[0-9]+' | awk '{print $2}' || true
+}
+EMSCRIPTEN_ACTION=.github/actions/build-emscripten/action.yml
+emsdk_action="$(emsdk_pin "$EMSCRIPTEN_ACTION")"
+emsdk_wf="$(emsdk_pin "${WF_FILES[@]}")"
 emsdk_dev="$(grep -hoE 'emsdk (install|activate) [0-9]+\.[0-9]+\.[0-9]+' build/setup-dev-env.sh \
   | awk '{print $3}' || true)"
+require_pin "emsdk ($EMSCRIPTEN_ACTION)" "$emsdk_action"
 require_pin "emsdk (workflows)" "$emsdk_wf"
 require_pin "emsdk (build/setup-dev-env.sh)" "$emsdk_dev"
-check_family "emsdk" "$emsdk_wf
+check_family "emsdk" "$emsdk_action
+$emsdk_wf
 $emsdk_dev"
 
 WASI_ACTION=.github/actions/build-wasi/action.yml

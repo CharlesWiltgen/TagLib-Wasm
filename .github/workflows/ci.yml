@@ -290,56 +290,16 @@ jobs:
 
   build-embind:
     name: Build (Embind)
+    # The jobs that need this binary take the committed copy: it is byte-identical
+    # to the build once this job has passed, and they wait for that.
     runs-on: ubuntu-24.04
-    # The WASI binary is not committed; this job consumes build-wasi's artifact
-    # so its smoke tests (and every downstream test job that downloads this
-    # job's artifact) exercise the same binary.
-    needs: build-wasi
     steps:
       - uses: actions/checkout@v7
         with:
           submodules: recursive
 
-      - name: Setup pnpm
-        # Version comes from packageManager in package.json — pnpm/action-setup
-        # reads it, so there is no version here to drift out of sync.
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24.23.0
-          # Cache the pnpm store (content-addressed), not node_modules:
-          # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
-          # would install.
-          cache: pnpm
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      - name: Download WASI artifacts
-        uses: actions/download-artifact@v8
-        with:
-          name: wasi-build
-          path: wasi-build
-
-      - name: Materialize build/taglib-wasi.wasm
-        # The loader and the smoke scripts read build/taglib-wasi.wasm; the
-        # artifact above is the only copy (it is never committed).
-        run: |
-          set -euo pipefail
-          test -f wasi-build/taglib-wasi.wasm
-          cp wasi-build/taglib-wasi.wasm build/taglib-wasi.wasm
-          ls -l build/taglib-wasi.wasm
-
-      - name: Install Emscripten
-        uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
-        with:
-          version: 7.0.5
-
-      - name: Build WebAssembly
-        # Emscripten-only by design: this job installs emsdk but not the WASI
-        # SDK. The WASI backend is built by the separate build-wasi job.
-        run: pnpm run build:wasm:emscripten
+      - name: Build the Emscripten backend
+        uses: ./.github/actions/build-emscripten
 
       # Byte-compare freshness gate (taglib-peml): build-wasm.sh pins
       # BINARYEN_ROOT to emsdk's vendored Binaryen, so the fresh rebuild must
@@ -368,45 +328,6 @@ jobs:
           name: embind-fresh-reference
           path: |
             build/taglib-web.wasm
-            build/taglib-wrapper.js
-            build/taglib-wrapper.d.ts
-          retention-days: 1
-
-      # Hard gate: the Emscripten wasm must actually instantiate on Node. The
-      # unit suite skips the Emscripten backend on load-failure (so a broken
-      # wasm stays green); this fails the build instead. Catches wasm/glue
-      # import-module mismatches (the 1.4.1 "./a" regression) before publish.
-      - name: Emscripten smoke test (must instantiate on Node)
-        run: pnpm exec tsx scripts/smoke-emscripten.ts
-
-      - name: WASI smoke test (must instantiate on Node)
-        run: pnpm exec tsx scripts/smoke-wasi.ts
-
-      - name: Copy WASM files to dist
-        run: pnpm run build:copy-wasm
-
-      - name: Build TypeScript
-        run: pnpm run build:ts
-
-      - name: Run postbuild
-        run: pnpm run postbuild
-
-      - name: Smoke the emitted dist tree (both backends)
-        # Nothing else executes dist/: every test and both smoke-*.ts scripts
-        # import src/, so a bundler/lowering/postbuild regression that only
-        # affects the shipped artifacts could pass everything else. This runs
-        # the artifact end to end on both backends — initialize from
-        # dist/index.js, write a tag to a fixture copy, read it back.
-        run: pnpm run smoke:dist
-
-      - name: Upload build artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: embind-build
-          path: |
-            dist/
-            build/taglib-web.wasm
-            build/taglib-wasi.wasm
             build/taglib-wrapper.js
             build/taglib-wrapper.d.ts
           retention-days: 1
@@ -441,10 +362,11 @@ jobs:
   # a pre-publish gate in windows-tests.yml.
   test:
     name: Test (ubuntu-24.04, ${{ matrix.shard }}/3)
-    needs: build-embind
+    needs: [build-embind, build-wasi]
     runs-on: ubuntu-24.04
-    # Each job runs a third of the test files. `fail-fast` off: a failure in one
-    # third must not hide what the others would have reported.
+    # Each job runs about a third of the tests (scripts/even-shards.ts).
+    # `fail-fast` off: a failure in one third must not hide what the others
+    # would have reported.
     strategy:
       fail-fast: false
       matrix:
@@ -470,11 +392,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Download build artifacts
+      - name: Download the WASI binary
         uses: actions/download-artifact@v8
         with:
-          name: embind-build
-          path: .
+          name: wasi-build
+          path: build
+
+      - name: Copy WASM files to dist
+        run: pnpm run build:copy-wasm
 
       - name: Run tests (Vitest)
         # tests/ and src/ both contain test files (CLAUDE.md T-1); the local gate
@@ -547,7 +472,7 @@ jobs:
 
   package-compat:
     name: Package Compatibility
-    needs: build-embind
+    needs: [build-embind, build-wasi]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -593,11 +518,38 @@ jobs:
         # artifacts are downloaded so the asserted tree is the reviewable one.
         run: bash scripts/check-jsr-package-files.sh
 
-      - name: Download build artifacts
+      - name: Download the WASI binary
         uses: actions/download-artifact@v8
         with:
-          name: embind-build
-          path: .
+          name: wasi-build
+          path: build
+
+      - name: Copy WASM files to dist
+        run: pnpm run build:copy-wasm
+
+      # Hard gate: the Emscripten wasm must actually instantiate on Node. The
+      # unit suite skips the Emscripten backend on load-failure (so a broken
+      # wasm stays green); this fails the build instead. Catches wasm/glue
+      # import-module mismatches (the 1.4.1 "./a" regression) before publish.
+      - name: Emscripten smoke test (must instantiate on Node)
+        run: pnpm exec tsx scripts/smoke-emscripten.ts
+
+      - name: WASI smoke test (must instantiate on Node)
+        run: pnpm exec tsx scripts/smoke-wasi.ts
+
+      - name: Build TypeScript
+        run: pnpm run build:ts
+
+      - name: Run postbuild
+        run: pnpm run postbuild
+
+      - name: Smoke the emitted dist tree (both backends)
+        # Nothing else executes dist/: every test and both smoke-*.ts scripts
+        # import src/, so a bundler/lowering/postbuild regression that only
+        # affects the shipped artifacts could pass everything else. This runs
+        # the artifact end to end on both backends — initialize from
+        # dist/index.js, write a tag to a fixture copy, read it back.
+        run: pnpm run smoke:dist
 
       - name: Cross-runtime smoke (Deno, Bun, Node × both backends)
         # tests/cross-runtime/*.ts run unmodified under every runtime and

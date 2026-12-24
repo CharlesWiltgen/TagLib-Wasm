@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { defineConfig } from "vite-plus";
 import type { TsdownPlugin } from "vite-plus/pack";
+import { EvenSequencer } from "./scripts/even-shards.ts";
 
 const FILE_ERROR = join(import.meta.dirname, "src/errors/file-error.ts");
 const PLATFORM_IO_BROWSER_STUB = `
@@ -323,6 +324,7 @@ export default defineConfig({
     ],
     pool: "forks",
     execArgv: ["--expose-gc"],
+    sequence: { sequencer: EvenSequencer },
     testTimeout: 120_000,
     hookTimeout: 120_000,
     coverage: { provider: "v8", reporter: ["lcov", "text"] },

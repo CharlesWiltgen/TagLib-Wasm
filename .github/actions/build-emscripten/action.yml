@@ -1,0 +1,30 @@
+name: Build the Emscripten backend
+description: >-
+  Makes build/taglib-web.wasm and build/taglib-wrapper.js. The files that an
+  earlier run built from the same sources and tools are taken instead, if there
+  are any. The caller compares them with the committed files either way.
+
+runs:
+  using: composite
+  steps:
+    # Everything that the files are made from; the version of the tools is in this
+    # file. No restore-keys: files of other sources must never be taken.
+    - name: Look for the files of an earlier run
+      id: built
+      uses: actions/cache@v6
+      with:
+        path: |
+          build/taglib-web.wasm
+          build/taglib-wrapper.js
+        key: ${{ runner.os }}-emscripten-files-${{ hashFiles('.github/actions/build-emscripten/action.yml', 'build/build-wasm.sh', 'build/taglib_embind.cpp', 'scripts/fix-deno-compat.js', 'scripts/taglib-cxx20/**', 'src/capi/**', 'lib/taglib/**', 'lib/mpack/**') }}
+
+    - name: Install Emscripten
+      if: steps.built.outputs.cache-hit != 'true'
+      uses: mymindstorm/setup-emsdk@4528d102f7230f0e7b276855c01ea1159be0e984 # v16
+      with:
+        version: 7.0.5
+
+    - name: Build with Emscripten
+      if: steps.built.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash build/build-wasm.sh
