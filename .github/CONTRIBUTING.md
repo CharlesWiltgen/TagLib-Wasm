@@ -123,7 +123,7 @@ simulate an npm consumer in a scratch directory.
   options, such as `DoNotDuplicate`; its per-tag and per-item APIs, such as
   `ID3v2Tag()`, `MP4::ItemFactory` and `ASF::Tag::setAttribute()`) rather than
   copying its probe tables, key translations or internal algorithms.
-- **No silent data loss: TagLib-Wasm just works.** Where a TagLib default silently
+- **Prevent silent data loss.** Where a TagLib default silently
   loses or corrupts data, TagLib-Wasm prevents it. Examples: a comment write
   that overwrites iTunes Sound Check (`iTunNORM`), WMA multi-values whose order
   rotates on every save, and an unrelated edit that truncates a 30-byte ID3v1.0
