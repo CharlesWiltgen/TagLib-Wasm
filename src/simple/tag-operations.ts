@@ -15,6 +15,7 @@ import { invalidArgument } from "../errors/argument-error.ts";
 import { isTagLibError, taglibError } from "../errors/base.ts";
 
 import { BaseAudioFileImpl } from "../taglib/audio-file-base.ts";
+import type { AudioFile } from "../taglib/audio-file-interface.ts";
 import { carriesId3v2 } from "../taglib/id3v2-frames.ts";
 import { mergeTagUpdates, readExtendedTag } from "../utils/tag-mapping.ts";
 import { INTRINSIC_PROPERTIES } from "../utils/tag-mapping-shared.ts";
@@ -193,6 +194,29 @@ export async function readFormat(
   }
 }
 
+/**
+ * Removes the ID3v2 frames whose content no property names: a TXXX without a
+ * description, credits without a role or in text that cannot be decoded, and the
+ * PRIV frames that keep an older field after an ID3v2.3 save (taglib_id3v23_text.h).
+ */
+function clearUnnamedId3v2Frames(audioFile: AudioFile): void {
+  const ofTheAudio = audioFile
+    .getId3v2Frames("TXXX")
+    .map(({ data }) => data)
+    .filter((data) =>
+      INTRINSIC_PROPERTIES.includes(userTextName(data).toUpperCase()),
+    );
+  audioFile.setId3v2Frames("TXXX", ofTheAudio);
+  for (const id of ["TIPL", "TMCL", "IPLS"]) audioFile.setId3v2Frames(id, []);
+  const kept = audioFile.getId3v2Frames("PRIV").map(({ data }) => data);
+  const ofOthers = kept.filter(
+    (data) => !new TextDecoder().decode(data).startsWith("taglib-wasm:"),
+  );
+  if (ofOthers.length < kept.length) {
+    audioFile.setId3v2Frames("PRIV", ofOthers);
+  }
+}
+
 /** The name of an ID3v2 TXXX frame: its text up to the first zero, in its encoding. */
 function userTextName(data: Uint8Array): string {
   const isBigEndian = data[0] === 2 || (data[0] === 1 && data[1] === 0xfe);
@@ -234,16 +258,7 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
       if (!isOfTheAudio) cleared[key] = [];
     }
     audioFile.setProperties(cleared);
-    // A TXXX without a description states no property, so none names it.
-    if (carriesId3v2(audioFile.getFormat())) {
-      const ofTheAudio = audioFile
-        .getId3v2Frames("TXXX")
-        .map(({ data }) => data)
-        .filter((data) =>
-          INTRINSIC_PROPERTIES.includes(userTextName(data).toUpperCase()),
-        );
-      audioFile.setId3v2Frames("TXXX", ofTheAudio);
-    }
+    if (carriesId3v2(audioFile.getFormat())) clearUnnamedId3v2Frames(audioFile);
 
     // Structured fields each have a dedicated accessor and never ride the text
     // PropertyMap. removePictures/setLyrics/setRatings are safe on any format;

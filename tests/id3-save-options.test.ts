@@ -850,6 +850,64 @@ describe("a save in another ID3v2 version keeps odd values", () => {
       expect(left).toStrictEqual([]);
     });
 
+    it(`[${backend}] clearing the tags takes credits that no property names`, async () => {
+      const name = "ZZQXJ";
+      const held = (bytes: Uint8Array) =>
+        holds(bytes, latin1(name)) || holds(bytes, unmarked(name).subarray(1));
+      const roleless = latin1(`\u0003\0${name}\0Bass\0${name}`);
+      const cases: Frames = [
+        ["TIPL", roleless],
+        ["TMCL", roleless],
+        ["TIPL", unmarked(name)],
+        ["TMCL", unmarked(name)],
+        ["IPLS", unmarked(name)],
+        ["IPLS", `mix\0${name}`],
+        ["PRIV", latin1(`taglib-wasm:TIPL\0\u0003${name}`)],
+      ];
+      const others = latin1("someone@example.com\0data");
+      const wrong: string[] = [];
+      const check = async (what: string, source: Uint8Array) => {
+        const cleared = await clearWith(backend, source);
+        if (!held(source)) wrong.push(`${what}: not stored`);
+        if (held(cleared)) wrong.push(`${what}: left`);
+        if (!holds(cleared, others)) wrong.push(`${what}: took another's PRIV`);
+      };
+      const files = {
+        mp3: FIXTURE_PATH.mp3,
+        flac: FIXTURE_PATH.flac,
+        wav: FIXTURE_PATH.wav,
+        aiff: "tests/test-files/aiff/kiss-snippet.aiff",
+        tta: "tests/test-files/tta/kiss-snippet.tta",
+      };
+      for (const [id, body] of cases) {
+        for (const [format, path] of Object.entries(files)) {
+          const plain = new Uint8Array(await readFile(path));
+          const source = await saveAs(backend, plain, undefined, (file) => {
+            file.setId3v2Frames("PRIV", [others]);
+            file.setId3v2Frames(
+              id,
+              id === "PRIV" ? [others, raw(body)] : [raw(body)],
+            );
+          });
+          await check(`${id} in ${format}`, source);
+        }
+        const first = tagged(4, [
+          ["TIT2", "First"],
+          ["PRIV", others],
+        ]);
+        const second = tagged(4, [[id, body]]);
+        const stacked = new Uint8Array(
+          Buffer.concat([first.subarray(0, -audio.length), second]),
+        );
+        await check(`${id} in a second tag`, stacked);
+        for (const major of [3, 4] as const) {
+          const older = await saveAs(backend, stacked, { id3v2Version: major });
+          await check(`${id} saved as v2.${major}`, older);
+        }
+      }
+      expect(wrong).toStrictEqual([]);
+    });
+
     it(`[${backend}] a named field DATE without a time reads as it is stored`, async () => {
       for (const text of ["TBA", "Tuesday", "OCT 1999"]) {
         const source = tagged(3, [["TXXX", `DATE\0${text}`]]);
