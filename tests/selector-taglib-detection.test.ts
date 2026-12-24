@@ -595,6 +595,9 @@ describe("a tracker title that spells another format's magic", () => {
     "MP+7",
     "MP+7\0old",
     "MP+G",
+    // Read as a chunk or a version that a real file would not have.
+    "RIFF....WAVE5fun",
+    "MAC 2.9g",
   ];
   const SOURCES = {
     MOD: ["lib/taglib/tests/data/test.mod", "a.mod"],
@@ -735,6 +738,139 @@ describe("a tracker title that spells another format's magic", () => {
         expect(file.getFormat()).toStrictEqual("WAV");
         file.dispose();
       }
+    });
+  }
+});
+
+// A file whose start proves a format is never opened as another, whatever its
+// name or what stands further in (taglib-mfmy.151, taglib-mfmy.21).
+describe("a file whose start proves a format opens as that format or not at all", () => {
+  const FILES = "tests/test-files";
+  const DATA = "lib/taglib/tests/data";
+  const NAMES = [
+    "a.mod",
+    "a.s3m",
+    "a.it",
+    "a.mpc",
+    "a.mp3",
+    "a.flac",
+    "a.ape",
+    "a.ogg",
+    "a.mka",
+    "a",
+  ];
+  const read = async (path: string) => new Uint8Array(await readFile(path));
+
+  /** `source` with a MOD signature and an order table that fits. */
+  const withModSignature = (source: Uint8Array) => {
+    const out = source.slice();
+    out.fill(0, 952, 1080);
+    out.set(encoder.encode("M.K."), 1080);
+    return out;
+  };
+
+  /** What `data` opens as from bytes and by path, under each name. */
+  async function formats(tl: TagLib, data: Uint8Array): Promise<string[]> {
+    const found = new Set<string>();
+    await withTempDir(async (dir) => {
+      for (const name of NAMES) {
+        const path = join(dir, name);
+        await writeFile(path, data);
+        for (const input of [
+          data.slice(),
+          { name, data: data.slice() },
+          path,
+        ]) {
+          try {
+            using file = await tl.open(input);
+            found.add(file.getFormat());
+          } catch (error) {
+            found.add((error as { code?: string }).code ?? String(error));
+          }
+        }
+      }
+    });
+    return [...found];
+  }
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a cut-off file is not opened by a marker further in, or by its name`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const flac = await read(`${FILES}/flac/kiss-snippet.flac`);
+      // A container cut off early in its FLAC audio, whose header it repeats.
+      const withFlac = async (path: string) =>
+        new Uint8Array(
+          Buffer.concat([(await read(path)).subarray(0, 300), flac]),
+        );
+      const cut = {
+        matroska: (await read(`${DATA}/no-tags.mka`)).subarray(0, -1),
+        matroskaFlac: await withFlac(`${FILES}/matroska/kiss-snippet.mka`),
+        mp4Flac: await withFlac(`${FILES}/mp4/flac.m4a`),
+        asfFlac: await withFlac(`${DATA}/real_example.wma`),
+        webm: (await read(`${FILES}/matroska/kiss-snippet.webm`)).subarray(
+          0,
+          -1,
+        ),
+        mp4: (await read(`${FILES}/mp4/flac.m4a`)).subarray(0, -1),
+        asf: (await read(`${DATA}/real_example.wma`)).subarray(0, 2000),
+        dsf: (await read(`${DATA}/empty10ms.dsf`)).subarray(0, -1),
+        dsdiff: (await read(`${DATA}/empty10ms.dff`)).subarray(0, -1),
+      };
+      const results: unknown[] = [];
+      for (const [name, data] of Object.entries(cut)) {
+        results.push([name, await formats(tl, data)]);
+      }
+      expect(results).toStrictEqual(
+        Object.keys(cut).map((name) => [name, ["INVALID_FORMAT"]]),
+      );
+    });
+
+    it(`[${backend}] audio with a module's signature in it keeps its format under any name`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const s3mInFlac = await read(`${FILES}/flac/kiss-snippet.flac`);
+      s3mInFlac.set(encoder.encode("SCRM"), 44);
+      const tagged = await read(`${DATA}/xing.mp3`);
+      const audio = {
+        MP3: withModSignature(
+          await read(`${FILES}/mp3/bitrate-mode/cbr-lame.mp3`),
+        ),
+        "MP3 ": withModSignature(tagged),
+        FLAC: withModSignature(await read(`${FILES}/flac/kiss-snippet.flac`)),
+        "FLAC ": s3mInFlac,
+        "FLAC  ": await read(`${DATA}/empty-seektable.flac`),
+        MP4: await read(`${FILES}/mp4/fragmented.m4a`),
+        WV: await read(`${DATA}/infloop.wv`),
+      };
+      const results: unknown[] = [];
+      for (const [name, data] of Object.entries(audio)) {
+        results.push([name, await formats(tl, data)]);
+      }
+      expect(results).toStrictEqual(
+        Object.keys(audio).map((name) => [name, [name.trim()]]),
+      );
+    });
+
+    it(`[${backend}] an MP3 with "M.K." at 1080, named .mod, keeps its audio through a save`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = withModSignature(
+        await read(`${FILES}/mp3/bitrate-mode/cbr-lame.mp3`),
+      );
+      using file = await tl.open({ name: "a.mod", data: source });
+      file.tag().setTitle("New");
+      file.save();
+      const saved = file.getFileBuffer();
+      const start = id3End(saved);
+      expect([
+        start > 0,
+        Buffer.compare(saved.subarray(start, start + source.length), source),
+      ]).toStrictEqual([true, 0]);
+    });
+
+    it(`[${backend}] an ID3v2 tag without audio is not a module`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const data = await read(`${DATA}/compressed_id3_frame.mp3`);
+      using file = await tl.open({ name: "a.mod", data });
+      expect(file.getFormat()).toStrictEqual("MP3");
     });
   }
 });

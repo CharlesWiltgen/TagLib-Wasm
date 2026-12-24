@@ -55,16 +55,26 @@ of them match by accident:
 - A MOD or S3M module starts with its title. One titled `MAC ATTACK` opened as
   Monkey's Audio: a save appended an APE tag, and the title never changed.
   `RIFF....WAVE`, `wvpk` and `MP+` did the same.
+- The FLAC and Monkey's Audio checks search the first kilobyte too. A Matroska
+  file with FLAC audio that was cut off opened as FLAC, and a save wrote into its
+  track header.
+- The file name decides when no check matches, and a MOD can be read from any
+  bytes. An MP3 named `.mod` with `M.K.` at byte 1080 opened as MOD, and a new
+  title went over its first audio frame.
 
-**TagLib-Wasm.** The Ogg checks look at what follows the ID3v2 tags. When marker
-bytes lead to a file with no playable audio (no duration or bitrate), and the
-file is a module by its own signature or its file name, it opens as the module.
-An Ogg file whose own ID3v2 tag carries another Ogg file opens as an ID3v2 file,
+**TagLib-Wasm.** A file whose start proves a format opens as that format or not at
+all, whatever its name or what stands further in. A marker made of text is proof
+only with the numbers that format puts behind it, and an MP3 needs two frames in a
+row. Without them, a file that is a module by its own signature or its file name
+opens as the module. A file that starts with an ID3v2 tag is never a module.
+
+The Ogg checks look at what follows the ID3v2 tags. An Ogg file whose own ID3v2 tag carries another Ogg file opens as an ID3v2 file,
 because TagLib would edit the carried one.
 
 **Tests.** `tests/selector-taglib-detection.test.ts` ("an Ogg file inside an
 ID3v2 tag does not choose the class", "a tracker title that spells another
-format's magic").
+format's magic", "a file whose start proves a format opens as that format or not at
+all").
 
 ### A tag that states a wrong size or position: a save deletes audio
 
