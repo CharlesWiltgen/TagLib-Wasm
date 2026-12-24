@@ -978,16 +978,36 @@ the audio up to the end of the file, puts the tag behind it and leaves the size 
 Either way the tag is now part of the audio: a player plays it as noise, no other program finds
 it, and the save reports success.
 
-**TagLib-Wasm.** Audio with such a size goes to the end of the file, unless another chunk
-follows it. A save that writes a tag states the right size. That includes
-RF64, the form of WAV for more than 4 GB. Any other WAV or AIFF with more than 4 GB of audio
-of unknown size cannot state it, so a save throws `SAVE_REFUSED` and changes nothing.
+**TagLib-Wasm.** Audio with such a size goes to the end of the file, unless a tag follows it,
+or chunks that fill the file up to its end. One chunk is not enough, because loud samples can
+look like one. A save that writes a tag states the right size. That includes RF64, the form of
+WAV for more than 4 GB, which has the size of the audio in a second place: TagLib-Wasm goes by
+that one where the first states none or does not fit, and a save corrects both. Any other WAV
+or AIFF with more than 4 GB of audio of unknown size cannot state it, so a save throws
+`SAVE_REFUSED` and changes nothing.
 
-**TagLib, WAV just under 4 GB.** A tag that takes the file past 4 GB makes the size of the
-whole file wrap to a small number. The audio is intact, but Apple's software plays only the
-start. TagLib-Wasm states the largest size there is, with which it plays all of it.
+**TagLib, WAV and AIFF just under 4 GB.** A tag that takes the file past 4 GB makes the size of
+the whole file wrap to a small number. The audio is intact, but Apple's software plays only the
+start of a WAV, and ffmpeg does not find the tag of an AIFF. TagLib-Wasm states the largest size
+that both accept.
 
 **Tests.** `tests/riff-sizes.test.ts`.
+
+### WAV and AIFF: an edit changes what stands behind the file, or is not stored
+
+**TagLib.** What another program put behind the last chunk, such as an ID3v1 tag, an APEv2 tag or
+text, is one more chunk to TagLib where its first four bytes can be the name of one. The new tag
+goes behind it or into the middle of it. TagLib-Wasm 3.0.0 also wrote a size into it: the ID3v1
+title "Kiss me" became "Kx", three zero bytes and "me". A chunk whose name has a byte that is not
+ASCII text, such as a NUL, ends the chunks for TagLib. Where it is the first one, a save writes
+nothing and reports success.
+
+**TagLib-Wasm.** Where the chunks behind the audio do not fill the file up to its end, they count
+only up to the last tag, or up to the end that the file states for itself. A new tag goes there,
+and all that is behind it stays as it was. In front of the audio, a chunk with such a name counts
+as any other. Where no chunk can be read at all, a save throws `SAVE_REFUSED` and changes nothing.
+
+**Tests.** `tests/riff-sizes.test.ts` ("what is no chunk to TagLib").
 
 ## Matroska
 

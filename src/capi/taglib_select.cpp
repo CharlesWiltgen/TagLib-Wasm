@@ -193,9 +193,13 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     if (!ogg_codec_marker(format).isEmpty() && tags_shadow_ogg(stream)) return {};
     std::unique_ptr<TagLib::File> file = parse_as(format, stream);
     auto* live = dynamic_cast<taglib_wasm::LiveStream*>(stream);
-    if (auto readings = taglib_wasm::read_unstated_audio(file.get());
-        live != nullptr && !readings.empty()) {
-        const taglib_wasm::LiveStream::Rereading rereading(*live, std::move(readings));
+    // Each round finds one thing. A real file takes three at most.
+    std::vector<taglib_wasm::LiveStream::Reading> readings;
+    for (int round = 0; live != nullptr && round < 16; round++) {
+        const auto more = taglib_wasm::riff_readings(file.get());
+        if (more.empty()) break;
+        readings.insert(readings.end(), more.begin(), more.end());
+        const taglib_wasm::LiveStream::Rereading rereading(*live, readings);
         file = parse_as(format, stream);
     }
     if (file == nullptr || !file->isValid()) return {};
