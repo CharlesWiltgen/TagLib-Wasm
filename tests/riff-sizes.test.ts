@@ -231,6 +231,54 @@ for (const backend of ["wasi", "emscripten"] as const) {
       }
       expect(wrong).toStrictEqual([]);
     });
+
+    // TagLib took the first byte of its name for padding where the three behind it and the
+    // first one of its size could be a name.
+    it("keeps the chunk behind the audio, whatever its size", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const id3v1 = Buffer.concat([text("TAGOld"), Buffer.alloc(122)]);
+      const wrong: string[] = [];
+      for (let size = 24; size < 280; size += 2) {
+        const artist = "A".repeat(size - 12);
+        const list = Buffer.concat([
+          text("INFOIART"),
+          u32(artist.length),
+          text(artist),
+        ]);
+        for (const [what, behind] of [
+          ["at the end", Buffer.alloc(0)],
+          ["in front of ID3v1", id3v1],
+        ] as const) {
+          const body = Buffer.concat([
+            text("WAVE"),
+            FORMAT,
+            oddChunk("data", AUDIO, false),
+            oddChunk("LIST", list, true).subarray(0, 8 + size),
+          ]);
+          const file = Buffer.concat([
+            text("RIFF"),
+            u32(body.length),
+            body,
+            behind,
+          ]);
+          const before = (await readTags(new Uint8Array(file))).artist?.[0];
+          const { bytes: saved } = await applyTags(new Uint8Array(file), {
+            title: "New",
+          });
+          const { title, artist: after } = await readTags(saved);
+          const audio = chunksOf(saved, false).find((c) => c.name === "data");
+          if (
+            before !== artist ||
+            after?.[0] !== artist ||
+            title?.[0] !== "New" ||
+            !audio?.body.equals(AUDIO)
+          ) {
+            wrong.push(`${size} ${what}`);
+          }
+        }
+      }
+      expect(wrong).toStrictEqual([]);
+    });
   });
 
   describe(`[${backend}] audio that states another size than it has`, () => {

@@ -34,10 +34,14 @@ namespace taglib_wasm {
 
 class LiveStream : public TagLib::IOStream {
 public:
-    /** Bytes that are read at \a at instead of those of the file. */
+    /**
+     * Bytes that are read at \a at instead of those of the file; if \a isBlock, only by a
+     * read of just them.
+     */
     struct Reading {
         TagLib::offset_t at;
         TagLib::ByteVector bytes;
+        bool isBlock = false;
     };
 
     /** Has \a stream read as \a readings say for as long as this lives. */
@@ -58,7 +62,10 @@ public:
         using namespace id3v2_layout;
         const TagLib::offset_t at = tell();
         TagLib::ByteVector data = read(length);
-        for (const Reading& reading : readings_) put(reading, at, data);
+        for (const Reading& reading : readings_) {
+            const bool isIt = at == reading.at && length == reading.bytes.size();
+            if (isIt || !reading.isBlock) put(reading, at, data);
+        }
         if (length != TagLib::ID3v2::Header::size() || !flags_footer(data)) return data;
         const TagLib::offset_t next = tell();
         seek(at + length + TagLib::ID3v2::Header(data).tagSize());

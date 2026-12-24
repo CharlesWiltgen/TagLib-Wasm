@@ -39,6 +39,8 @@
  * programs leave it out. TagLib reads that, but adds the byte to each chunk it writes, and
  * its list of the chunks behind is then wrong by one: the save fails, or puts the tag where
  * no program finds it. pad_chunks gives every chunk its byte before TagLib writes any.
+ * TagLib takes the "L" of a "LIST" for that byte if "IST" and the next one could be a name,
+ * which depends on the size of the LIST. missed_chunk goes by which of the two leads on.
  *
  * DELETE this file when tests/riff-sizes.test.ts passes without it.
  */
@@ -72,9 +74,15 @@ struct RiffChunks : TagLib::RIFF::File {
     /** What TagLib has to read, beside what it does already, to come to the rules above. */
     static Readings next_readings(TagLib::RIFF::File& file) {
         const auto audio = first_audio(file);
+        const auto unstated = unstated_audio(file);
+        // Samples can look like chunks: none is looked for until the end of the audio is known.
+        if (auto missed = missed_chunk(file, unstated ? unstated->chunk : count_of(file));
+            !missed.empty()) {
+            return missed;
+        }
         if (!audio) {
             if (auto skipped = unnamed_chunks(file); !skipped.empty()) return skipped;
-        } else if (const auto unstated = unstated_audio(file)) {
+        } else if (unstated) {
             return size_fields(file, *unstated);
         }
         return no_chunk_behind(file, audio);
@@ -197,6 +205,40 @@ private:
     static std::optional<unsigned int> first_audio(const TagLib::RIFF::File& file) {
         for (unsigned int i = 0; i < count_of(file); i++) {
             if (is_chunk(file, i, audio_name(file))) return i;
+        }
+        return {};
+    }
+
+    /** Where a chunk at \a at ends, or nothing if none is there or the file has less. */
+    static std::optional<Size> chunk_end(TagLib::RIFF::File& file, Size at) {
+        file.seek(static_cast<TagLib::offset_t>(at));
+        const TagLib::ByteVector name = file.readBlock(4);
+        const TagLib::ByteVector size = file.readBlock(4);
+        if (size.size() < 4 || !TagLib::RIFF::isValidChunkName(name)) return {};
+        const Size end = at + 8 + size.toUInt(is_big(file));
+        const Size length = file.length();
+        return end <= length + kMaxLack ? std::optional(end) : std::nullopt;
+    }
+
+    /** Whether a whole chunk stands at \a at, and the end of the file or another behind it. */
+    static bool leads_on(TagLib::RIFF::File& file, Size at) {
+        const auto end = chunk_end(file, at);
+        if (!end) return false;
+        const Size length = file.length();
+        return *end + *end % 2 >= length || chunk_end(file, *end) ||
+               chunk_end(file, *end + *end % 2);
+    }
+
+    /** One of the first \a end chunks has no padding, but TagLib took the next name for it. */
+    static Readings missed_chunk(TagLib::RIFF::File& file, unsigned int end) {
+        for (unsigned int i = 0; i < end; i++) {
+            const Size at = end_of(file, i);
+            if ((file.*&RiffChunks::chunkPadding)(i) == 0 || !chunk_end(file, at) ||
+                leads_on(file, at + 1)) {
+                continue;
+            }
+            // TagLib reads these four alone to tell whether the byte before them is padding.
+            return {{static_cast<TagLib::offset_t>(at) + 1, TagLib::ByteVector(4, '\0'), true}};
         }
         return {};
     }

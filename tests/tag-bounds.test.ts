@@ -204,6 +204,9 @@ function flacParts(file: Buffer): { blocks: FlacBlock[]; audio: Buffer } {
   throw new Error("no last block");
 }
 const { blocks: flacBlocks, audio: flacAudio } = flacParts(FLAC);
+const damagedFlacAudio = changed(flacAudio, (copy) => {
+  copy[4] ^= 1;
+});
 /** The FLAC with \a last as its last block, which states \a more bytes than it has. */
 function flacEndingWith(last: FlacBlock, more: number, audio = flacAudio) {
   const kept = flacBlocks.filter(({ type }) => type === 0 || type === 4);
@@ -218,6 +221,8 @@ function flacEndingWith(last: FlacBlock, more: number, audio = flacAudio) {
 }
 const PADDING = { type: 1, data: Buffer.alloc(8192) };
 const APPLICATION = { type: 2, data: Buffer.from("abcdSome data") };
+/** Looks like the header of a frame, of a mono FLAC with 8 bits and 8 kHz. */
+const OTHER_FRAME = Buffer.from([0xff, 0xf8, 0xc4, 0x02, 0x00, 0x86]);
 DAMAGED.push(
   ...[1, 10, 5000, flacAudio.length].map((more): [string, string, Buffer] => [
     `FLAC padding of ${more} bytes too many`,
@@ -250,6 +255,15 @@ const INTACT: [string, string, Buffer, Buffer][] = [
           0,
         ),
         flacAudio,
+      ],
+      [
+        "a FLAC with a damaged first frame and a block that looks like a frame",
+        flacEndingWith(
+          { type: 2, data: Buffer.concat([text("abcd"), OTHER_FRAME]) },
+          0,
+          damagedFlacAudio,
+        ),
+        damagedFlacAudio,
       ],
       [
         "a FLAC with other bytes in its padding",
@@ -360,6 +374,27 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expectThrows(() => audio.save(), "SAVE_REFUSED", "comment");
       expect(Buffer.from(audio.getFileBuffer()).equals(stray)).toBe(true);
     });
+  });
+
+  it(`[${backend}] a Speex file with an empty comment packet is saved`, async () => {
+    const file = await readFile(
+      join(import.meta.dirname, "test-files/speex/kiss-snippet.spx"),
+    );
+    const second = file.indexOf("OggS", 4, "latin1");
+    const third = file.indexOf("OggS", second + 4, "latin1");
+    const page = Buffer.concat([
+      file.subarray(second, second + 26),
+      Buffer.from([1, 0]),
+    ]);
+    using audio = await open(
+      new Uint8Array(
+        Buffer.concat([file.subarray(0, second), page, file.subarray(third)]),
+      ),
+    );
+    audio.setProperties({ title: ["New"] });
+    expect(audio.save()).toBe(true);
+    using saved = await open(audio.getFileBuffer());
+    expect(saved.getProperty("title")).toStrictEqual(["New"]);
   });
 
   describe(`[${backend}] an MP4 whose moov states 0, up to the end of the file`, () => {

@@ -257,11 +257,11 @@ inline bool exceeds_xiph_limits(TagLib::File* file) {
 /**
  * Whether \a file is a Speex whose comment, its second packet, cannot be found, as behind
  * bytes between two pages. TagLib opens it, unlike other Ogg files, and save() then writes
- * nothing and returns true.
+ * nothing and returns true. A packet that is there but empty has audio behind it.
  */
 inline bool hides_speex_comment(TagLib::File* file) {
     auto* speex = dynamic_cast<TagLib::Ogg::Speex::File*>(file);
-    return speex != nullptr && speex->packet(1).isEmpty();
+    return speex != nullptr && speex->packet(1).isEmpty() && speex->packet(2).isEmpty();
 }
 
 /** Give a freshly opened \a file the fields that TagLib did not read. */

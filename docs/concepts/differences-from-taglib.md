@@ -1059,7 +1059,9 @@ that both accept.
 **TagLib.** A chunk of odd length needs one byte of padding behind it, and some programs leave it
 out. TagLib reads such a file, but adds the byte to each chunk it writes, and then looks for the
 chunks behind it one byte too early. The edit was lost while `save()` reported success, the save
-failed, or the tag went where no other program finds it.
+failed, or the tag went where no other program finds it. For some lengths of the next
+chunk, TagLib also takes the first letter of its name for the padding, and does not read it: the
+artist in a `LIST` of 64 bytes, for example.
 
 **TagLib-Wasm.** A save gives every chunk the padding it lacks. Other programs then also find the
 chunks and the audio that they could not find before.

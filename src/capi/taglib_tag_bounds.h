@@ -175,8 +175,11 @@ inline bool id3v2_out_of_bounds(TagLib::File* file) {
            id3v2_tag_takes_audio(file, location, Header(head).completeTagSize());
 }
 
-/** Whether the header of a FLAC frame stands at \a at in \a bytes, by its own checksum. */
-inline bool is_flac_frame(const ByteVector& bytes, unsigned int at) {
+/**
+ * Whether the header of a frame of the FLAC that \a info, its STREAMINFO block, describes
+ * stands at \a at in \a bytes. A checksum of 8 bits alone is often right by chance.
+ */
+inline bool is_flac_frame(const ByteVector& bytes, unsigned int at, const ByteVector& info) {
     const auto byte = [&bytes, at](unsigned int i) -> unsigned int {
         return at + i < bytes.size() ? static_cast<unsigned char>(bytes[static_cast<int>(at + i)])
                                      : 0U;
@@ -186,6 +189,19 @@ inline bool is_flac_frame(const ByteVector& bytes, unsigned int at) {
     const unsigned int sampleRate = byte(2) & 0x0F;
     const unsigned int channels = byte(3) >> 4;
     if (blockSize == 0 || sampleRate == 15 || channels > 10 || (byte(3) & 1) != 0) return false;
+    if (info.size() >= 14) {
+        // From bit 80: 20 bits of sample rate, 3 of channels less 1, 5 of sample size less 1.
+        const unsigned int stream = info.toUInt(10U);
+        const unsigned int rate = stream >> 12;
+        const unsigned int bits = (stream >> 4 & 0x1F) + 1;
+        constexpr std::array<unsigned int, 12> kRates = {0,     88200, 176400, 192000, 8000,  16000,
+                                                         22050, 24000, 32000,  44100,  48000, 96000};
+        constexpr std::array<unsigned int, 8> kBits = {0, 8, 12, 0, 16, 20, 24, 32};
+        const unsigned int statedBits = kBits[byte(3) >> 1 & 7];
+        if ((channels < 8 ? channels : 1) != (stream >> 9 & 7)) return false;
+        if (statedBits != 0 && statedBits != bits) return false;
+        if (sampleRate > 0 && sampleRate < 12 && kRates[sampleRate] != rate) return false;
+    }
     // The number of the frame has as many bytes as its first byte starts with ones.
     unsigned int length = 5;
     for (unsigned int bit = 0x40; (byte(4) & 0x80) != 0 && (byte(4) & bit) != 0; bit >>= 1) {
@@ -213,10 +229,11 @@ inline bool flac_block_takes_audio(TagLib::File* file) {
     if (blocks.empty()) return false;
     const FlacBlock& last = blocks.back();
     const ByteVector bytes = read_at(file, last.at, last.length + kHeader);
-    if (is_flac_frame(bytes, last.length)) return false;
+    const ByteVector info = blocks.front().type == 0 ? read_at(file, blocks.front().at, 18) : ByteVector();
+    if (is_flac_frame(bytes, last.length, info)) return false;
     for (int at = bytes.find('\xFF'); at >= 0 && static_cast<unsigned int>(at) < last.length;
          at = bytes.find('\xFF', static_cast<unsigned int>(at) + 1)) {
-        if (is_flac_frame(bytes, static_cast<unsigned int>(at))) return true;
+        if (is_flac_frame(bytes, static_cast<unsigned int>(at), info)) return true;
     }
     return false;
 }
