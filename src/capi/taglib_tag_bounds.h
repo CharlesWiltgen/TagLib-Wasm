@@ -55,13 +55,19 @@ inline bool frames_stand(TagLib::File* file, offset_t at) {
     return TagLib::MPEG::Header(file, at + first.frameLength(), true).isValid();
 }
 
-inline bool audio_mark_stands(const ByteVector& bytes, unsigned int at) {
-    const ByteVector mark = bytes.mid(at, 4);
+/** Whether the first thing at \a at is the start of a file, or three frames of audio. */
+inline bool audio_starts(TagLib::File* file, offset_t at) {
+    const ByteVector mark = read_at(file, at, 4);
     for (const char* known :
          {"fLaC", "TTA1", "TTA2", "MAC ", "OggS", "wvpk", "MPCK", "RIFF", "FORM"}) {
         if (mark == known) return true;
     }
-    return mark.startsWith("MP+");
+    return mark.startsWith("MP+") || frames_stand(file, at);
+}
+
+inline unsigned int skip_zeros(const ByteVector& raw, unsigned int from) {
+    while (from < raw.size() && raw[static_cast<int>(from)] == 0) ++from;
+    return from;
 }
 
 /** The position in \a raw that decodes to \a decoded bytes, its unsynchronisation undone. */
@@ -109,34 +115,39 @@ inline unsigned int id3v2_frames_end(ByteVector raw) {
 }
 
 /**
- * Whether the ID3v2 tag at \a location states a size that takes in audio. It does if,
+ * Whether the ID3v2 tag at \a location states a size that takes in audio, or a part of the
+ * next tag. It does the first if,
  * behind the tag's own frames and zeros, the first thing is the start of a file or three
  * frames of audio in a row, or if three such frames in a row stand elsewhere in there and
  * go on up to the stated end or past it.
  */
 inline bool id3v2_tag_takes_audio(TagLib::File* file, offset_t location,
                                   unsigned int stated) {
-    // With the bytes behind the stated end that a mark standing across it needs.
-    constexpr unsigned int kAcross = 3;
+    // With the bytes behind the stated end that a header standing across it needs.
+    const unsigned int kAcross = TagLib::ID3v2::Header::size() - 1;
     const ByteVector bytes = read_at(file, location, stated + kAcross);
     const ByteVector raw = bytes.mid(0, stated);
     if (raw.size() <= TagLib::ID3v2::Header::size()) return false;
-    const auto skip_zeros = [&raw](unsigned int from) {
-        while (from < raw.size() && raw[static_cast<int>(from)] == 0) ++from;
-        return from;
-    };
-    unsigned int at = skip_zeros(id3v2_frames_end(raw));
+    unsigned int at = skip_zeros(raw, id3v2_frames_end(raw));
+    const bool isWhole = raw.size() == stated;
     // An older tag that this one took in; the audio may be in there too, or not.
-    while (id3v2_layout::is_tag_header(raw.mid(at, TagLib::ID3v2::Header::size()))) {
-        const TagLib::ID3v2::Header older(raw.mid(at, TagLib::ID3v2::Header::size()));
-        if (older.completeTagSize() >= raw.size() - at) return false;
-        at = skip_zeros(at + older.completeTagSize());
+    while (at < raw.size()) {
+        const ByteVector head = bytes.mid(at, TagLib::ID3v2::Header::size());
+        if (!id3v2_layout::is_tag_header(head)) break;
+        const unsigned int size = TagLib::ID3v2::Header(head).completeTagSize();
+        if (size >= raw.size() - at) {
+            // One that goes on behind this one was not taken in: this one ends inside it.
+            // But a damaged footer can be a copy of the header.
+            const bool isFooter = TagLib::ID3v2::Header(raw).footerPresent() &&
+                                  raw.size() - at == TagLib::ID3v2::Header::size();
+            return isWhole && !isFooter && size > raw.size() - at;
+        }
+        at = skip_zeros(raw, at + size);
     }
     if (at >= raw.size()) return false;
-    if (audio_mark_stands(bytes, at) || frames_stand(file, location + at)) return true;
+    if (audio_starts(file, location + at)) return true;
     // The longest frame there is: MPEG-2.5 layer II, or AAC, whose size has 13 bits.
     constexpr unsigned int kLongest = 8191;
-    const bool isWhole = raw.size() == stated;
     if (isWhole && raw.size() - at > kLongest) at = raw.size() - kLongest;
     for (; at < raw.size() && at + 1 < bytes.size(); ++at) {
         const auto second = static_cast<unsigned char>(bytes[static_cast<int>(at) + 1]);

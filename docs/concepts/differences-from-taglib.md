@@ -88,12 +88,17 @@ success.
 other parts of the file, the save throws `SAVE_REFUSED` and leaves the file as it is:
 
 - ID3v2 in front of the audio (MP3, FLAC, TTA): behind the tag's own frames and padding, but
-  inside its stated size, MPEG or AAC frames or the start of another audio file are found.
+  inside its stated size, MPEG or AAC frames, the start of another audio file or the first
+  part of another ID3v2 tag are found.
+- FLAC: a FLAC frame with a correct checksum is inside the last metadata block, and none is
+  behind it.
 - WMA: the header does not end where the audio begins.
 - MP4: the tags or a free part beside them end behind the part around them, or the `moov`
   takes in audio.
 - Matroska: tags, chapters, attachments or an index hold another main part of the file.
 - DSF: the tag stands in front of the end of the audio.
+- Speex: there are other bytes between the first two pages, so TagLib does not find the comment.
+  It then stored nothing.
 
 A file whose tag does not show that it is wrong is saved, for example one with unknown bytes
 between the tag and the first MPEG frame.
@@ -490,12 +495,12 @@ its bytes; an edit of its field, and `clearTags()`, remove it. In an ID3v2.3 sav
 not exist there (`TDRC`, `TIPL`, `TCON`, `TMOO` and the like) goes to a private
 frame, named as in the entry above.
 
-A save that writes the frame anew still drops:
+The same goes for a comment (`COMM`), lyrics (`USLT`) or a named field (`TXXX`) whose text
+cannot be decoded. Where only its description cannot be, or that of a picture (`APIC`), the
+description is read by its likely byte order, and the text or picture is shown.
 
-- one of several values in a text frame, when it alone cannot be decoded; the frame
-  shows the others
-- text that cannot be decoded in a comment (`COMM`), lyrics (`USLT`), a named field
-  (`TXXX`) or the description of a picture (`APIC`)
+A save that writes the frame anew still drops one of several values in a text frame, when it
+alone cannot be decoded. The frame shows the others.
 
 **Tests.** `tests/id3-save-options.test.ts` ("a save in another ID3v2 version keeps
 odd values").
@@ -1038,13 +1043,26 @@ or chunks that go up to the end of the file or to the one that it states. One ch
 enough, because loud samples can look like one. A save that writes a tag states the right size.
 That includes RF64, the form of WAV for more than 4 GB, which has the size of the audio in a
 second place: TagLib-Wasm goes by that one where the first states none or does not fit, and a
-save corrects both. Any other WAV or AIFF with more than 4 GB of audio of unknown size cannot
-state it, so a save throws `SAVE_REFUSED` and changes nothing.
+save corrects both. Any other WAV or AIFF with more than 4 GB of audio cannot state its size, or
+states one that is 4 GB too small. A save of such a file throws `SAVE_REFUSED` and changes
+nothing.
 
 **TagLib, WAV and AIFF just under 4 GB.** A tag that takes the file past 4 GB makes the size of
 the whole file wrap to a small number. The audio is intact, but Apple's software plays only the
 start of a WAV, and ffmpeg does not find the tag of an AIFF. TagLib-Wasm states the largest size
 that both accept.
+
+**Tests.** `tests/riff-sizes.test.ts`.
+
+### WAV and AIFF: a chunk without its padding byte makes an edit fail or disappear
+
+**TagLib.** A chunk of odd length needs one byte of padding behind it, and some programs leave it
+out. TagLib reads such a file, but adds the byte to each chunk it writes, and then looks for the
+chunks behind it one byte too early. The edit was lost while `save()` reported success, the save
+failed, or the tag went where no other program finds it.
+
+**TagLib-Wasm.** A save gives every chunk the padding it lacks. Other programs then also find the
+chunks and the audio that they could not find before.
 
 **Tests.** `tests/riff-sizes.test.ts`.
 

@@ -2452,6 +2452,20 @@ describe("stacked ID3v2 tags fold into the first", () => {
       expect(Buffer.compare(bytes.subarray(end), audio)).toBe(0);
     });
 
+    it(`[${backend}] a later tag that takes in audio leaves none of its padding in front of it`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      for (const over of [1, 10, 1000]) {
+        const later = id3v2([text("TALB", "Album")], 50);
+        later.set(syncsafe(later.length - 10 + over), 6);
+        const bytes = await edited(tl, cat(id3v2(FIRST), later, audio), (f) =>
+          f.setProperty("artist", "New"),
+        );
+        const end = 10 + readSyncsafe(bytes, 6);
+        expect(Buffer.compare(bytes.subarray(end), audio), `${over}`).toBe(0);
+      }
+    });
+
     // TagLib counts a footer wherever the header flags one, in any version, and a
     // save took 10 bytes behind a tag without one along (taglib-mfmy.90).
     const footless = (tag: Uint8Array) => {

@@ -142,6 +142,19 @@ const DAMAGED: [string, string, Buffer][] = [
       Buffer.concat([id3v2(0, 14 + 300 + over), Buffer.alloc(300, 7), MP3]),
     ],
   ]),
+  // The second tag, which TagLib does not see then, would be written over.
+  ...[1, 3, 9, 10, 11, 20].flatMap((over): [string, string, Buffer][] => [
+    [
+      `an ID3v2 tag that takes in ${over} bytes of a second one`,
+      "mp3",
+      Buffer.concat([id3v2(50, FRAME_AREA + over), id3v2(50), MP3]),
+    ],
+    [
+      `an ID3v2 tag that takes in ${over} bytes of a second one in a TTA`,
+      "tta",
+      Buffer.concat([id3v2(50, FRAME_AREA + over), id3v2(50), ttaAudio]),
+    ],
+  ]),
   ...[wmaSize + 4096, wmaSize + 1, wmaSize - 1, 30, 0].map(
     (size): [string, string, Buffer] => [
       `a WMA header of ${size} bytes in place of ${wmaSize}`,

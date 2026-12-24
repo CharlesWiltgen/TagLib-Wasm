@@ -34,6 +34,7 @@
 #include "taglib_id3v2_tags.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_property_read.h"
+#include "taglib_tag_bounds.h"
 #include "taglib_tag_removal.h"
 
 #include <id3v2header.h>
@@ -156,8 +157,12 @@ inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
             stack.readSize += *extent;
             // The footer goes with the header: a damaged one can be a copy of it,
             // which would read as a tag that takes in the audio.
-            if (*extent < size - footer) {
-                stack.unread.emplace_back(at + *extent, at + size - footer);
+            unsigned int from = *extent;
+            // Players do not find the start of audio that its padding stands in front of.
+            const unsigned int behind = tag_bounds_detail::skip_zeros(raw, from);
+            if (tag_bounds_detail::audio_starts(file, at + behind)) from = behind;
+            if (from < size - footer) {
+                stack.unread.emplace_back(at + from, at + size - footer);
             }
         } else {
             // Past the limits, every tag stays as it is.
