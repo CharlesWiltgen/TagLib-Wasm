@@ -6,6 +6,7 @@
  */
 
 import { taglibError, type TagLibError } from "../errors/base.ts";
+import { dispose } from "../utils/dispose.ts";
 
 /**
  * Minimal memory interface: only `.buffer` is used (never `.grow()`).
@@ -162,7 +163,7 @@ export class WasmAlloc {
   /**
    * Automatic cleanup via Symbol.dispose
    */
-  [Symbol.dispose](): void {
+  [dispose](): void {
     if (this.#ptr !== 0) {
       this.#wasm.free(this.#ptr);
       this.#ptr = 0;
@@ -222,9 +223,9 @@ export class WasmArena {
   /**
    * Automatic cleanup of all allocations
    */
-  [Symbol.dispose](): void {
+  [dispose](): void {
     for (const alloc of this.#allocs) {
-      alloc[Symbol.dispose]();
+      alloc[dispose]();
     }
     this.#allocs.length = 0;
   }

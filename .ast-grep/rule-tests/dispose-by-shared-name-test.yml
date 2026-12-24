@@ -1,0 +1,8 @@
+id: dispose-by-shared-name
+valid:
+  - "class A { [dispose](): void {} }"
+  - "interface A { [Symbol.dispose](): void }"
+  - "type A = B & { [Symbol.dispose](): void }"
+invalid:
+  - "class A { [Symbol.dispose](): void {} }"
+  - "const a = { [Symbol.dispose]: () => undefined };"

@@ -1,0 +1,14 @@
+id: dispose-by-shared-name
+snapshots:
+  "class A { [Symbol.dispose](): void {} }":
+    labels:
+    - source: "[Symbol.dispose]"
+      style: primary
+      start: 10
+      end: 26
+  "const a = { [Symbol.dispose]: () => undefined };":
+    labels:
+    - source: "[Symbol.dispose]"
+      style: primary
+      start: 12
+      end: 28

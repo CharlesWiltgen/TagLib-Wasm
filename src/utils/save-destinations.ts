@@ -10,6 +10,7 @@ import {
   captureDestinationExpectation,
   type PublishExpectation,
 } from "./publish.ts";
+import { dispose } from "./dispose.ts";
 
 /** A save's file, as noted when the save was called. */
 export type SaveDestination = {
@@ -140,7 +141,7 @@ export function createEditQueue(
           end();
         }
       },
-      [Symbol.dispose]: end,
+      [dispose]: end,
     };
   };
 }

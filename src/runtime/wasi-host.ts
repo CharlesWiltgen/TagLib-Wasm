@@ -8,6 +8,7 @@ import type { FileIdentity } from "../utils/file-identity.ts";
 import { joinPath as join } from "../utils/path.ts";
 import { UTF8_DECODER } from "../utils/utf8.ts";
 import { isFileNotFound } from "../errors/file-error.ts";
+import { dispose } from "../utils/dispose.ts";
 
 export interface WasiHostConfig {
   preopens: Record<string, string>;
@@ -327,7 +328,7 @@ export function createWasiImports(
       systemError = undefined;
       return error;
     },
-    [Symbol.dispose]: () => {
+    [dispose]: () => {
       for (const [fd, entry] of fds) {
         if (entry.type === "file") {
           try {

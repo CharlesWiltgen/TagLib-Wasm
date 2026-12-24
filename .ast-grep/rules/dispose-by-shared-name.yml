@@ -1,0 +1,21 @@
+id: dispose-by-shared-name
+language: typescript
+severity: error
+message: Define the method as [dispose], from src/utils/dispose.ts
+note: |
+  Safari before 27 has no Symbol.dispose, so `[Symbol.dispose]()` defines the
+  property "undefined" there, and a lowered `using` statement fails with
+  "Object is not disposable". `dispose` is the name that both find.
+files:
+  - "src/**"
+ignores:
+  - "src/**/*.test.ts"
+rule:
+  kind: computed_property_name
+  regex: ^\[Symbol\.(asyncD|d)ispose\]$
+  not:
+    inside:
+      any:
+        - kind: interface_body
+        - kind: object_type
+      stopBy: end

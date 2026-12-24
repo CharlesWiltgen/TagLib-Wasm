@@ -17,6 +17,7 @@ import type { WasiModule } from "./wasi-adapter/types.ts";
 import { startupError } from "../errors/unexpected-error.ts";
 import { fileUrlToPath, hostPathForPreopens } from "../utils/path.ts";
 import { isDeno } from "./detector.ts";
+import { dispose } from "../utils/dispose.ts";
 
 export interface WasiHostLoaderConfig {
   wasmPath?: string;
@@ -153,6 +154,6 @@ function createWasiModuleFromInstance(
     takeOpenedFileIdentities: () => wasiImports.takeOpenedFileIdentities(),
     takeSystemError: () => wasiImports.takeSystemError(),
     hostPathFor: (wasiPath) => hostPathForPreopens(wasiPath, preopens),
-    [Symbol.dispose]: () => wasiImports[Symbol.dispose](),
+    [dispose]: () => wasiImports[dispose](),
   };
 }

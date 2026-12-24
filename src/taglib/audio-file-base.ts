@@ -28,6 +28,7 @@ import {
   setMP4ItemOnHandle,
 } from "./audio-file-mp4-items.ts";
 import { registerAutoDispose, unregisterAutoDispose } from "./auto-dispose.ts";
+import { dispose } from "../utils/dispose.ts";
 
 // Lyrics (ID3v2 USLT / Vorbis LYRICS) is a structured field surfaced through the
 // dedicated get/setLyrics() accessor, like pictures/ratings/chapters, and is
@@ -206,7 +207,7 @@ export abstract class BaseAudioFileImpl {
     }
   }
 
-  [Symbol.dispose](): void {
+  [dispose](): void {
     this.dispose();
   }
 }
