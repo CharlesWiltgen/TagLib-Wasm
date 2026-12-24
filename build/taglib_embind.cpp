@@ -1070,7 +1070,7 @@ public:
         TagLib::ByteVector bv = (data.isNull() || data.isUndefined())
             ? TagLib::ByteVector() : uint8ArrayToByteVector(data);
         if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f)) wav->setBEXTData(bv);
-        else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f)) flac->setBEXTData(bv);
+        else if (auto* flac = dynamic_cast<taglib_wasm::FlacFile*>(f)) flac->setBEXTData(bv);
     }
 
     val getIxml() const {
@@ -1093,7 +1093,7 @@ public:
         TagLib::String s = (data.isNull() || data.isUndefined())
             ? TagLib::String() : TagLib::String(data.as<std::string>(), TagLib::String::UTF8);
         if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(f)) wav->setiXMLData(s);
-        else if (auto* flac = dynamic_cast<TagLib::FLAC::File*>(f)) flac->setiXMLData(s);
+        else if (auto* flac = dynamic_cast<taglib_wasm::FlacFile*>(f)) flac->setiXMLData(s);
     }
 
     // FLAC ID3v1/v2 detection. Returns {v1:false,v2:false} for non-FLAC files

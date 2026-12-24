@@ -206,6 +206,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     taglib_wasm::fold_later_id3v2_tags(file.get());
     taglib_wasm::keep_unread_xiph_fields(file.get());
     taglib_wasm::settle_legacy_cover_art(file.get());
+    taglib_wasm::note_opened_flac(file.get());
     SelectedFile out;
     out.format = format;
     out.ref = std::make_unique<TagLib::FileRef>(file.release());

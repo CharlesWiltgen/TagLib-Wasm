@@ -855,6 +855,28 @@ first bit is 1. Otherwise it is padding (RFC 7845, section 5.2).
 
 **Tests.** `tests/vorbis-comment-unread.test.ts`.
 
+### FLAC: an edit deletes the metadata blocks that TagLib does not read
+
+**TagLib.** A FLAC file is a list of metadata blocks. `FLAC::File::save()` writes the ones
+that were read, in the form TagLib gives them. It does not read a second Vorbis comment, a
+second iXML or `bext` block, or a picture whose stated lengths are more than the block
+holds, which other programs may still show. iXML that is not UTF-8 is read as empty. An
+edit of the title deleted all of these. It also emptied a picture description that is not
+UTF-8, and cut off what follows the image in a picture block.
+
+**TagLib-Wasm.** A block that the edit does not concern keeps its bytes, whatever its type.
+Only padding changes. A picture whose stated lengths do not fit its block goes behind the
+padding, as the last block: `metaflac` and mutagen cannot open a file that has another block
+behind such a picture. An edit of a text field concerns the first Vorbis comment. A second
+one stays in the file, but is not shown.
+
+An edit or a removal of pictures concerns every picture block. So `removePictures()`,
+`setPictures()` with other pictures or an empty list, and `applyCoverArt()` also remove those
+that cannot be read. `addPicture()` keeps them. In the same way, setting or removing iXML or
+`bext` replaces or removes all blocks of that kind.
+
+**Tests.** `tests/flac-blocks.test.ts`.
+
 ### FLAC: the first edit loses a track number, or a block that is too large
 
 **TagLib.** `FLAC::File::save()` fills a new Vorbis comment from the other tags, as short

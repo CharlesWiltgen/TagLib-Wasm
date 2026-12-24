@@ -128,6 +128,31 @@ void check_id3v1_saves(const std::string& data) {
     }
 }
 
+/** What TagLib's save does to FLAC blocks that it does not read. */
+void check_flac_blocks(const std::string& data) {
+    const auto block = [](char type, const ByteVector& body) {
+        return ByteVector(1, type) + ByteVector(2, '\0') +
+               static_cast<char>(body.size()) + body;
+    };
+    const auto comment = [&block](const char* vendor) {
+        return block(4, ByteVector::fromUInt(4, false) + ByteVector(vendor) +
+                            ByteVector(4, '\0'));
+    };
+    const ByteVector audio = contents(data + "/silence-44-s.flac");
+    // "fLaC" and STREAMINFO.
+    constexpr unsigned int kStart = 42;
+    TagLib::ByteVectorStream stream(audio.mid(0, kStart) + comment("1st.") +
+                                    comment("2nd.") + block(6, ByteVector(40, 'Z')) +
+                                    audio.mid(kStart));
+    TagLib::FileRef ref(&stream);
+    const bool saved = !ref.isNull() && ref.file()->save();
+    const ByteVector& bytes = *stream.data();
+    check(saved && bytes.find("1st.") > 0 && bytes.find("2nd.") < 0 &&
+              bytes.find("ZZZZ") < 0,
+          "drops a FLAC's second comment and a picture that it cannot read",
+          "FlacFile::put_back (src/capi/taglib_flac_save.h)");
+}
+
 /** The fields Tag::duplicate copies: one bit each in \a fields. */
 void set_fields(TagLib::Tag* tag, unsigned int fields, const char* text,
                 unsigned int number) {
@@ -179,6 +204,7 @@ void check_fill_id3v1() {
 
 int run(const std::string& data) {
     check_id3v1_saves(data);
+    check_flac_blocks(data);
     check_fill_id3v1();
     {
         TagLib::ByteVectorStream stream(ByteVector(200, '\x11'));

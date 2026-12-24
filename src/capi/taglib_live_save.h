@@ -20,8 +20,8 @@
  *   - the values of a WMA attribute keep their order (taglib_asf_value_order.h);
  *   - the audio of a WAV or AIFF that states another size than it has does not take in
  *     the tag (taglib_riff_sizes.h);
- *   - a new Vorbis comment of a FLAC gets no copies from the other tags
- *     (taglib_flac_save.h).
+ *   - a new Vorbis comment of a FLAC gets no copies from the other tags, and a block
+ *     that no edit concerns keeps its bytes (taglib_flac_save.h).
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
  * start cannot be proven (taglib_ape_tag.h), when a FLAC block would be too large
@@ -155,8 +155,7 @@ inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
             kept = taglib_wasm::hold_id3v2_frames(file, version);
         }
         taglib_wasm::state_riff_size(file);
-        auto* flac = dynamic_cast<TagLib::FLAC::File*>(file);
-        return flac != nullptr ? taglib_wasm::save_flac(*flac) : ref.save();
+        return ref.save();
     }
     return save_mpeg(*mpeg, options, keepComment30, version, kept, stacked);
 }

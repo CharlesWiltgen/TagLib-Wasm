@@ -1,5 +1,5 @@
 /**
- * @fileoverview A FLAC save without two losses of FLAC::File::save().
+ * @fileoverview A FLAC save that changes only what was edited.
  *
  * THE TAGLIB BEHAVIOR. In a file without a Vorbis comment, save() fills the new one from
  * the other tags with Tag::duplicate (flacfile.cpp:245), as short text and plain
@@ -11,18 +11,37 @@
  * A FLAC in Ogg keeps its pictures in the comment, and save() leaves out all of them when
  * the comment is larger (oggflacfile.cpp:130).
  *
+ * save() also writes only the blocks that scan() took in, as it read them. A second Vorbis
+ * comment, iXML or bext, and a picture whose lengths do not fit, are passed over
+ * (flacfile.cpp:690-757), so any edit deleted them. A picture or iXML that is not UTF-8 lost
+ * its text, and a picture block what stands behind the image.
+ *
  * TagLib-Wasm writes the comment as the edits left it, and refuses the save of a block
- * that does not fit.
+ * that does not fit. After TagLib's save, FlacFile puts back the bytes of every block that
+ * no edit concerns. An edit of pictures, iXML or bext concerns all blocks of that kind,
+ * also those that TagLib cannot read; an edit of a text field only the first comment.
+ *
+ * libFLAC and mutagen read a picture by the lengths it states, not by its block's size. Where
+ * the two differ, they do not find the next block, and cannot open the file, unless the
+ * picture is the last block. So such pictures go behind the padding.
  */
 #pragma once
 
+#include "taglib_id3v2_file.h"
+
 #include <flacfile.h>
+#include <flacmetadatablock.h>
 #include <flacpicture.h>
 #include <oggflacfile.h>
 #include <tstring.h>
 #include <xiphcomment.h>
 
+#include <algorithm>
+#include <map>
+#include <queue>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace taglib_wasm {
 
@@ -52,18 +71,213 @@ inline std::string oversized_flac_block(TagLib::File* saved) {
     return "";
 }
 
-/** Save \a file; its Vorbis comment holds what it held before, and nothing else. */
-inline bool save_flac(TagLib::FLAC::File& file) {
-    if (file.hasXiphComment()) return file.save();
-    // From the first save on the file has a comment, which the second one keeps.
-    TagLib::Ogg::XiphComment* comment = file.xiphComment(true);
-    const TagLib::Ogg::FieldListMap fields = comment->fieldListMap();
-    if (!file.save()) return false;
-    comment->removeAllFields();
-    for (const auto& [name, values] : fields) {
-        for (const auto& value : values) comment->addField(name, value, false);
+/** Where a metadata block of a FLAC is, without its header of 4 bytes. */
+struct FlacBlock {
+    int type = 0;
+    TagLib::offset_t at = 0;
+    unsigned int length = 0;
+};
+
+/** The metadata blocks of a FLAC \a file as it is stored. */
+inline std::vector<FlacBlock> flac_blocks(TagLib::File* file) {
+    // As many as TagLib reads.
+    constexpr unsigned int kMaxBlocks = 50000;
+    std::vector<FlacBlock> blocks;
+    TagLib::offset_t at = file->find(
+        "fLaC", end_of_id3v2_tags([file](TagLib::offset_t from, unsigned int size) {
+            return read_at(file, from, size);
+        }));
+    if (at < 0) return blocks;
+    at += 4;
+    for (bool last = false; !last && blocks.size() < kMaxBlocks;) {
+        const TagLib::ByteVector header = read_at(file, at, 4);
+        if (header.size() < 4) break;
+        last = (header[0] & 0x80) != 0;
+        blocks.push_back({header[0] & 0x7f, at + 4, header.toUInt(1U, 3U)});
+        at = blocks.back().at + blocks.back().length;
     }
-    return file.save();
+    return blocks;
+}
+
+/** A FLAC file whose save keeps the bytes of every block that no edit concerns. */
+class FlacFile : public TagLib::FLAC::File {
+public:
+    using TagLib::FLAC::File::File;
+
+    /** Once the file is read: what it holds before any edit. */
+    void note_opened() {
+        const auto stored = flac_blocks(this);
+        const auto pictures = std::count_if(stored.begin(), stored.end(), [](const auto& block) {
+            return block.type == TagLib::FLAC::MetadataBlock::Picture;
+        });
+        holdsUnreadPictures_ = static_cast<size_t>(pictures) > pictureList().size();
+        openedComment_ = xiphComment(true)->render(false);
+    }
+
+    /** Whether it has picture blocks that TagLib cannot read. */
+    bool holds_unread_pictures() const { return holdsUnreadPictures_; }
+    void remove_unread_pictures() { holdsUnreadPictures_ = false; }
+
+    // These hide TagLib's, which are not virtual.
+    void setBEXTData(const TagLib::ByteVector& data) {
+        if (!data.isEmpty() && data == BEXTData()) return;
+        editsBext_ = true;
+        TagLib::FLAC::File::setBEXTData(data);
+    }
+    void setiXMLData(const TagLib::String& data) {
+        if (!data.isEmpty() && data == iXMLData()) return;
+        editsIxml_ = true;
+        TagLib::FLAC::File::setiXMLData(data);
+    }
+
+    bool save() override {
+        const std::vector<Block> kept = blocks_after_edits();
+        return write() && put_back(kept);
+    }
+
+private:
+    using Type = TagLib::FLAC::MetadataBlock::BlockType;
+    struct Block {
+        int type = 0;
+        TagLib::ByteVector data;
+    };
+
+    /** "iXML" or "bext" when TagLib reads an application block's \a data as that. */
+    static TagLib::ByteVector broadcast_id(const Block& block) {
+        if (block.type != Type::Application) return {};
+        const bool isChunk = block.data.startsWith("riff") && block.data.size() >= 12;
+        const TagLib::ByteVector id = block.data.mid(isChunk ? 4 : 0, 4);
+        return id == "iXML" || id == "bext" ? id : TagLib::ByteVector();
+    }
+
+    static bool is_readable_picture(const Block& block) {
+        return block.type == Type::Picture && TagLib::FLAC::Picture().parse(block.data);
+    }
+
+    /** Whether a picture block has another size than the lengths in \a block state. */
+    static bool is_misfit_picture(const Block& block) {
+        if (block.type != Type::Picture) return false;
+        // The MIME type stands behind the picture type, the image behind four numbers.
+        unsigned long long end = 4;
+        for (const unsigned int between : {0U, 0U, 16U}) {
+            end += between;
+            if (end + 4 > block.data.size()) return true;
+            end += 4ULL + block.data.toUInt(static_cast<unsigned int>(end));
+        }
+        return end != block.data.size();
+    }
+
+    /** What is the same in a stored \a block and in the one TagLib writes for it. */
+    static std::pair<int, TagLib::ByteVector> identity(const Block& block) {
+        if (block.type == Type::VorbisComment) return {block.type, {}};
+        if (TagLib::FLAC::Picture picture;
+            block.type == Type::Picture && picture.parse(block.data)) {
+            return {block.type, picture.render()};
+        }
+        const TagLib::ByteVector id = broadcast_id(block);
+        return {block.type, id.isEmpty() ? block.data : id};
+    }
+
+    /** The blocks of the file as it is stored, but for padding. */
+    std::vector<Block> read_blocks(const std::vector<FlacBlock>& places) {
+        std::vector<Block> blocks;
+        for (const auto& [type, at, length] : places) {
+            if (type != Type::Padding) blocks.push_back({type, read_at(this, at, length)});
+        }
+        return blocks;
+    }
+
+    /**
+     * The stored blocks as the edits leave them, without those that one replaces or
+     * removes. A picture that TagLib read is among them; whether it was removed shows in what TagLib writes.
+     */
+    std::vector<Block> blocks_after_edits() {
+        std::vector<Block> kept = read_blocks(flac_blocks(this));
+        const auto first = std::find_if(kept.begin(), kept.end(), [](const Block& block) {
+            return block.type == Type::VorbisComment;
+        });
+        if (first != kept.end()) {
+            // An edited one is kept as TagLib writes it, or the second would take its place.
+            const TagLib::ByteVector comment = xiphComment(true)->render(false);
+            if (comment != openedComment_) first->data = comment;
+        }
+        std::erase_if(kept, [this](const Block& block) {
+            const TagLib::ByteVector id = broadcast_id(block);
+            return (editsIxml_ && id == "iXML") || (editsBext_ && id == "bext") ||
+                   (!holdsUnreadPictures_ && block.type == Type::Picture &&
+                    !is_readable_picture(block));
+        });
+        return kept;
+    }
+
+    /** TagLib's save; the Vorbis comment holds what it held before, and nothing else. */
+    bool write() {
+        if (hasXiphComment()) return TagLib::FLAC::File::save();
+        // From the first save on the file has a comment, which the second one keeps.
+        TagLib::Ogg::XiphComment* comment = xiphComment(true);
+        const TagLib::Ogg::FieldListMap fields = comment->fieldListMap();
+        if (!TagLib::FLAC::File::save()) return false;
+        comment->removeAllFields();
+        for (const auto& [name, values] : fields) {
+            for (const auto& value : values) comment->addField(name, value, false);
+        }
+        return TagLib::FLAC::File::save();
+    }
+
+    /** Give the file that TagLib wrote the bytes of the \a kept blocks. */
+    bool put_back(const std::vector<Block>& kept) {
+        const std::vector<FlacBlock> places = flac_blocks(this);
+        if (places.empty()) return false;
+        std::vector<Block> blocks = read_blocks(places);
+        std::map<std::pair<int, TagLib::ByteVector>, std::queue<size_t>> written;
+        for (size_t i = 0; i < blocks.size(); ++i) written[identity(blocks[i])].push(i);
+        bool changed = false;
+        for (const Block& block : kept) {
+            if (auto& same = written[identity(block)]; !same.empty()) {
+                changed = changed || blocks[same.front()].data != block.data;
+                blocks[same.front()] = block;
+                same.pop();
+            } else if (!is_readable_picture(block)) {
+                blocks.push_back(block);
+                changed = true;
+            }
+        }
+        return !changed || replace_blocks(places, blocks);
+    }
+
+    /** Write \a blocks over those at \a places, in the same room where they fit. */
+    bool replace_blocks(const std::vector<FlacBlock>& places, std::vector<Block>& blocks) {
+        constexpr TagLib::offset_t kNewPadding = 4096;
+        const TagLib::offset_t start = places.front().at - 4;
+        const TagLib::offset_t room = places.back().at + places.back().length - start;
+        TagLib::offset_t left = room - 4;
+        for (const Block& block : blocks) left -= 4 + block.data.size();
+        const auto padding = static_cast<unsigned int>(left >= 0 ? left : kNewPadding);
+        const auto misfits = std::stable_partition(
+            blocks.begin(), blocks.end(),
+            [](const Block& block) { return !is_misfit_picture(block); });
+        blocks.insert(misfits, {Type::Padding, TagLib::ByteVector(padding, '\0')});
+        TagLib::ByteVector data;
+        for (const Block& block : blocks) {
+            TagLib::ByteVector header = TagLib::ByteVector::fromUInt(block.data.size());
+            header[0] = static_cast<char>(block.type | (&block == &blocks.back() ? 0x80 : 0));
+            data.append(header);
+            data.append(block.data);
+        }
+        insert(data, start, static_cast<size_t>(room));
+        return true;
+    }
+
+    bool holdsUnreadPictures_ = false;
+    bool editsBext_ = false;
+    bool editsIxml_ = false;
+    /** The Vorbis comment as TagLib would have written it when the file was opened. */
+    TagLib::ByteVector openedComment_;
+};
+
+/** Once a freshly opened \a file is read: note what a FLAC holds before any edit. */
+inline void note_opened_flac(TagLib::File* file) {
+    if (auto* flac = dynamic_cast<FlacFile*>(file)) flac->note_opened();
 }
 
 }  // namespace taglib_wasm

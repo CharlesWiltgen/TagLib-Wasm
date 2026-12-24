@@ -26,7 +26,7 @@
  */
 #pragma once
 
-#include "taglib_id3v2_file.h"
+#include "taglib_flac_save.h"
 
 #include <flacfile.h>
 #include <flacpicture.h>
@@ -57,19 +57,10 @@ inline constexpr int kCommentBlock = 4;
 /** The most fields, blocks or packets looked at, as in TagLib. */
 inline constexpr unsigned int kMaxEntries = 50000;
 
-/** The first comment block of a FLAC \a file whose stream starts behind \a tagsEnd. */
-inline ByteVector flac_comment(TagLib::File* file, TagLib::offset_t tagsEnd) {
-    TagLib::offset_t at = file->find("fLaC", tagsEnd);
-    if (at < 0) return {};
-    at += 4;
-    for (unsigned int block = 0; block < kMaxEntries; ++block) {
-        file->seek(at);
-        const ByteVector header = file->readBlock(4);
-        if (header.size() < 4) return {};
-        const unsigned int length = header.toUInt(1U, 3U);
-        if ((header[0] & 0x7f) == kCommentBlock) return file->readBlock(length);
-        if ((header[0] & 0x80) != 0) return {};
-        at += 4 + length;
+/** The first comment block of a FLAC \a file. */
+inline ByteVector flac_comment(TagLib::File* file) {
+    for (const auto& [type, at, length] : flac_blocks(file)) {
+        if (type == kCommentBlock) return read_at(file, at, length);
     }
     return {};
 }
@@ -96,9 +87,7 @@ inline StoredComment stored_comment(TagLib::File* file) {
     using namespace TagLib;
     if (auto* f = dynamic_cast<FLAC::File*>(file)) {
         if (!f->hasXiphComment()) return {};
-        const auto tagsEnd = end_of_id3v2_tags(
-            [f](offset_t at, unsigned int size) { return read_at(f, at, size); });
-        return {f->xiphComment(), flac_comment(f, tagsEnd)};
+        return {f->xiphComment(), flac_comment(f)};
     }
     if (auto* f = dynamic_cast<Ogg::FLAC::File*>(file)) {
         return {f->tag(), ogg_flac_comment(f)};
@@ -232,14 +221,17 @@ inline bool xiph_holds(const TagLib::String& key, const TagLib::StringList& valu
            });
 }
 
-/** Whether \a file has pictures as text, which could not be decoded. */
+/** Whether \a file has pictures that could not be read, as text or as FLAC blocks. */
 inline bool holds_unread_pictures(TagLib::File* file) {
+    const auto* flac = dynamic_cast<const FlacFile*>(file);
+    if (flac != nullptr && flac->holds_unread_pictures()) return true;
     const auto* xiph = xiph_of(file);
     return xiph != nullptr && (xiph->contains("METADATA_BLOCK_PICTURE") ||
                                xiph->contains("COVERART"));
 }
 
 inline void remove_unread_pictures(TagLib::File* file) {
+    if (auto* flac = dynamic_cast<FlacFile*>(file)) flac->remove_unread_pictures();
     auto* xiph = xiph_of(file);
     if (xiph == nullptr) return;
     xiph->removeFields("METADATA_BLOCK_PICTURE");

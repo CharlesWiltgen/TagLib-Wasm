@@ -40,7 +40,7 @@ TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream)
         case TL_FORMAT_MP3:      return new taglib_wasm::WithStackedId3v2Tags<
             TagLib::MPEG::File>(stream);
         case TL_FORMAT_FLAC:     return new taglib_wasm::WithStackedId3v2Tags<
-            TagLib::FLAC::File>(stream);
+            taglib_wasm::FlacFile>(stream);
         case TL_FORMAT_M4A:      return new TagLib::MP4::File(
             stream, true, TagLib::AudioProperties::Average,
             taglib_wasm::Mp4ItemFactory::instance());
