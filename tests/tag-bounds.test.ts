@@ -1,0 +1,249 @@
+/**
+ * @fileoverview A file whose tag states a wrong size or position, one that reaches into the
+ * audio. Players play it all the same, as they find the audio another way. A save replaces
+ * as many bytes as the tag states, and deleted that audio or put the tag inside it
+ * (taglib-mfmy.150). An MP4 whose last atom, the moov, states 0, "up to the end of the
+ * file", is right as it is, and a save must keep it so (taglib-mfmy.149).
+ */
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vite-plus/test";
+import { TagLib } from "../src/taglib.ts";
+import { expectThrows } from "./_assert-helpers.ts";
+import { FIXTURE_PATH } from "./shared-fixtures.ts";
+
+const DATA = join(import.meta.dirname, "../lib/taglib/tests/data");
+const text = (value: string) => Buffer.from(value, "latin1");
+const syncsafe = (value: number) =>
+  Buffer.from([21, 14, 7, 0].map((shift) => (value >> shift) & 0x7f));
+
+/** An ID3v2 tag of one title, whose header states \a stated bytes, or what it has. */
+function id3v2(padding: number, stated?: number, version = 4): Buffer {
+  const title = text("\0Old");
+  const frame = Buffer.concat([
+    text("TIT2"),
+    Buffer.from([0, 0, 0, title.length, 0, 0]),
+    title,
+  ]);
+  const size = stated ?? frame.length + padding;
+  return Buffer.concat([
+    text("ID3"),
+    Buffer.from([version, 0, 0]),
+    syncsafe(size),
+    frame,
+    Buffer.alloc(padding),
+  ]);
+}
+
+/** MPEG-1 layer III, 128 kbit/s, 44.1 kHz: 417 bytes each, none of them 0xFF inside. */
+const mpegFrames = (count: number) =>
+  Buffer.concat(
+    Array.from({ length: count }, (_, i) =>
+      Buffer.concat([
+        Buffer.from([0xff, 0xfb, 0x90, 0x64]),
+        Buffer.alloc(413, 1 + (i % 200)),
+      ]),
+    ),
+  );
+
+/** \a file with \a write done to a copy of it. */
+function changed(file: Buffer, write: (copy: Buffer) => void): Buffer {
+  const copy = Buffer.from(file);
+  write(copy);
+  expect(copy.equals(file)).toBe(false);
+  return copy;
+}
+
+/** Where the size of the atom \a name stands. */
+function atomAt(file: Buffer, name: string): number {
+  const at = file.indexOf(name, 0, "latin1");
+  expect(at).toBeGreaterThan(3);
+  return at - 4;
+}
+
+const FRAME_AREA = 14 + 50;
+const MP3 = mpegFrames(40);
+const flac = await readFile(FIXTURE_PATH.flac);
+const tta = await readFile(FIXTURE_PATH.tta);
+const wma = await readFile(FIXTURE_PATH.wma);
+const mka = await readFile(FIXTURE_PATH.mka);
+const m4a = await readFile(join(DATA, "has-tags.m4a"));
+const dsf = await readFile(join(DATA, "empty10ms.dsf"));
+const wmaSize = Number(wma.readBigUInt64LE(16));
+
+/** kiss-snippet.mka with tags of unknown size, which then go on to the end of the file. */
+const endlessTags = changed(mka, (copy) => {
+  const size = copy.lastIndexOf(Buffer.from("1254c367", "hex")) + 4;
+  expect(copy[size] >> 6).toBe(1);
+  copy.writeUInt16BE(0x7fff, size);
+});
+/** has-tags.m4a with audio behind its moov, as a file with fragments has it. */
+const audioAtom = Buffer.concat([
+  Buffer.from([0, 0, 16, 8]),
+  text("mdat"),
+  Buffer.alloc(4096, 9),
+]);
+const atomSize = (name: string, change: (size: number) => number) =>
+  changed(Buffer.concat([m4a, audioAtom]), (copy) => {
+    const at = atomAt(copy, name);
+    copy.writeUInt32BE(change(copy.readUInt32BE(at)), at);
+  });
+
+const DAMAGED: [string, string, Buffer][] = [
+  [
+    "an ID3v2 tag that takes in some frames",
+    "mp3",
+    Buffer.concat([id3v2(50, FRAME_AREA + 4000), MP3]),
+  ],
+  [
+    "an ID3v2 tag that takes in 10 bytes of the first frame",
+    "mp3",
+    Buffer.concat([id3v2(50, FRAME_AREA + 10), MP3]),
+  ],
+  [
+    "an ID3v2.3 tag that takes in some frames",
+    "mp3",
+    Buffer.concat([id3v2(50, FRAME_AREA + 4000, 3), MP3]),
+  ],
+  [
+    "an ID3v2 tag that goes past the end of the file",
+    "mp3",
+    Buffer.concat([id3v2(50, FRAME_AREA + 2 ** 21), MP3]),
+  ],
+  [
+    "an ID3v2 tag that takes in the start of a FLAC",
+    "mp3",
+    Buffer.concat([id3v2(50, FRAME_AREA + 2 ** 21), flac]),
+  ],
+  // This one starts with a tag of its own.
+  [
+    "an ID3v2 tag that takes in the start of a TTA",
+    "mp3",
+    Buffer.concat([id3v2(50, FRAME_AREA + 2 ** 21), tta]),
+  ],
+  ...[wmaSize + 4096, wmaSize + 1, wmaSize - 1, 30, 0].map(
+    (size): [string, string, Buffer] => [
+      `a WMA header of ${size} bytes in place of ${wmaSize}`,
+      "wma",
+      changed(wma, (copy) => copy.writeBigUInt64LE(BigInt(size), 16)),
+    ],
+  ),
+  ["Matroska tags that take in the audio", "mka", endlessTags],
+  [
+    "MP4 tags longer than what holds them",
+    "m4a",
+    atomSize("ilst", (n) => n + 3000),
+  ],
+  ["MP4 tags of size 0", "m4a", atomSize("ilst", () => 0)],
+  [
+    "a moov that takes in the audio behind it",
+    "m4a",
+    atomSize("moov", (n) => n + 4104),
+  ],
+  [
+    "a DSF tag inside the audio",
+    "dsf",
+    changed(dsf, (copy) => copy.writeBigUInt64LE(4096n, 20)),
+  ],
+  [
+    "a DSF of half its size",
+    "dsf",
+    changed(dsf, (copy) => copy.writeBigUInt64LE(BigInt(dsf.length >> 1), 12)),
+  ],
+];
+
+/** Unusual files that are right, or where nothing shows that they are not. */
+const INTACT: [string, string, Buffer, Buffer][] = (
+  [
+    ["zeros behind the tag", [id3v2(50), Buffer.alloc(300), MP3]],
+    ["other bytes behind the tag", [id3v2(50), Buffer.alloc(3000, 7), MP3]],
+    ["audio that starts inside a frame", [id3v2(50), MP3.subarray(5)]],
+    [
+      "audio that starts inside a frame, no padding",
+      [id3v2(0), MP3.subarray(5)],
+    ],
+    ["a tag without padding", [id3v2(0), MP3]],
+    [
+      "other bytes in place of the padding",
+      [id3v2(0, 14 + 300), Buffer.alloc(300, 7), MP3],
+    ],
+    ["two tags", [id3v2(50), id3v2(50), MP3]],
+    ["a tag that took in an older one", [id3v2(0, 14 + 74), id3v2(50), MP3]],
+    ["nothing but a tag", [id3v2(50)]],
+  ] as [string, Buffer[]][]
+).map(([name, parts]) => [
+  name,
+  "mp3",
+  Buffer.concat(parts),
+  parts.length > 1 ? parts.at(-1)! : Buffer.alloc(0),
+]);
+
+for (const backend of ["wasi", "emscripten"] as const) {
+  const open = async (source: string | Uint8Array) =>
+    (await TagLib.initialize({ forceWasmType: backend })).open(source);
+
+  describe(`[${backend}] a tag with a wrong size or position`, () => {
+    it.each(DAMAGED)("%s is not saved, from bytes", async (_, __, file) => {
+      using audio = await open(new Uint8Array(file));
+      audio.setProperties({ title: ["New"] });
+      expectThrows(
+        () => audio.save(),
+        "SAVE_REFUSED",
+        "wrong size or position",
+      );
+      expect(Buffer.from(audio.getFileBuffer()).equals(file)).toBe(true);
+    });
+
+    it.each(DAMAGED)("%s is not saved, by path", async (_, extension, file) => {
+      const dir = await mkdtemp(join(tmpdir(), "taglib-bounds-"));
+      try {
+        const path = join(dir, `file.${extension}`);
+        await writeFile(path, file);
+        {
+          using audio = await open(path);
+          audio.setProperties({ title: ["New"] });
+          expectThrows(() => audio.save(), "SAVE_REFUSED");
+        }
+        expect((await readFile(path)).equals(file)).toBe(true);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+
+    it.each(INTACT)("%s is saved", async (_, __, file, behind) => {
+      using audio = await open(new Uint8Array(file));
+      for (const title of ["New", "Longer ".repeat(400), "Last"]) {
+        audio.setProperties({ title: [title] });
+        audio.save();
+      }
+      const saved = Buffer.from(audio.getFileBuffer());
+      expect(saved.subarray(saved.length - behind.length)).toStrictEqual(
+        behind,
+      );
+      using again = await open(new Uint8Array(saved));
+      expect(again.properties().title).toStrictEqual(["Last"]);
+    });
+  });
+
+  describe(`[${backend}] an MP4 whose moov states 0, up to the end of the file`, () => {
+    it("has one that reaches the end of the file after each save", async () => {
+      const moov = atomAt(m4a, "moov");
+      const end = moov + m4a.readUInt32BE(moov);
+      const file = changed(m4a.subarray(0, end), (copy) =>
+        copy.writeUInt32BE(0, moov),
+      );
+      using audio = await open(new Uint8Array(file));
+      for (const title of ["New", "Longer ".repeat(400), "Last"]) {
+        audio.setProperties({ title: [title] });
+        audio.save();
+        const saved = Buffer.from(audio.getFileBuffer());
+        const at = atomAt(saved, "moov");
+        expect(at + saved.readUInt32BE(at)).toBe(saved.length);
+        expect(saved.subarray(0, at).equals(m4a.subarray(0, moov))).toBe(true);
+        using again = await open(new Uint8Array(saved));
+        expect(again.properties().title).toStrictEqual([title]);
+      }
+    });
+  });
+}

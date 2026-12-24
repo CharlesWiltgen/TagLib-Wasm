@@ -20,6 +20,8 @@
  *   - the values of a WMA attribute keep their order (taglib_asf_value_order.h);
  *   - the audio of a WAV or AIFF that states another size than it has does not take in
  *     the tag, and what is behind the last chunk stays as it is (taglib_riff_sizes.h);
+ *   - an MP4 atom around the tags that states 0, "up to the end of the file", states its
+ *     size (taglib_tag_bounds.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags, and a block
  *     that no edit concerns keeps its bytes (taglib_flac_save.h).
  *
@@ -29,7 +31,8 @@
  * when a Vorbis comment has more fields than are read (taglib_xiph_fields.h), when
  * TagLib does not find all parts of an
  * MP4 file (taglib_mp4_fragments.h), when a WAV or AIFF has more audio than it can state,
- * or no chunk (taglib_riff_sizes.h), or when an ID3v2 frame would have
+ * or no chunk (taglib_riff_sizes.h), when the size or position that the file states for
+ * its tag reaches into the audio (taglib_tag_bounds.h), or when an ID3v2 frame would have
  * to be written anew that carries a header flag TagLib's renderer cannot
  * reproduce (opaque_id3v2_frame in taglib_id3v2_frames.h): the tag changes
  * version, or cannot be divided into frames. A compressed frame is inflated then,
@@ -47,6 +50,7 @@
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
 #include "taglib_riff_sizes.h"
+#include "taglib_tag_bounds.h"
 #include "taglib_tag_removal.h"
 #include "taglib_xiph_fields.h"
 
@@ -150,6 +154,7 @@ inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
         stacked = taglib_wasm::prepare_stacked_id3v2(file, version);
         auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
         if (mp4 != nullptr) {
+            taglib_wasm::state_mp4_sizes(mp4);
             kept = taglib_wasm::hold_mp4_atoms(mp4);
         } else if (!stacked.whole) {
             kept = taglib_wasm::hold_id3v2_frames(file, version);
@@ -235,6 +240,14 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.message = "The " + over +
                           " of this FLAC file would take more than the 16 MB "
                           "that the format allows";
+        return outcome;
+    }
+    if (const std::string part = taglib_wasm::tag_out_of_bounds(established);
+        !part.empty()) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message = "The file states a wrong size or position for its " + part +
+                          ", which takes in other parts of the file. A save could "
+                          "delete audio";
         return outcome;
     }
     const bool writesId3v2 = mpeg == nullptr || options.id3v2Version != 0;

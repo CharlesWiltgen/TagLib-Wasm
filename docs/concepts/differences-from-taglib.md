@@ -66,6 +66,30 @@ because TagLib would edit the carried one.
 ID3v2 tag does not choose the class", "a tracker title that spells another
 format's magic").
 
+### A tag that states a wrong size or position: a save deletes audio
+
+**TagLib.** A file states how long its tag is, or where it is. A save replaces as many bytes
+as that, or writes at that place. In a damaged file the number can be wrong and reach into the
+audio. Players often play such a file in full, as they find the audio another way. The save then
+deletes the audio that the number takes in, or puts the tag inside the audio, and reports
+success.
+
+**TagLib-Wasm.** Checks the number before a save writes anything. Where the tag would reach into
+other parts of the file, the save throws `SAVE_REFUSED` and leaves the file as it is:
+
+- ID3v2 in front of the audio (MP3, FLAC, TTA): behind the tag's own frames and padding, but
+  inside its stated size, MPEG or AAC frames or the start of another audio file are found.
+- WMA: the header does not end where the audio begins.
+- MP4: the tags, a free part beside them, or what holds them ends behind the part around it,
+  or the `moov` takes in audio.
+- Matroska: tags, chapters, attachments or an index hold another main part of the file.
+- DSF: the tag stands in front of the end of the audio.
+
+A file whose tag does not show that it is wrong is saved, for example one with unknown bytes
+between the tag and the first MPEG frame.
+
+**Tests.** `tests/tag-bounds.test.ts`.
+
 ### Property writes: saving what was read overwrites another tag
 
 **TagLib.** A file can store a field more than once: a FLAC has its own tags and
@@ -832,6 +856,17 @@ still shows no tags. A save that would change it throws `SAVE_REFUSED` and write
 `clearTags()` returns it as it is.
 
 **Tests.** `tests/mp4-hidden-tracks.test.ts`.
+
+### MP4: a last atom of size 0 ends too early after a save
+
+**TagLib.** The last atom of an MP4 file may state the size 0, which means that it goes on to
+the end of the file. Where that is the `moov`, which holds the tags and the description of the
+audio, a save adds to the 0 what the tags have grown by. The `moov` then states a size that is
+far too small. Players no longer open the file, and the save reports success.
+
+**TagLib-Wasm.** Writes the size that such an atom really has, then lets TagLib save.
+
+**Tests.** `tests/tag-bounds.test.ts`.
 
 ## FLAC and Ogg
 
