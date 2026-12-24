@@ -17,7 +17,8 @@
  * WHERE THE AUDIO ENDS. At the size that it states, unless that is more than the file has, or
  * is doubtful and not borne out by what is behind it. Otherwise at the size in "ds64", which an
  * RF64 file has, and without one at the end of the file. A size is doubtful that programs
- * state before they know it, or that is not the one in "ds64". It is borne out by a tag
+ * state before they know it, that is not the one in "ds64", or that has 4 GB and more behind
+ * it: 32 bits hold no more, so what they state is short by that. It is borne out by a tag
  * behind it, or by chunks that go up to the end of the file, or to the one that the file
  * states for itself, all of them whole. A chunk alone does not do, as samples can look like one.
  *
@@ -253,7 +254,7 @@ private:
         const Size sox = is_big(file) ? 0x7F000008 : 0x7FFFF000;
         const bool isDoubtful = stated == 0 || stated == kUnknown ||
                                 (stated <= sox && stated > sox - 4096) ||
-                                (hasInDs64 && stated != inDs64);
+                                (hasInDs64 && stated != inDs64) || rest > stated + kUnknown;
         if (size_of(file, audio) == stated &&
             (!isDoubtful || is_followed_by_chunks(file, audio))) {
             return stated;
