@@ -107,6 +107,18 @@ export abstract class BaseAudioFileImpl {
       : Object.keys(file.properties());
   }
 
+  /**
+   * @internal Remove the broadcast data, also where no read shows it, and a FLAC's
+   * Vorbis comments behind the first.
+   */
+  static removeBlocks(file: AudioFile): void {
+    if (!(file instanceof BaseAudioFileImpl)) return;
+    const { handle } = file;
+    if (handle.holds("otherComments")) handle.removeOtherComments();
+    if (handle.holds("bext")) handle.setBextData(null);
+    if (handle.holds("ixml")) handle.setIxml(null);
+  }
+
   setProperties(
     properties: PropertyInput,
     options?: PropertyWriteOptions,

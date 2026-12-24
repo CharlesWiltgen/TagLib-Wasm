@@ -21,7 +21,8 @@ uint32_t count_bwf_keys(TagLib::File* file);
 void encode_bwf(mpack_writer_t* writer, TagLib::File* file);
 
 // Reads "bextData" (bin => set; nil => remove) and "ixml" (str => set;
-// nil => remove) from the tag blob; other keys discarded. No-op for
+// nil => remove) from the tag blob, and "otherComments" (nil => remove the Vorbis
+// comments of a FLAC behind the first); other keys discarded. No-op for
 // non-WAV/FLAC files.
 tl_error_code apply_bwf_from_msgpack(
     TagLib::File* file, std::span<const uint8_t> data);

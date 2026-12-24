@@ -298,6 +298,10 @@ export function wrapEmbindHandle(raw: EmbindFileHandle): WasmFileHandle {
       );
       return true;
     },
+    removeOtherComments(): boolean {
+      (raw as unknown as { removeOtherComments(): void }).removeOtherComments();
+      return true;
+    },
     // Emscripten exposes USLT only through the PropertyMap "LYRICS" key (no
     // dedicated Embind binding), so bridge get/setLyrics to get/setProperties.
     // Text only — language/description are not surfaced by the PropertyMap.

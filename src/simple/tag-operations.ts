@@ -247,8 +247,8 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
 
     // Structured fields each have a dedicated accessor and never ride the text
     // PropertyMap. removePictures/setLyrics/setRatings are safe on any format;
-    // setChapters/setBextData/setIxml throw on formats that can't hold them, so
-    // only call those when the getter reports something to clear.
+    // setChapters throws on formats that can't hold them, so it is only called
+    // when the getter reports something to clear.
     audioFile.removePictures();
     audioFile.setLyrics([]);
     audioFile.setRatings([]);
@@ -261,7 +261,6 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
       if (audioFile.getEventTimingCodes() !== null)
         audioFile.setEventTimingCodes(null);
     }
-    if (audioFile.getBextData() !== undefined) audioFile.setBextData(null);
-    if (audioFile.getIxml() !== undefined) audioFile.setIxml(null);
+    BaseAudioFileImpl.removeBlocks(audioFile);
   });
 }

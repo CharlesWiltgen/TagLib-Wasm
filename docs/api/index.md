@@ -1720,6 +1720,9 @@ Set pictures/cover art in the audio file (replaces all existing).
 setPictures(pictures: Picture[]): void
 ```
 
+A replacement or removal also takes pictures that cannot be read, which `getPictures()`
+does not show; `addPicture()` keeps them.
+
 An empty list clears pictures on every format. A non-empty list throws
 `UNSUPPORTED_OPERATION` on formats with no picture-capable tag (MOD, S3M, XM,
 IT, SHN) before either backend sees the write.

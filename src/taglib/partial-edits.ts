@@ -34,6 +34,7 @@ export interface HandleMutations {
   setEventTimingCodes: WasmFileHandle["setEventTimingCodes"];
   setBextData: WasmFileHandle["setBextData"];
   setIxml: WasmFileHandle["setIxml"];
+  removeOtherComments: WasmFileHandle["removeOtherComments"];
   setRatings: WasmFileHandle["setRatings"];
   setLyrics: WasmFileHandle["setLyrics"];
   setId3v2Frames: WasmFileHandle["setId3v2Frames"];
@@ -115,6 +116,7 @@ const MUTATORS = {
   setEventTimingCodes: "codes",
   setBextData: "data",
   setIxml: "data",
+  removeOtherComments: "comments",
   setRatings: "ratings",
   setLyrics: "lyrics",
   setId3v2Frames: "data",

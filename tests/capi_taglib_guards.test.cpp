@@ -143,6 +143,8 @@ void check_flac_blocks(const std::string& data) {
     constexpr unsigned int kStart = 42;
     TagLib::ByteVectorStream stream(audio.mid(0, kStart) + comment("1st.") +
                                     comment("2nd.") + block(6, ByteVector(40, 'Z')) +
+                                    block(2, "iXML3rd.") + block(2, "iXML4th.") +
+                                    block(2, "bext5th.") + block(2, "bext6th.") +
                                     audio.mid(kStart));
     TagLib::FileRef ref(&stream);
     const bool saved = !ref.isNull() && ref.file()->save();
@@ -150,6 +152,10 @@ void check_flac_blocks(const std::string& data) {
     check(saved && bytes.find("1st.") > 0 && bytes.find("2nd.") < 0 &&
               bytes.find("ZZZZ") < 0,
           "drops a FLAC's second comment and a picture that it cannot read",
+          "FlacFile::put_back (src/capi/taglib_flac_save.h)");
+    check(saved && bytes.find("3rd.") > 0 && bytes.find("4th.") < 0 &&
+              bytes.find("5th.") > 0 && bytes.find("6th.") < 0,
+          "drops a FLAC's second iXML and second bext block",
           "FlacFile::put_back (src/capi/taglib_flac_save.h)");
 }
 

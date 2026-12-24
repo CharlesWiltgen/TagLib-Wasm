@@ -6,7 +6,9 @@
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vite-plus/test";
+import { afterAll, describe, expect, it } from "vite-plus/test";
+import { clearTags } from "../src/simple/index.ts";
+import { setBufferMode } from "../src/simple/config.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
@@ -88,8 +90,8 @@ const chunk = (id: string, data: Buffer) =>
 const FIRST: Block = [COMMENT, comment("title=Old", "Artist=A")];
 const SECOND: Block = [COMMENT, comment("TITLE=Second", "ONLY=here")];
 const FRONT: Block = [PICTURE, picture(3, latin1("front"), "front image")];
-/** Read, but not all of it: the description is Latin-1, and a byte follows. */
-const BACK: Block = [PICTURE, picture(4, latin1("R\xfcckseite"), "back.", 4)];
+/** TagLib reads its Latin-1 description as empty. */
+const BACK: Block = [PICTURE, picture(4, latin1("R\xfcckseite"), "back")];
 /** States one byte more than it holds, as some taggers write. */
 const TOO_LONG: Block = [PICTURE, picture(3, latin1("cover"), "cover", 6)];
 const NONSENSE: Block = [PICTURE, Buffer.alloc(40, 0xff)];
@@ -209,22 +211,27 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect(left).toHaveLength(kept.length + 1);
       });
 
-      // Other programs read it by its stated length, and then find no next block.
-      it("leaves a picture whose lengths do not fit as the last block", async () => {
-        const longer: Block = [PICTURE, picture(4, latin1(""), "a cover", 6)];
-        for (const misfit of [TOO_LONG, longer]) {
-          const left = await blocksAfter([FIRST, FRONT, misfit], (file) =>
+      // Other programs read a picture by its stated length, and so find the next block.
+      it("ends a picture block with its picture, or leaves it as the last", async () => {
+        const after = (last: Block) =>
+          blocksAfter([FIRST, last, FRONT], (file) =>
             file.tag().setTitle("New"),
-          );
-          expect(left.map(([type]) => type)).toStrictEqual([
-            0,
-            COMMENT,
-            PICTURE,
-            PADDING,
-            PICTURE,
-          ]);
-          expect(left.at(-1)).toStrictEqual(misfit);
-        }
+          ).then((blocks) => blocks.slice(2));
+        const longer = picture(4, latin1("R\xfcckseite"), "back and more", 4);
+        const [cutOff, ended] = [
+          await after(TOO_LONG),
+          await after([PICTURE, longer]),
+        ];
+        expect(cutOff).toStrictEqual([
+          FRONT,
+          [PADDING, expect.anything()],
+          TOO_LONG,
+        ]);
+        expect(ended).toStrictEqual([
+          BACK,
+          FRONT,
+          [PADDING, expect.anything()],
+        ]);
       });
 
       it("that adds a picture keeps all blocks", async () => {
@@ -283,4 +290,39 @@ for (const backend of ["wasi", "emscripten"] as const) {
       });
     });
   }
+}
+
+afterAll(() => setBufferMode(false));
+
+for (const backend of ["wasi", "emscripten"] as const) {
+  describe(`[${backend}] clearTags() of a FLAC`, () => {
+    const cleared = async (blocks: readonly Block[]) => {
+      setBufferMode(backend === "emscripten");
+      const { blocks: own, audio } = parse(await readFile(FIXTURE_PATH.flac));
+      const source = build([own[0], ...blocks], audio);
+      const saved = parse(await clearTags(new Uint8Array(source)));
+      expect(saved.audio.equals(audio)).toBe(true);
+      return listed(saved.blocks);
+    };
+    const EMPTY: Block = [COMMENT, comment()];
+    const EMPTY_IXML: Block = [APPLICATION, latin1("iXML")];
+    const EMPTY_BEXT: Block = [APPLICATION, latin1("bext")];
+
+    it("takes text, pictures and broadcast data that no read shows", async () => {
+      const mask = "WAVEFORMATEXTENSIBLE_CHANNEL_MASK=0x0003";
+      const main: Block = [COMMENT, comment("TITLE=T", mask)];
+      expect([
+        await cleared([FIRST, SECOND, ...OTHERS, SECOND, TOO_LONG]),
+        await cleared([main, SECOND]),
+        await cleared([EMPTY, SECOND]),
+        await cleared([EMPTY, IXML_LATIN1]),
+        await cleared([EMPTY, EMPTY_IXML, IXML]),
+        await cleared([EMPTY, EMPTY_BEXT, BEXT]),
+      ]).toStrictEqual([
+        listed([EMPTY, ...OTHERS]),
+        listed([[COMMENT, comment(mask)]]),
+        ...Array<string[]>(4).fill(listed([EMPTY])),
+      ]);
+    });
+  });
 }

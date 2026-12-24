@@ -862,18 +862,24 @@ that were read, in the form TagLib gives them. It does not read a second Vorbis 
 second iXML or `bext` block, or a picture whose stated lengths are more than the block
 holds, which other programs may still show. iXML that is not UTF-8 is read as empty. An
 edit of the title deleted all of these. It also emptied a picture description that is not
-UTF-8, and cut off what follows the image in a picture block.
+UTF-8.
 
 **TagLib-Wasm.** A block that the edit does not concern keeps its bytes, whatever its type.
-Only padding changes. A picture whose stated lengths do not fit its block goes behind the
-padding, as the last block: `metaflac` and mutagen cannot open a file that has another block
-behind such a picture. An edit of a text field concerns the first Vorbis comment. A second
+Only padding changes, and bytes behind the image of a picture go, as with TagLib. A picture
+that states more than its block holds goes behind the padding, as the last block: `metaflac`
+and mutagen cannot open a file that has another block behind such a picture. `flac` cannot
+decode a file with such a picture, before or after the edit. An edit of a text field concerns the first Vorbis comment. A second
 one stays in the file, but is not shown.
 
 An edit or a removal of pictures concerns every picture block. So `removePictures()`,
 `setPictures()` with other pictures or an empty list, and `applyCoverArt()` also remove those
 that cannot be read. `addPicture()` keeps them. In the same way, setting or removing iXML or
 `bext` replaces or removes all blocks of that kind.
+
+`clearTags()` removes the text, pictures and broadcast data of a FLAC, also in blocks that
+are not shown, such as a second Vorbis comment. It leaves the fields that describe the audio
+and the blocks of other kinds: the seek table, the cue sheet and what other programs keep in
+blocks of their own.
 
 **Tests.** `tests/flac-blocks.test.ts`.
 

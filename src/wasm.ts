@@ -120,6 +120,7 @@ export type HeldMetadata =
   | "ratings"
   | "bext"
   | "ixml"
+  | "otherComments"
   | `mp4:${string}`;
 
 // Embind class interfaces
@@ -207,6 +208,8 @@ export interface FileHandle {
   setBextData(data: Uint8Array | null): void;
   getIxml(): string | undefined;
   setIxml(data: string | null): void;
+  /** Remove a FLAC's Vorbis comments behind the first, which no read shows. */
+  removeOtherComments(): void;
   getRatings(): { rating: number; email: string; counter: number }[];
   setRatings(
     ratings: { rating: number; email?: string; counter?: number }[],

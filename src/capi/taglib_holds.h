@@ -35,13 +35,17 @@ inline bool holds_broadcast(const Format* file, bool ixml) {
 }
 
 /**
- * Whether \a file holds \a what: "pictures", "ratings", "bext", "ixml", or "mp4:"
- * and the name of an MP4 atom.
+ * Whether \a file holds \a what: "pictures", "ratings", "bext", "ixml",
+ * "otherComments" (a FLAC's behind the first) or "mp4:" and the name of an MP4 atom.
  */
 inline bool file_holds(TagLib::File* file, const std::string& what) {
     if (file == nullptr) return false;
     if (what == "pictures") return holds_pictures(file);
     if (what == "ratings") return holds_ratings(file);
+    if (what == "otherComments") {
+        const auto* flac = dynamic_cast<const FlacFile*>(file);
+        return flac != nullptr && flac->holds_other_comments();
+    }
     if (what == "bext" || what == "ixml") {
         const bool ixml = what == "ixml";
         return holds_broadcast(

@@ -371,6 +371,11 @@ export class WasiFileHandle implements FileHandle {
     return this.applyStructured("setIxml", { ixml: data });
   }
 
+  removeOtherComments(): boolean {
+    this.checkNotDestroyed();
+    return this.applyStructured("removeOtherComments", { otherComments: null });
+  }
+
   hasId3Tags(): { v1: boolean; v2: boolean } {
     this.checkNotDestroyed();
     return fields.hasId3Tags(this.data);

@@ -185,6 +185,9 @@ tl_error_code apply_bwf_from_msgpack(
             result = apply_bext_value(&reader, file);
         } else if (std::strcmp(key.data(), "ixml") == 0) {
             result = apply_ixml_value(&reader, file);
+        } else if (std::strcmp(key.data(), "otherComments") == 0) {
+            mpack_expect_nil(&reader);
+            taglib_wasm::remove_other_comments(file);
         } else {
             taglib_wasm::discard_value(&reader);
         }

@@ -1113,6 +1113,11 @@ public:
         return obj;
     }
 
+    void removeOtherComments() {
+        requireValid();
+        taglib_wasm::remove_other_comments(fileRef->file());
+    }
+
     // taglib_holds.h
     bool holds(const std::string& what) const {
         requireValid();
@@ -1292,6 +1297,7 @@ EMSCRIPTEN_BINDINGS(taglib) {
         .function("removeId3v2Frames", &FileHandle::removeId3v2Frames)
         .function("hasId3Tags", &FileHandle::hasId3Tags)
         .function("holds", &FileHandle::holds)
+        .function("removeOtherComments", &FileHandle::removeOtherComments)
         .function("stripId3Tags", &FileHandle::stripId3Tags)
         .function("destroy", &FileHandle::destroy);
     
