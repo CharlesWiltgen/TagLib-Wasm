@@ -1603,8 +1603,8 @@ if (notStored.length > 0) console.warn("Not in the file:", notStored);
 ```
 
 A map does not say which file it is from. So to bring back a file's own values after you
-changed or removed them, write what is in `leftOut` by name. Each of these fields has one
-value, and `setProperty()` writes one:
+changed or removed them, write what is in `leftOut` by name. These fields normally have one
+value. `setProperty()` writes one, so this brings back only the first if a file has several:
 
 ```typescript
 const before = file.properties();
