@@ -34,6 +34,11 @@
  * file past 4 GB. Apple's software then plays only the start of a WAV, and ffmpeg does not
  * find the tag of an AIFF. state_whole_size corrects it.
  *
+ * PADDING. A chunk of odd size has one byte behind it that it does not count, and some
+ * programs leave it out. TagLib reads that, but adds the byte to each chunk it writes, and
+ * its list of the chunks behind is then wrong by one: the save fails, or puts the tag where
+ * no program finds it. pad_chunks gives every chunk its byte before TagLib writes any.
+ *
  * DELETE this file when tests/riff-sizes.test.ts passes without it.
  */
 #pragma once
@@ -48,6 +53,7 @@
 #include <tfile.h>
 
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace taglib_wasm {
@@ -107,6 +113,14 @@ struct RiffChunks : TagLib::RIFF::File {
         if (stated_size(file, last) > size_of(file, last)) state_size(file, last);
     }
 
+    /** Have each chunk stand behind the padding that the one in front of it needs. */
+    static void pad_chunks(TagLib::RIFF::File& file) {
+        const auto audio = first_audio(file);
+        // The audio can be too large to be written anew. It stays, and those behind it move.
+        if (audio && is_padded_wrong(file, *audio)) return pad_around(file, *audio);
+        pad_up_to(file, count_of(file), audio);
+    }
+
     /** Whether TagLib finds no chunk in \a file, and so writes nothing to it. */
     static bool has_no_chunk(const TagLib::RIFF::File& file) { return count_of(file) == 0; }
 
@@ -135,6 +149,44 @@ private:
         }
     }
 
+    /** Not of the last chunk: TagLib pads that one itself when it adds another. */
+    static bool is_padded_wrong(const TagLib::RIFF::File& file, unsigned int i) {
+        return i + 1 < count_of(file) &&
+               (file.*&RiffChunks::chunkPadding)(i) != size_of(file, i) % 2;
+    }
+
+    static void pad_up_to(TagLib::RIFF::File& file, unsigned int end,
+                          std::optional<unsigned int> audio) {
+        constexpr void (TagLib::RIFF::File::*write)(unsigned int, const TagLib::ByteVector&) =
+            &RiffChunks::setChunkData;
+        for (unsigned int i = 0; i < end; i++) {
+            if (i != audio && is_padded_wrong(file, i)) (file.*write)(i, data_of(file, i));
+        }
+    }
+
+    /** Take the chunks behind the \a audio off, and add them again with TagLib's padding. */
+    static void pad_around(TagLib::RIFF::File& file, unsigned int audio) {
+        constexpr void (TagLib::RIFF::File::*add)(const TagLib::ByteVector&,
+                                                  const TagLib::ByteVector&, bool) =
+            &RiffChunks::setChunkData;
+        constexpr void (TagLib::RIFF::File::*remove)(unsigned int) = &RiffChunks::removeChunk;
+        pad_up_to(file, audio, audio);
+        std::vector<std::pair<TagLib::ByteVector, TagLib::ByteVector>> behind;
+        for (unsigned int i = audio + 1; i < count_of(file); i++) {
+            const TagLib::ByteVector name = (file.*&RiffChunks::chunkName)(i);
+            // TagLib adds no second chunk of a name, but for "LIST".
+            for (unsigned int other = 0; other < i && name != "LIST"; other++) {
+                if ((file.*&RiffChunks::chunkName)(other) == name) return;
+            }
+            behind.emplace_back(name, data_of(file, i));
+        }
+        while (count_of(file) > audio + 1) (file.*remove)(count_of(file) - 1);
+        for (const auto& [name, data] : behind) (file.*add)(name, data, name == "LIST");
+    }
+
+    static TagLib::ByteVector data_of(TagLib::RIFF::File& file, unsigned int i) {
+        return (file.*&RiffChunks::chunkData)(i);
+    }
     static unsigned int count_of(const TagLib::RIFF::File& file) {
         return (file.*&RiffChunks::chunkCount)();
     }
@@ -335,10 +387,11 @@ inline void state_whole_riff_size(TagLib::File* file) {
     }
 }
 
-/** Make the chunks of \a file, if it is a WAV or AIFF, state the size that they have. */
+/** Make the chunks of \a file, if it is a WAV or AIFF, state the size that they have, and pad them. */
 inline void state_riff_size(TagLib::File* file) {
     if (auto* riff = dynamic_cast<TagLib::RIFF::File*>(file)) {
         RiffChunks::state_sizes(*riff);
+        RiffChunks::pad_chunks(*riff);
     }
 }
 

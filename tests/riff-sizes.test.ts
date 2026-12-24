@@ -160,7 +160,79 @@ const FILES: [string, Buffer][] = [
   ["an RF64 with a ds64 that is too short", withShortDs64(0xffffffff, 0)],
 ];
 
+/** Each order of \a items. */
+const ordersOf = <T>(items: readonly T[]): T[][] =>
+  items.length < 2
+    ? [[...items]]
+    : items.flatMap((item, i) =>
+        ordersOf(items.filter((_, other) => other !== i)).map((rest) => [
+          item,
+          ...rest,
+        ]),
+      );
+/** A chunk of odd size, with the byte of padding that it needs or without it. */
+const oddChunk = (name: string, body: Buffer, isPadded: boolean) =>
+  Buffer.concat([
+    text(name),
+    u32(body.length),
+    body,
+    Buffer.alloc(isPadded ? 1 : 0),
+  ]);
+const ODD_CHUNKS: Record<string, Buffer> = {
+  LIST: Buffer.concat([text("INFOIART"), u32(7), text("Someone")]),
+  "ID3 ": Buffer.concat([
+    text("ID3\x04\0\0\0\0\0\x11TPE1\0\0\0\x07\0\0\0"),
+    text("Artist"),
+  ]),
+  junk: Buffer.alloc(27, 1),
+  data: AUDIO,
+};
+/** Every order of the chunks, each with and without padding. */
+const UNPADDED = ordersOf(Object.keys(ODD_CHUNKS)).flatMap((order) =>
+  Array.from({ length: 2 ** order.length }, (_, bits) => {
+    const isPadded = order.map((_, i) => ((bits >> i) & 1) === 1);
+    const body = Buffer.concat([
+      text("WAVE"),
+      FORMAT,
+      ...order.map((name, i) => oddChunk(name, ODD_CHUNKS[name], isPadded[i])),
+    ]);
+    return {
+      name: order.map((n, i) => n.trim() + (isPadded[i] ? "" : "*")).join(" "),
+      file: Buffer.concat([text("RIFF"), u32(body.length), body]),
+    };
+  }),
+);
+
 for (const backend of ["wasi", "emscripten"] as const) {
+  // TagLib's list of the chunks was wrong by one byte once it had written one with its
+  // padding. The save failed, or put the tag where no program finds it.
+  describe(`[${backend}] a WAV with chunks of odd size that lack their padding`, () => {
+    it("has its tag and its audio where every program finds them", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const wrong: string[] = [];
+      // Behind a chunk without padding, no program finds what follows one that has it.
+      const readable = UNPADDED.filter(
+        ({ name }) => !/\* .*\w+( |$)/.test(name),
+      );
+      expect(readable).toHaveLength(24 * 5);
+      for (const { name, file } of readable) {
+        const { bytes: saved } = await applyTags(new Uint8Array(file), {
+          title: "New",
+        });
+        const chunks = chunksOf(saved, false);
+        const audio = chunks.filter((chunk) => chunk.name === "data");
+        const isRight =
+          (await readTags(saved)).title?.[0] === "New" &&
+          chunks.filter((chunk) => chunk.name === "ID3 ").length === 1 &&
+          chunks.some((c) => c.name === "junk" && c.body.length === 27) &&
+          audio.length === 1 &&
+          audio[0].body.equals(AUDIO);
+        if (!isRight) wrong.push(name);
+      }
+      expect(wrong).toStrictEqual([]);
+    });
+  });
+
   describe(`[${backend}] audio that states another size than it has`, () => {
     it.each(FILES)("%s keeps its audio and shows the tag", async (_, file) => {
       await useSimpleBackend(backend === "emscripten");
