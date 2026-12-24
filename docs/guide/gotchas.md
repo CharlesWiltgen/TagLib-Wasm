@@ -81,9 +81,9 @@ More: [Apple Sound Check](../api/index.md#apple-sound-check-and-gapless-playback
 
 ## Handled for you
 
-TagLib, the library that TagLib-Wasm is built on, can lose data in some cases, such as an edit
-that deletes tags it doesn't know. TagLib-Wasm prevents about 40 of them, so your code doesn't
-have to. The few that remain are under "Known limitations" in the
+TagLib-Wasm is built on [TagLib](https://taglib.org/), which does the hard work of reading and
+writing all these formats. On top of that, TagLib-Wasm makes sure that an edit changes only what
+you asked for, also in unusual files. The few exceptions are under "Known limitations" in the
 [release notes](https://github.com/CharlesWiltgen/TagLib-Wasm/releases).
 
 More: [Differences from TagLib](../concepts/differences-from-taglib.md)

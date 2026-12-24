@@ -1,9 +1,8 @@
 # Differences from TagLib
 
-TagLib-Wasm is built on [TagLib](https://taglib.org/), and inherits its format
-support and its save semantics. In a few places a TagLib default silently
-loses or corrupts data. TagLib-Wasm prevents each of them, so you get the same
-result whichever backend runs and whatever else the file carries.
+TagLib-Wasm is built on [TagLib](https://taglib.org/), which reads and writes every format it
+supports. TagLib-Wasm has one extra goal: an edit changes only what you asked for, whatever else
+is in the file. This page lists where that makes it behave differently from TagLib on its own.
 
 Each entry says what TagLib does, what TagLib-Wasm does instead, and which test
 guards it.
