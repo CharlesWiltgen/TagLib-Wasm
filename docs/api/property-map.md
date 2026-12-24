@@ -125,7 +125,7 @@ Object.values(PROPERTIES).forEach((prop) => {
   written as `"n/t"` there replaces a different separate total. When one edit states a
   pair and a different total (as a `readTags()` result with one field changed
   does), the one that differs from the file wins, the total if both do. See
-  [TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
+  [Differences from TagLib](../concepts/differences-from-taglib.md#track-and-disc-totals-a-number-edit-drops-the-total).
 - **An MP4 freeform atom keeps its spelling.** A property write changes the atom that
   is there, whatever its capitals are, and removes copies in other capitals. A new atom
   takes the usual spelling, such as Apple's `iTunNORM` for `appleSoundCheck`. To write

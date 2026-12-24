@@ -1512,7 +1512,7 @@ describe("a file that starts with several ID3v2 tags", () => {
       }).toStrictEqual({
         genre: ["Jazz", ["Jazz", "PGroup"]],
         // In the one tag, writing the field replaces a protected frame of it,
-        // as in any file (foot-guns: encrypted or grouped frames).
+        // as in any file (Differences from TagLib: encrypted or grouped frames).
         number: [undefined, ["98765"]],
         title: [undefined, []],
         performer: [undefined, ["PGroup", "Performer"]],

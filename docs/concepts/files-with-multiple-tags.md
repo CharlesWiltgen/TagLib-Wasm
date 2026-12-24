@@ -93,7 +93,7 @@ file.stripId3Tags();
   is shown. A total that is not shown stays in the file.
 - A total of 0 is not set, so another tag's total for the same track is shown.
 
-[TagLib foot-guns](./taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total)
+[Differences from TagLib](./differences-from-taglib.md#track-and-disc-totals-a-number-edit-drops-the-total)
 has the rules for a number and its total within one tag.
 
 ## Pictures and ratings

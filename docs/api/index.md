@@ -240,7 +240,7 @@ On MP4 a tag update changes only the atoms of the fields it names: a typed or
 binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
 every property write and clear, and only the exact-item methods
 (`removeMP4Item()`, `setMP4FreeformItems()`) remove it. See
-[TagLib foot-guns](../concepts/taglib-foot-guns.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
+[Differences from TagLib](../concepts/differences-from-taglib.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
 
 ```typescript
 function applyTagsToFile(
@@ -925,7 +925,7 @@ On MP4 a tag update changes only the atoms of the fields it names: a typed or
 binary freeform atom (for example an Apple-mean integer `BARCODE`) survives
 every property write and clear, and only the exact-item methods
 (`removeMP4Item()`, `setMP4FreeformItems()`) remove it. See
-[TagLib foot-guns](../concepts/taglib-foot-guns.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
+[Differences from TagLib](../concepts/differences-from-taglib.md#mp4-a-property-write-rewrites-atoms-the-property-map-cannot-represent).
 
 #### Example
 
@@ -1567,7 +1567,7 @@ edited field also replaces or removes the other ASCII-uppercased alias spellings
 that resolve to the same canonical key (for example `ALBUM ARTIST` for
 `albumArtist`). Only the named keys change, in every tag of the file that
 holds them, each through its own TagLib API (see
-[TagLib foot-guns](../concepts/taglib-foot-guns.md#property-writes-an-edit-to-one-field-rewrites-every-tag)).
+[Differences from TagLib](../concepts/differences-from-taglib.md#property-writes-an-edit-to-one-field-rewrites-every-tag)).
 On MP4 an existing atom keeps its spelling (`iTunNORM`), its other case
 spellings are removed, and a typed or binary freeform atom (an Apple-mean
 integer `BARCODE`) survives every property write and clear; use
@@ -1649,7 +1649,7 @@ Set a single property value; an empty value removes the field. Uses the same
 alias-aware, case-folded field identity as `setProperties()` (exact public
 camelCase keys first; `year` maps to DATE while raw `YEAR` stays distinct, except
 on APE, Musepack and WavPack, where
-[a raw `YEAR` is stored only when there is no date](../concepts/taglib-foot-guns.md#ape-musepack-wavpack-a-year-write-replaces-the-full-date)),
+[a raw `YEAR` is stored only when there is no date](../concepts/differences-from-taglib.md#ape-musepack-wavpack-a-year-write-replaces-the-full-date)),
 with the same scope on MP4 (mapped binary atoms are addressed with
 `setMP4Item()` / `setMP4FreeformItems()`, and also with the direct native
 Tag setters listed under [`tag()`](#tag)).
@@ -2393,7 +2393,7 @@ be reopened then, and it can be half written. Calling `save()` while any `saveTo
   output uses that version's frames: TDRC becomes TYER+TDAT+TIME, TDOR becomes
   TORY, TIPL/TMCL become IPLS, and UTF-8 text becomes UTF-16. Text those frames
   cannot hold, such as the date `1986-03` or a mood, is
-  [kept in a custom frame](../concepts/taglib-foot-guns.md#mp3-an-id3v23-save-cuts-dates-and-genres-and-drops-mood);
+  [kept in a custom frame](../concepts/differences-from-taglib.md#mp3-an-id3v23-save-cuts-dates-and-genres-and-drops-mood);
   v2.4-only frames that are not text are dropped.
 - `id3v1?: "write" | "keep" | "remove"` — without it, an edit updates the ID3v1
   tag of a file that has one, and none is made. `"write"` writes one, made from
@@ -2612,7 +2612,7 @@ different `totalTracks`, the one that differs from the file wins (the total if
 both do, and `trackNumber` is then in `notStored`), so a `readTags()` result with one field
 changed writes back as intended. Removing the number, as with `track: 0`, also removes a
 total that the file stores with it (MP3, MP4), unless the same update gives `totalTracks`. See
-[TagLib foot-guns](../concepts/taglib-foot-guns.md#track-and-disc-totals-a-number-edit-drops-the-total).
+[Differences from TagLib](../concepts/differences-from-taglib.md#track-and-disc-totals-a-number-edit-drops-the-total).
 
 #### PictureType
 
