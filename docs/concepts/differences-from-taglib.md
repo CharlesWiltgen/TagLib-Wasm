@@ -90,8 +90,8 @@ other parts of the file, the save throws `SAVE_REFUSED` and leaves the file as i
 - ID3v2 in front of the audio (MP3, FLAC, TTA): behind the tag's own frames and padding, but
   inside its stated size, MPEG or AAC frames or the start of another audio file are found.
 - WMA: the header does not end where the audio begins.
-- MP4: the tags, a free part beside them, or what holds them ends behind the part around it,
-  or the `moov` takes in audio.
+- MP4: the tags or a free part beside them end behind the part around them, or the `moov`
+  takes in audio.
 - Matroska: tags, chapters, attachments or an index hold another main part of the file.
 - DSF: the tag stands in front of the end of the audio.
 

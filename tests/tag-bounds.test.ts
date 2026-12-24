@@ -66,6 +66,8 @@ const FRAME_AREA = 14 + 50;
 const MP3 = mpegFrames(40);
 const flac = await readFile(FIXTURE_PATH.flac);
 const tta = await readFile(FIXTURE_PATH.tta);
+/** The same without the ID3v2 tag it starts with. */
+const ttaAudio = tta.subarray(tta.indexOf("TTA1", 0, "latin1"));
 const wma = await readFile(FIXTURE_PATH.wma);
 const mka = await readFile(FIXTURE_PATH.mka);
 const m4a = await readFile(join(DATA, "has-tags.m4a"));
@@ -122,6 +124,24 @@ const DAMAGED: [string, string, Buffer][] = [
     "mp3",
     Buffer.concat([id3v2(50, FRAME_AREA + 2 ** 21), tta]),
   ],
+  // The mark of the audio then stands across the stated end.
+  ...[1, 2, 3].flatMap((over): [string, string, Buffer][] => [
+    [
+      `an ID3v2 tag that takes in ${over} bytes of a FLAC`,
+      "flac",
+      Buffer.concat([id3v2(50, FRAME_AREA + over), flac]),
+    ],
+    [
+      `an ID3v2 tag that takes in ${over} bytes of a TTA`,
+      "tta",
+      Buffer.concat([id3v2(50, FRAME_AREA + over), ttaAudio]),
+    ],
+    [
+      `an ID3v2 tag with other bytes that takes in ${over} bytes of a frame`,
+      "mp3",
+      Buffer.concat([id3v2(0, 14 + 300 + over), Buffer.alloc(300, 7), MP3]),
+    ],
+  ]),
   ...[wmaSize + 4096, wmaSize + 1, wmaSize - 1, 30, 0].map(
     (size): [string, string, Buffer] => [
       `a WMA header of ${size} bytes in place of ${wmaSize}`,
@@ -154,30 +174,39 @@ const DAMAGED: [string, string, Buffer][] = [
 ];
 
 /** Unusual files that are right, or where nothing shows that they are not. */
-const INTACT: [string, string, Buffer, Buffer][] = (
-  [
-    ["zeros behind the tag", [id3v2(50), Buffer.alloc(300), MP3]],
-    ["other bytes behind the tag", [id3v2(50), Buffer.alloc(3000, 7), MP3]],
-    ["audio that starts inside a frame", [id3v2(50), MP3.subarray(5)]],
+const INTACT: [string, string, Buffer, Buffer][] = [
+  // The atoms inside are right, so a save takes in nothing else.
+  ...["udta", "meta"].map((name): [string, string, Buffer, Buffer] => [
+    `an MP4 whose ${name} states too much`,
+    "m4a",
+    atomSize(name, (n) => n + 3000),
+    audioAtom,
+  ]),
+  ...(
     [
-      "audio that starts inside a frame, no padding",
-      [id3v2(0), MP3.subarray(5)],
-    ],
-    ["a tag without padding", [id3v2(0), MP3]],
-    [
-      "other bytes in place of the padding",
-      [id3v2(0, 14 + 300), Buffer.alloc(300, 7), MP3],
-    ],
-    ["two tags", [id3v2(50), id3v2(50), MP3]],
-    ["a tag that took in an older one", [id3v2(0, 14 + 74), id3v2(50), MP3]],
-    ["nothing but a tag", [id3v2(50)]],
-  ] as [string, Buffer[]][]
-).map(([name, parts]) => [
-  name,
-  "mp3",
-  Buffer.concat(parts),
-  parts.length > 1 ? parts.at(-1)! : Buffer.alloc(0),
-]);
+      ["zeros behind the tag", [id3v2(50), Buffer.alloc(300), MP3]],
+      ["other bytes behind the tag", [id3v2(50), Buffer.alloc(3000, 7), MP3]],
+      ["audio that starts inside a frame", [id3v2(50), MP3.subarray(5)]],
+      [
+        "audio that starts inside a frame, no padding",
+        [id3v2(0), MP3.subarray(5)],
+      ],
+      ["a tag without padding", [id3v2(0), MP3]],
+      [
+        "other bytes in place of the padding",
+        [id3v2(0, 14 + 300), Buffer.alloc(300, 7), MP3],
+      ],
+      ["two tags", [id3v2(50), id3v2(50), MP3]],
+      ["a tag that took in an older one", [id3v2(0, 14 + 74), id3v2(50), MP3]],
+      ["nothing but a tag", [id3v2(50)]],
+    ] as [string, Buffer[]][]
+  ).map(([name, parts]): [string, string, Buffer, Buffer] => [
+    name,
+    "mp3",
+    Buffer.concat(parts),
+    parts.length > 1 ? parts.at(-1)! : Buffer.alloc(0),
+  ]),
+];
 
 for (const backend of ["wasi", "emscripten"] as const) {
   const open = async (source: string | Uint8Array) =>

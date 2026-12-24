@@ -7,7 +7,7 @@
  * players find the audio another way.
  *
  * tag_out_of_bounds() is the one check of that, made before anything is written. The tag
- * must end inside what holds it, and must not reach into the audio. Where the bytes do not
+ * must not reach into the audio. Where the bytes do not
  * show that it does, the save goes ahead. state_mp4_sizes() is for an MP4 file whose last
  * atom rightly states 0, "up to the end of the file": TagLib adds what the tag grew by to
  * that 0 (mp4tag.cpp, updateParents()), and the atom then ends too early.
@@ -115,7 +115,10 @@ inline unsigned int id3v2_frames_end(ByteVector raw) {
  */
 inline bool id3v2_tag_takes_audio(TagLib::File* file, offset_t location,
                                   unsigned int stated) {
-    const ByteVector raw = read_at(file, location, stated);
+    // With the bytes behind the stated end that a mark standing across it needs.
+    constexpr unsigned int kAcross = 3;
+    const ByteVector bytes = read_at(file, location, stated + kAcross);
+    const ByteVector raw = bytes.mid(0, stated);
     if (raw.size() <= TagLib::ID3v2::Header::size()) return false;
     const auto skip_zeros = [&raw](unsigned int from) {
         while (from < raw.size() && raw[static_cast<int>(from)] == 0) ++from;
@@ -129,13 +132,13 @@ inline bool id3v2_tag_takes_audio(TagLib::File* file, offset_t location,
         at = skip_zeros(at + older.completeTagSize());
     }
     if (at >= raw.size()) return false;
-    if (audio_mark_stands(raw, at) || frames_stand(file, location + at)) return true;
+    if (audio_mark_stands(bytes, at) || frames_stand(file, location + at)) return true;
     // The longest frame there is: MPEG-2.5 layer II, or AAC, whose size has 13 bits.
     constexpr unsigned int kLongest = 8191;
     const bool isWhole = raw.size() == stated;
     if (isWhole && raw.size() - at > kLongest) at = raw.size() - kLongest;
-    for (; at + 1 < raw.size(); ++at) {
-        const auto second = static_cast<unsigned char>(raw[static_cast<int>(at) + 1]);
+    for (; at < raw.size() && at + 1 < bytes.size(); ++at) {
+        const auto second = static_cast<unsigned char>(bytes[static_cast<int>(at) + 1]);
         if (raw[static_cast<int>(at)] != '\xFF' || (second & 0xE0) != 0xE0) continue;
         if (!frames_stand(file, location + at)) continue;
         const TagLib::MPEG::Header frame(file, location + at, true);
@@ -312,11 +315,13 @@ inline bool is_filled_by_tags(const TagLib::MP4::Atom* ilst) {
     return at == atom_end(ilst);
 }
 
-/** Each atom around the tags of an MP4 file has to end inside the one that holds it. */
+/**
+ * What a save of an MP4 file writes over has to end inside the atom that holds it. A udta
+ * or meta that states too much is harmless: a save changes its size, not what is behind.
+ */
 inline bool mp4_tag_out_of_bounds(TagLib::File* file) {
     const TagLib::MP4::Atoms atoms(file);
     const auto* moov = atoms.find("moov");
-    const auto* udta = atoms.find("moov", "udta");
     const auto* meta = atoms.find("moov", "udta", "meta");
     if (moov == nullptr) return false;
     // These stand beside a moov, never in it.
@@ -326,10 +331,7 @@ inline bool mp4_tag_out_of_bounds(TagLib::File* file) {
                     })) {
         return true;
     }
-    if (udta == nullptr) return false;
-    if (atom_end(udta) > atom_end(moov)) return true;
     if (meta == nullptr) return false;
-    if (atom_end(meta) > atom_end(udta)) return true;
     // The free atom beside the list is written over with it.
     return std::any_of(meta->children().begin(), meta->children().end(),
                        [meta](const TagLib::MP4::Atom* atom) {
