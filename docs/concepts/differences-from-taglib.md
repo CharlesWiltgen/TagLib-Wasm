@@ -433,6 +433,35 @@ without a year move to a `PRIV` then.
 **Tests.** `tests/live-edit-model.test.ts` ("a save as ID3v2.3 reads as before,
 whatever older fields the tag holds").
 
+### ID3v2: a save in another version loses odd credits, days and text
+
+**TagLib.** A save that changes the ID3v2 version, and some that do not, lost
+values that TagLib does not take in:
+
+| The tag holds                                                         | What was lost                             |
+| --------------------------------------------------------------------- | ----------------------------------------- |
+| credits `producer`, `P`, `extra` (no name for `extra`)                | `extra`, in an ID3v2.3 save               |
+| credits `Bass`, no name, `Guitar`, `G`                                | `G`, in an ID3v2.3 save                   |
+| ID3v2.3 year (`TYER`) `2003-05-06` and day (`TDAT`) `0302`            | `0302`                                    |
+| text that cannot be decoded, such as UTF-16 without a byte order mark | the text, where the frame is written anew |
+
+TagLib skips an empty name when it reads a list of credits, so the names behind
+it go to the wrong roles.
+
+**TagLib-Wasm.** A role without a name is read as one, and is written with an empty
+name. In an ID3v2.3 file it can come back in the list of musicians (`TMCL`), as
+every role does that `TIPL` has no property for. A day or time leaves the tag only
+when it became part of the date. A text frame that cannot be decoded shows no value
+and keeps its bytes. In an ID3v2.3 save, one whose frame changes its name or does
+not exist there (`TDRC`, `TIPL`, `TCON`, `TMOO` and the like) goes to a private
+frame, named as in the entry above.
+
+If only one of several values in a text frame cannot be decoded, the frame shows
+the others, and a save that writes it anew still drops that one.
+
+**Tests.** `tests/id3-save-options.test.ts` ("a save in another ID3v2 version keeps
+odd values").
+
 ### ID3v2: a second tag at the start of the file is deleted
 
 This applies to MP3, TrueAudio and FLAC files.

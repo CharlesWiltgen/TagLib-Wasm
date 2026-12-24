@@ -25,7 +25,8 @@
  * credits from the ID3v2.4 frames, and from nothing else. TagLib also writes the
  * TDAT, TIME, TORY and IPLS an ID3v2.4 tag still holds from an older version,
  * and readers join them to the new ones. They are not shown, so they go to a
- * PRIV frame. A TYER is shown, as one more date, and is one.
+ * PRIV frame. A TYER is shown, as one more date, and is one. A frame TagLib
+ * converts whose text cannot be decoded goes to a PRIV frame too (taglib-mfmy.68).
  *
  * What survives a conversion is asked of TagLib (converted), never copied
  * from its rules. The frames it discards that are not text (RVA2, EQU2, ASPI,
@@ -163,16 +164,7 @@ inline StringList kept_in_frame(const KeptFrame& kept, const StringList& values)
 
 /** Join \a tag's \a id frames: TagLib converts only the last of them. */
 inline void join_credits(TagLib::ID3v2::Tag* tag, const char* id) {
-    if (tag->frameList(id).size() < 2) return;
-    StringList pairs;
-    for (const auto* frame : tag->frameList(id)) {
-        const auto* text = dynamic_cast<const TextFrame*>(frame);
-        if (text == nullptr) return;
-        StringList fields = text->fieldList();
-        if (fields.size() % 2 != 0) fields.append(TagLib::String());
-        pairs.append(fields);
-    }
-    set_text_frame(tag, id, pairs);
+    if (tag->frameList(id).size() > 1) set_text_frame(tag, id, text_of(tag, id));
 }
 
 /** The TXXX frames named exactly \a description, without protected ones. */
@@ -213,20 +205,38 @@ inline void join_years(TagLib::ID3v2::Tag* tag) {
     }
 }
 
+/** Keep the content of \a frame, one of \a tag, in a PRIV frame instead. */
+inline void set_apart(TagLib::ID3v2::Tag* tag, TagLib::ID3v2::Frame* frame) {
+    // TagLib does not write a part that the date took in.
+    if (!frame->header()->tagAlterPreservation()) {
+        frame->header()->setVersion(4);
+        auto* kept = new TagLib::ID3v2::PrivateFrame;
+        kept->setOwner(TagLib::String("taglib-wasm:") +
+                       TagLib::String(frame->frameID()));
+        kept->setData(frame->render().mid(frame->headerSize()));
+        tag->addFrame(kept);
+    }
+    tag->removeFrame(frame);
+}
+
 /** Keep the older fields \a ids of \a tag in PRIV frames. */
 inline void set_older_fields_apart(TagLib::ID3v2::Tag* tag,
                                    std::initializer_list<const char*> ids) {
     for (const char* id : ids) {
-        for (auto* frame : tag->frameList(id)) {
-            // TagLib does not write a part that the date took in.
-            if (frame->header()->tagAlterPreservation()) continue;
-            frame->header()->setVersion(4);
-            auto* kept = new TagLib::ID3v2::PrivateFrame;
-            kept->setOwner(TagLib::String("taglib-wasm:") + id);
-            kept->setData(frame->render().mid(frame->headerSize()));
-            tag->addFrame(kept);
-        }
-        tag->removeFrames(id);
+        // A copy: the tag's own list changes.
+        const TagLib::ID3v2::FrameList frames = tag->frameList(id);
+        for (auto* frame : frames) set_apart(tag, frame);
+    }
+}
+
+/**
+ * Keep the \a id frames of \a tag whose text cannot be decoded in PRIV frames:
+ * TagLib converts what it reads of a frame, and leaves these out.
+ */
+inline void set_undecoded_apart(TagLib::ID3v2::Tag* tag, const char* id) {
+    const TagLib::ID3v2::FrameList frames = tag->frameList(id);
+    for (auto* frame : frames) {
+        if (dynamic_cast<TextFrame*>(frame) == nullptr) set_apart(tag, frame);
     }
 }
 
@@ -239,18 +249,25 @@ inline void set_older_fields_apart(TagLib::ID3v2::Tag* tag,
 inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
     using namespace id3v23_text_detail;
     if (tag == nullptr) return;
+    for (const char* id : {"TYER", "TMCL", "TIPL"}) set_undecoded_apart(tag, id);
+    for (const KeptFrame& kept : kKeptFrames) set_undecoded_apart(tag, kept.id);
     join_credits(tag, "TMCL");
     join_credits(tag, "TIPL");
     join_years(tag);
     // TagLib makes these itself.
     set_older_fields_apart(tag, {"TDAT", "TIME", "TORY", "IPLS"});
     for (const KeptFrame& kept : kKeptFrames) {
-        StringList values = text_of(tag, kept.id);
-        if (!has_text(values)) continue;
+        const StringList held = text_of(tag, kept.id);
+        if (!has_text(held)) continue;
+        // One without text, in front of a year, would pass for the year.
+        StringList values;
+        for (const auto& value : held) {
+            if (!value.isEmpty()) values.append(value);
+        }
         if (reads_same(kept.id, kept_in_frame(kept, values), values)) {
             const StringList ready = before_render(kept.id, values);
             // TagLib converts only the last of several frames with one ID.
-            if (ready != values || tag->frameList(kept.id).size() > 1) {
+            if (ready != held || tag->frameList(kept.id).size() > 1) {
                 set_text_frame(tag, kept.id, ready);
             }
             continue;
@@ -261,9 +278,10 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
             values.append(user_values(frame));
             tag->removeFrame(frame);
         }
-        // "Rock", not the "17" a TCON may hold for it.
+        // "Rock", not the "17" a TCON may hold for it. A date is kept as it is
+        // stored: with a "T" in front of its time, which is shown without.
         if (const StringList shown = projected(kept.id, values);
-            shown.size() == values.size() && all_text(shown)) {
+            !kept.yearOnly && shown.size() == values.size() && all_text(shown)) {
             values = shown;
         }
         tag->addFrame(new UserTextFrame(kept.description, values,
@@ -295,7 +313,10 @@ inline void restore_id3v23_text(TagLib::File* file) {
         }
         // A genre of "255" shows in a TXXX and not in a TCON: it stays, unless
         // it would then stand beside a second copy of the other genres.
-        if (!has_text(left) && projected(kept.id, values) != values) continue;
+        if (!kept.yearOnly && !has_text(left) &&
+            projected(kept.id, values) != values) {
+            continue;
+        }
         tag->removeFrame(users.front());
         set_text_frame(tag, kept.id, values);
     }

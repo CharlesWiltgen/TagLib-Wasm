@@ -10,7 +10,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
-import { TagLib } from "../src/taglib.ts";
+import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import type { SaveOptions } from "../src/types/save-options.ts";
 
@@ -507,6 +507,332 @@ describe("an ID3v2.3 save keeps text its own frames cannot hold", () => {
       const lines = (frames: Frames) =>
         new Set(frames.map(([id, text]) => `${id} ${text.replace("\0", "=")}`));
       expect(lines(framesOf(saved))).toStrictEqual(lines(foreign));
+    });
+  }
+});
+
+// What an ID3v2 version has no place for, or TagLib does not read, stayed out of
+// a save in another version (taglib-mfmy.68).
+describe("a save in another ID3v2 version keeps odd values", () => {
+  type Body = string | Uint8Array;
+  type Frames = Array<[id: string, body: Body]>;
+
+  const latin1 = (text: string) => new Uint8Array(Buffer.from(text, "latin1"));
+  const raw = (body: Body) =>
+    typeof body === "string" ? latin1(`\u0003${body}`) : body;
+  /** UTF-16 without the byte order mark it needs. */
+  const unmarked = (text: string) =>
+    Uint8Array.of(1, ...Buffer.from(text, "utf16le"));
+  const MARK_ONLY = Uint8Array.of(1, 0xff, 0xfe);
+
+  function tagged(major: 2 | 3 | 4, frames: Frames): Uint8Array {
+    const body = Buffer.concat(
+      frames.map(([id, content]) => {
+        const value = raw(content);
+        // Sizes under 128 are the same in every version.
+        const size = [0, 0, 0, value.length].slice(major === 2 ? 1 : 0);
+        const flags = major === 2 ? [] : [0, 0];
+        return Buffer.concat([
+          latin1(id),
+          Uint8Array.of(...size, ...flags),
+          value,
+        ]);
+      }),
+    );
+    const size = [21, 14, 7, 0].map((shift) => (body.length >> shift) & 0x7f);
+    const head = Uint8Array.of(0x49, 0x44, 0x33, major, 0, 0, ...size);
+    return new Uint8Array(Buffer.concat([head, body, audio]));
+  }
+
+  let audio: Uint8Array;
+  beforeAll(async () => {
+    const source = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+    const size =
+      (source[6] << 21) | (source[7] << 14) | (source[8] << 7) | source[9];
+    audio = source.subarray(10 + size);
+  });
+
+  async function saveAs(
+    backend: Backend,
+    source: Uint8Array,
+    options?: SaveOptions,
+    edit: (file: AudioFile) => void = () => {},
+  ): Promise<Uint8Array> {
+    const file = await taglibs[backend].open(source.slice());
+    try {
+      edit(file);
+      expect(file.save(options)).toStrictEqual(true);
+      return file.getFileBuffer();
+    } finally {
+      file.dispose();
+    }
+  }
+
+  async function read<T>(
+    backend: Backend,
+    bytes: Uint8Array,
+    of: (file: AudioFile) => T,
+  ): Promise<T> {
+    const file = await taglibs[backend].open(bytes.slice());
+    try {
+      return of(file);
+    } finally {
+      file.dispose();
+    }
+  }
+
+  /** The roles and names of a file's credits, by the frame that holds them. */
+  const credits = (file: AudioFile) =>
+    Object.fromEntries(
+      ["TIPL", "TMCL"].flatMap((id) =>
+        file.getId3v2Frames(id).map(({ data }) => {
+          const wide = data[0] === 1;
+          const text = new TextDecoder(wide ? "utf-16le" : "latin1", {
+            ignoreBOM: true,
+          }).decode(data.subarray(1));
+          return [id, text.replaceAll("\uFEFF", "").split("\0")];
+        }),
+      ),
+    );
+
+  const holds = (bytes: Uint8Array, part: Uint8Array) =>
+    Buffer.from(bytes).includes(Buffer.from(part));
+
+  for (const backend of BACKENDS) {
+    it(`[${backend}] a credit without a name is kept`, async () => {
+      const cases: Array<
+        [2 | 3 | 4, string, string, Record<string, string[]>]
+      > = [
+        [
+          4,
+          "TIPL",
+          "producer\0P\0extra",
+          { TIPL: ["producer", "P"], TMCL: ["extra", ""] },
+        ],
+        [4, "TMCL", "Guitar\0G\0extra", { TMCL: ["Guitar", "G", "extra", ""] }],
+        [2, "IPL", "extra", { TMCL: ["extra", ""] }],
+        [3, "IPLS", "Bass\0\0Guitar\0G", { TMCL: ["Bass", "", "Guitar", "G"] }],
+      ];
+      for (const [major, id, list, want] of cases) {
+        const source = tagged(major, [[id, list]]);
+        let bytes = source;
+        for (const id3v2Version of [3, 3, 4, 4, 3] as const) {
+          bytes = await saveAs(backend, bytes, { id3v2Version }, (file) =>
+            file.tag().setTitle(`As ${id3v2Version}`),
+          );
+          expect(
+            await read(backend, bytes, credits),
+            `${JSON.stringify(list)} as ID3v2.${id3v2Version}`,
+          ).toStrictEqual(want);
+        }
+      }
+    });
+
+    it(`[${backend}] a credit without a role hides no other`, async () => {
+      const lists: Frames[] = [
+        [["TIPL", "\0X\0producer\0P"]],
+        [["TMCL", MARK_ONLY]],
+      ];
+      for (const others of lists) {
+        const source = tagged(4, [["TMCL", "Guitar\0G"], ...others]);
+        for (const path of [[3], [3, 4], [4, 3, 4]] as const) {
+          let bytes = source;
+          for (const id3v2Version of path) {
+            bytes = await saveAs(backend, bytes, { id3v2Version });
+          }
+          expect(
+            await read(backend, bytes, (f) =>
+              f.getProperty("PERFORMER:GUITAR"),
+            ),
+            `as ${path.join()}`,
+          ).toStrictEqual(["G"]);
+        }
+      }
+    });
+
+    it(`[${backend}] a date with a time keeps its text behind one that is no year`, async () => {
+      const source = tagged(4, [["TDRC", "192\x002009-06-22T20:07"]]);
+      let bytes = source;
+      for (const id3v2Version of [3, 4, 3, 4] as const) {
+        bytes = await saveAs(backend, bytes, { id3v2Version });
+        expect(
+          await read(backend, bytes, (f) => f.getProperty("date")),
+        ).toStrictEqual(["192", "2009-06-22 20:07"]);
+      }
+      expect(holds(bytes, latin1("2009-06-22T20:07"))).toBe(true);
+    });
+
+    it(`[${backend}] a name stays with its role behind one without`, async () => {
+      const source = tagged(3, [["IPLS", "Bass\0\0Guitar\0G"]]);
+      const shown = (file: AudioFile) => file.getProperty("PERFORMER:GUITAR");
+      expect([
+        await read(backend, source, shown),
+        await read(
+          backend,
+          await saveAs(backend, source, { id3v2Version: 4 }),
+          shown,
+        ),
+      ]).toStrictEqual([["G"], ["G"]]);
+    });
+
+    it(`[${backend}] text that cannot be decoded keeps its bytes`, async () => {
+      const lost: string[] = [];
+      for (const [major, ids] of [
+        [2, ["TYE", "TOR", "IPL", "TCO", "TT2"]],
+        [3, ["TYER", "TORY", "IPLS", "TCON", "TIT2"]],
+        [
+          4,
+          [
+            "TDRC",
+            "TYER",
+            "TDOR",
+            "TORY",
+            "TIPL",
+            "TMCL",
+            "TCON",
+            "TMOO",
+          ].concat("TDRL", "TIT2"),
+        ],
+      ] as const) {
+        for (const id of ids) {
+          for (const body of [unmarked("1999"), latin1("\x03\xff\xfd99")]) {
+            const beside: Frames = major === 4 ? [["TDRC", "2003"]] : [];
+            const source = tagged(major, [...beside, [id, body]]);
+            for (const path of [[3], [4], [3, 4], [4, 3], [3, 4, 3]] as const) {
+              let bytes = source;
+              for (const id3v2Version of path) {
+                bytes = await saveAs(backend, bytes, { id3v2Version });
+              }
+              const date = await read(backend, bytes, (f) =>
+                f.getProperty("date"),
+              );
+              const same = major !== 4 || String(date) === "2003";
+              if (!holds(bytes, body) || !same) {
+                lost.push(
+                  `v2.${major} ${id} as ${path.join()}: ${body.join()}, ${String(date)}`,
+                );
+              }
+            }
+          }
+        }
+      }
+      expect(lost).toStrictEqual([]);
+    });
+
+    it(`[${backend}] an edit replaces text that cannot be decoded`, async () => {
+      const body = unmarked("Old");
+      const source = tagged(4, [["TIT2", body]]);
+      for (const id3v2Version of [3, 4] as const) {
+        const bytes = await saveAs(backend, source, { id3v2Version }, (file) =>
+          file.tag().setTitle("New"),
+        );
+        expect([
+          await read(backend, bytes, (f) => [
+            f.tag().title,
+            f.getId3v2Frames("TIT2").length,
+          ]),
+          holds(bytes, body),
+        ]).toStrictEqual([["New", 1], false]);
+      }
+    });
+
+    it(`[${backend}] a day beside a year that states its own is kept`, async () => {
+      const cases: Array<[Frames, string[], string[]]> = [
+        [
+          [
+            ["TYER", "2003-05-06"],
+            ["TDAT", "0302"],
+          ],
+          ["2003-05-06"],
+          ["0302"],
+        ],
+        [
+          [
+            ["TYER", "2003-05-06T10:20"],
+            ["TDAT", "0302"],
+            ["TIME", "1530"],
+          ],
+          ["2003-05-06 10:20"],
+          ["0302", "1530"],
+        ],
+        // Two days in one frame: the date takes in the first.
+        [
+          [
+            ["TYER", "2003"],
+            ["TDAT", "0605\x000302"],
+          ],
+          ["2003-05-06"],
+          ["0605\x000302"],
+        ],
+        // The date takes these in.
+        [
+          [
+            ["TYER", "2003"],
+            ["TDAT", "0605"],
+            ["TIME", "1020"],
+          ],
+          ["2003-05-06 10:20"],
+          [],
+        ],
+      ];
+      for (const [frames, date, days] of cases) {
+        const older = frames.map(([id, body]): [string, Body] => [
+          id.replace("TYER", "TYE").slice(0, 3),
+          body,
+        ]);
+        for (const source of [tagged(3, frames), tagged(2, older)]) {
+          for (const path of [
+            [undefined],
+            [4],
+            [3],
+            [4, 3],
+            [3, 4, 3],
+          ] as const) {
+            let bytes = source;
+            for (const id3v2Version of path) {
+              bytes = await saveAs(
+                backend,
+                bytes,
+                id3v2Version && { id3v2Version },
+                (file) => file.tag().setTitle(`As ${id3v2Version}`),
+              );
+            }
+            // The day and time that ID3v2.3 writes for the date are not beside it.
+            const own = new Set(["0605", "1020"]);
+            const kept = await read(backend, bytes, (file) => [
+              file.getProperty("date"),
+              ["TDAT", "TIME", "PRIV"]
+                .flatMap((id) => file.getId3v2Frames(id))
+                .map(({ data }) =>
+                  Buffer.from(data)
+                    .toString("latin1")
+                    .replace(/^taglib-wasm:....\0/, "")
+                    .slice(1),
+                )
+                .filter((text) => !own.has(text.replace(/[\0\xff\xfe]/g, ""))),
+            ]);
+            expect(
+              kept,
+              `v2.${source[3]} ${JSON.stringify(frames)} as ${path.join()}`,
+            ).toStrictEqual([date, days]);
+          }
+        }
+      }
+    });
+
+    it(`[${backend}] a date without text leaves the year in its own frame`, async () => {
+      for (const id of ["TDRC", "TYER"]) {
+        const source = tagged(4, [
+          [id, MARK_ONLY],
+          ["TDRC", "1999"],
+        ]);
+        const bytes = await saveAs(backend, source, { id3v2Version: 3 });
+        expect([
+          holds(bytes, latin1("TYER")),
+          holds(bytes, latin1("TXXX")),
+          await read(backend, bytes, (f) => f.getProperty("date")),
+        ]).toStrictEqual([true, false, ["1999"]]);
+      }
     });
   }
 });

@@ -186,7 +186,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it("creates a separate valid TIPL frame when the existing one has an odd field count", async () => {
+  it("adds a role to a TIPL frame whose last role has no name", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER"]),
     ]);
@@ -204,18 +204,9 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
       const reopened = await taglib.open(saved);
       try {
         const frames = frameBodies(reopened, "TIPL");
-        expect(
-          frames,
-          `${backend}: original odd frame plus new frame`,
-        ).toHaveLength(2);
-        expect(
-          frameFields(frames[0]),
-          `${backend}: odd frame preserved verbatim`,
-        ).toStrictEqual(["PRODUCER", "Alice", "ENGINEER"]);
-        expect(
-          pairs(frameFields(frames[1])),
-          `${backend}: valid ARRANGER frame`,
-        ).toStrictEqual([["ARRANGER", "Carol"]]);
+        expect(frames.map(frameFields), backend).toStrictEqual([
+          ["PRODUCER", "Alice", "ENGINEER", "", "ARRANGER", "Carol"],
+        ]);
         expect(
           reopened.getProperty("ARRANGER"),
           `${backend}: ARRANGER reads back`,
@@ -267,7 +258,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
     }
   });
 
-  it("replaces a role in an odd-length TIPL frame with a new readable frame", async () => {
+  it("replaces a role in a TIPL frame whose last role has no name", async () => {
     const seed = await mp3With([
       fieldsFrame("TIPL", ["PRODUCER", "Alice", "ENGINEER"]),
     ]);
@@ -285,15 +276,9 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
       const reopened = await taglib.open(saved);
       try {
         const frames = frameBodies(reopened, "TIPL");
-        expect(frames, `${backend}: odd frame plus new frame`).toHaveLength(2);
-        expect(
-          frameFields(frames[0]),
-          `${backend}: odd frame untouched`,
-        ).toStrictEqual(["PRODUCER", "Alice", "ENGINEER"]);
-        expect(
-          pairs(frameFields(frames[1])),
-          `${backend}: readable replacement pair`,
-        ).toStrictEqual([["PRODUCER", "Carol"]]);
+        expect(frames.map(frameFields), backend).toStrictEqual([
+          ["PRODUCER", "Carol", "ENGINEER", ""],
+        ]);
         expect(
           reopened.getProperty("PRODUCER"),
           `${backend}: replacement reads via the property API`,
@@ -347,8 +332,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
   });
 
   it("replaces an instrument in an unprojectable TMCL frame with a new readable frame", async () => {
-    // TagLib drops empty chunks when parsing fields, so a frame with an empty
-    // instrument parses as the three-field odd frame below and is unreadable.
+    // TagLib shows none of a list in which an instrument is empty.
     const seed = await mp3With([
       fieldsFrame("TMCL", ["Guitar", "Alice", "", "Bob"]),
     ]);
@@ -370,7 +354,7 @@ describe("ID3v2 TIPL/TMCL pair edits", () => {
         expect(
           frameFields(frames[0]),
           `${backend}: unprojectable frame untouched`,
-        ).toStrictEqual(["Guitar", "Alice", "Bob"]);
+        ).toStrictEqual(["Guitar", "Alice", "", "Bob"]);
         expect(
           pairs(frameFields(frames[1])),
           `${backend}: readable replacement pair`,
