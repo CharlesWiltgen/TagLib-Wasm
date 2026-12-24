@@ -25,10 +25,6 @@ demonstrate core functionality:
 
 - **[browser/](https://github.com/CharlesWiltgen/TagLib-Wasm/tree/main/examples/browser)** -
   Browser-specific implementations
-- **[embind-example.ts](https://github.com/CharlesWiltgen/TagLib-Wasm/blob/main/examples/browser/embind-example.ts)** -
-  Direct usage of the Embind-based low-level API. Browser-only: it fetches its
-  fixture with a relative URL, so serve the repository rather than opening the
-  script from the filesystem
 - **[top-level scripts](https://github.com/CharlesWiltgen/TagLib-Wasm/tree/main/examples)** -
   Standalone scripts over the repository source (`batch-performance.ts`,
   `folder-operations.ts`, `partial-loading.ts`), run with `deno run`

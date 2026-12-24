@@ -173,7 +173,8 @@ instead of loading entire files into memory. :::
 
 All runtimes use the same memory management approach:
 
-- Emscripten's `allocate()` for JS/Wasm data transfer
+- Data goes to and from Wasm through memory that is taken first; an
+  `OUT_OF_MEMORY` error says when there is none
 - Automatic garbage collection for JavaScript objects
 - Use `using` statements for automatic C++ object disposal (or `dispose()` as
   fallback)

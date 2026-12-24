@@ -4,8 +4,7 @@
  * The parsed TagLib file object is the state. Every read calls a TagLib
  * accessor and every write calls a TagLib setter; save calls File::save().
  * There is no metadata snapshot, no diff and no write protocol: a handle is
- * one live TagLib::FileRef, reached by an integer id on WASI and owned by the
- * Embind object on Emscripten.
+ * one live TagLib::FileRef, reached by an integer id.
  *
  * Map-shaped values (the property map, a picture list, an atom-edit log) still
  * cross the C ABI as MessagePack because a C function cannot hand JS an
@@ -25,6 +24,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <vector>
 
 namespace TagLib {
 class File;
@@ -43,7 +43,7 @@ class LiveFile {
 public:
     /** Parse the bytes into a live file object (taglib_select.h selection). */
     static std::unique_ptr<LiveFile> openBuffer(
-        std::span<const char> bytes, const char* filenameHint = nullptr);
+        std::vector<char>&& bytes, const char* filenameHint = nullptr);
     /**
      * Parse a partial file: head at offset 0, tail at its real file offsets,
      * and the true total length over an opaque read-only gap.
@@ -60,7 +60,7 @@ public:
      * running selection: a partial save's replay must keep the class its
      * window chose, whatever the full bytes would select (slice 1b).
      */
-    static std::unique_ptr<LiveFile> openBufferAs(std::span<const char> bytes,
+    static std::unique_ptr<LiveFile> openBufferAs(std::vector<char>&& bytes,
                                                   tl_format format);
     /** openWindow with an established native class (a settle, slice 1b). */
     static std::unique_ptr<LiveFile> openWindowAs(std::span<const char> head,

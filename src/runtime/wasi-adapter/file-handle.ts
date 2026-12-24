@@ -1,4 +1,4 @@
-/** Live WASI FileHandle: one parsed TagLib file per handle. */
+/** The FileHandle of both backends: one parsed TagLib file per handle. */
 
 import type {
   HeldMetadata,

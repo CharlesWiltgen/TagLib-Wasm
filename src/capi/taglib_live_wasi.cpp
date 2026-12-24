@@ -1,5 +1,9 @@
 /**
- * @fileoverview WASI exports for the live handle.
+ * @fileoverview The functions that JavaScript calls, the same ones in both backends.
+ *
+ * Arguments and results are numbers and places in memory that the caller took itself
+ * and saw to be there. Nothing here hands text or objects to JavaScript, so no memory
+ * is taken that nobody checks (taglib-mfmy.137).
  *
  * A handle table over taglib_live::LiveFile. Scalar verbs cross as plain
  * strings; values that a C ABI cannot express (a property map, a picture list,
@@ -13,6 +17,8 @@
 
 #include "core/taglib_core.h"
 
+#include <taglib.h>
+
 #include <cmath>
 #include <cstdint>
 #include <cstdlib>
@@ -20,6 +26,7 @@
 #include <exception>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 extern "C" void tl_set_error(tl_error_code code, const char* message);
@@ -27,6 +34,17 @@ extern "C" void tl_set_error(tl_error_code code, const char* message);
 namespace {
 
 std::vector<std::unique_ptr<taglib_live::LiveFile>> g_liveHandles;
+
+/** The bytes that tl_live_input() made room for, until an open takes them over. */
+std::vector<char> g_input;
+
+/** The bytes of a file to open: g_input itself, or a copy of any others. */
+std::vector<char> takeInput(const uint8_t* buf, size_t len) {
+    std::vector<char> input = std::exchange(g_input, {});
+    const auto* bytes = reinterpret_cast<const char*>(buf);
+    if (input.data() == bytes && input.size() == len) return input;
+    return std::vector<char>(bytes, bytes + len);
+}
 
 int storeHandle(std::unique_ptr<taglib_live::LiveFile> file) {
     if (file == nullptr) return 0;
@@ -86,14 +104,27 @@ taglib_live::SaveOptions saveOptions(int version, int id3v1Mode) {
 
 extern "C" {
 
+/**
+ * Room for a file of \a len bytes, which the next open from memory takes over: a copy
+ * would need the memory twice. Null where there is none, as from tl_malloc(); a vector
+ * says so with std::length_error from 2 GiB on.
+ */
+uint8_t* tl_live_input(size_t len) {
+    try {
+        g_input = std::vector<char>();
+        g_input.resize(len);
+        return reinterpret_cast<uint8_t*>(g_input.data());
+    } catch (const std::exception&) {
+        return nullptr;
+    }
+}
+
 int tl_live_open_buffer(const uint8_t* buf, size_t len, const char* filename) {
     taglib_wasm::reset_selection_ambiguity();
     if (buf == nullptr || len == 0)
         return failOpen(TL_ERROR_NOT_AUDIO);
     try {
-        auto file = taglib_live::LiveFile::openBuffer(
-            std::span<const char>(reinterpret_cast<const char*>(buf), len),
-            filename);
+        auto file = taglib_live::LiveFile::openBuffer(takeInput(buf, len), filename);
         if (file == nullptr) return failOpen(TL_ERROR_NOT_AUDIO);
         return storeHandle(std::move(file));
     } catch (const std::exception& error) {
@@ -103,15 +134,13 @@ int tl_live_open_buffer(const uint8_t* buf, size_t len, const char* filename) {
 
 int tl_live_open_buffer_like(const uint8_t* buf, size_t len, int like) {
     taglib_wasm::reset_selection_ambiguity();
-    const auto* established = liveHandle(like);
-    if (established == nullptr)
-        return failOpen(TL_ERROR_DEAD_HANDLE);
-    if (buf == nullptr || len == 0)
-        return failOpen(TL_ERROR_NOT_AUDIO);
     try {
-        auto file = taglib_live::LiveFile::openBufferAs(
-            std::span<const char>(reinterpret_cast<const char*>(buf), len),
-            established->format());
+        // First of all, so that a refusal gives the room back.
+        std::vector<char> input = takeInput(buf, len);
+        const auto* established = liveHandle(like);
+        if (established == nullptr) return failOpen(TL_ERROR_DEAD_HANDLE);
+        auto file = taglib_live::LiveFile::openBufferAs(std::move(input),
+                                                        established->format());
         if (file == nullptr) return failOpen(TL_ERROR_NOT_AUDIO);
         return storeHandle(std::move(file));
     } catch (const std::exception& error) {
@@ -252,6 +281,14 @@ int tl_set_property_spellings(const uint8_t* data, size_t len) {
     return rc == TL_SUCCESS ? 0 : fail(rc, "malformed spellings table");
 }
 
+/** The version of TagLib, such as "2.3.1". */
+const char* tl_version() {
+    static const std::string version = std::to_string(TAGLIB_MAJOR_VERSION) + "." +
+                                       std::to_string(TAGLIB_MINOR_VERSION) + "." +
+                                       std::to_string(TAGLIB_PATCH_VERSION);
+    return version.c_str();
+}
+
 /** The extensions of the files that TagLib opens, in small letters, one space between. */
 const char* tl_file_extensions() {
     static const std::string extensions =
@@ -336,16 +373,26 @@ int tl_live_holds(int handle, const char* what) {
     const auto* file = liveHandle(handle);
     if (file == nullptr || !file->isValid()) return fail(TL_ERROR_DEAD_HANDLE);
     if (what == nullptr) return fail(TL_ERROR_INTERNAL, "no name of what to hold");
-    return file->holds(what) ? 1 : 0;
+    try {
+        return file->holds(what) ? 1 : 0;
+    } catch (const std::exception& error) {
+        return fail(taglib_wasm::exception_code(error, TL_ERROR_INTERNAL));
+    }
 }
 
 uint8_t* tl_live_strip_id3(int handle, int stripV1, int stripV2, size_t* outSize) {
     auto* file = liveHandle(handle);
     if (file == nullptr) return failRead(TL_ERROR_DEAD_HANDLE);
     if (outSize == nullptr) return failRead(TL_ERROR_INTERNAL, "no place for the size");
-    uint8_t* out = nullptr;
-    const tl_error_code rc = file->stripId3Tags(stripV1 != 0, stripV2 != 0, &out, outSize);
-    return rc == TL_SUCCESS ? out : failRead(rc, "the tags could not be removed");
+    try {
+        uint8_t* out = nullptr;
+        const tl_error_code rc =
+            file->stripId3Tags(stripV1 != 0, stripV2 != 0, &out, outSize);
+        return rc == TL_SUCCESS ? out : failRead(rc, "the tags could not be removed");
+    } catch (const std::exception& error) {
+        return failRead(taglib_wasm::exception_code(error, TL_ERROR_INTERNAL),
+                        "the removal threw");
+    }
 }
 
 int tl_live_save(int handle, int version, int id3v1Mode) {

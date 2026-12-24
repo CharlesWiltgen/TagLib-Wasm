@@ -1,5 +1,5 @@
 /**
- * Handle state and lifecycle for the live WASI FileHandle.
+ * Handle state and lifecycle for the live FileHandle.
  *
  * The source of truth is the parsed TagLib file inside the module (the
  * `live` handle id). `tagData` is a read projection cache — generated from

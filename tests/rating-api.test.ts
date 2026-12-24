@@ -1,6 +1,6 @@
 /**
  * @fileoverview Tests for Rating API integration
- * Uses buffer mode (Emscripten) to test the Embind bindings
+ * Uses buffer mode (Emscripten)
  */
 
 import { describe, expect, it } from "vite-plus/test";

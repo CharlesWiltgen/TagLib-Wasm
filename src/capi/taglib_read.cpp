@@ -20,6 +20,7 @@
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
 #include "core/taglib_core.h"
+#include "core/taglib_msgpack_safe.h"
 
 #include <audioproperties.h>
 #include <tag.h>
@@ -213,11 +214,11 @@ static tl_error_code encode_file_to_msgpack(TagLib::File* file,
     encode_id3_strip(&writer, file);
 
     mpack_finish_map(&writer);
-    if (mpack_writer_error(&writer) != mpack_ok) {
-        mpack_writer_destroy(&writer);
-        return TL_ERROR_INTERNAL;
+    if (const tl_error_code rc =
+            taglib_wasm::msgpack_writer_code(mpack_writer_destroy(&writer));
+        rc != TL_SUCCESS) {
+        return rc;
     }
-    mpack_writer_destroy(&writer);
     *out_buf = reinterpret_cast<uint8_t*>(data);
     *out_size = size;
     return TL_SUCCESS;

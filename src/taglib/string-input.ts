@@ -1,10 +1,8 @@
 /**
  * Shared string-input policy for the public write boundary.
  *
- * WASI encodes JS strings with TextEncoder (unpaired surrogates become U+FFFD)
- * while Embind's generated UTF-8 writer emits invalid UTF-8 that TagLib's
- * checked conversion clears — so an ill-formed UTF-16 string must be rejected
- * once, before either binding sees a mutation.
+ * TextEncoder makes U+FFFD of an unpaired surrogate, so an ill-formed UTF-16
+ * string must be rejected once, before the C++ code sees a mutation.
  *
  * An embedded NUL is rejected here too: TagLib ends or splits text at it in
  * every format, and a picture, SYLT or POPM string holding one shifts the data

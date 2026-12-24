@@ -1,7 +1,5 @@
 /**
- * The public error of each native error code (ADR-011). Both backends raise a failure of
- * the C++ code here: the WASI adapter from a returned code, the Emscripten adapter from
- * the `nativeCode` of a thrown error.
+ * The public error of each code that the C++ code gives (ADR-011).
  */
 
 import {

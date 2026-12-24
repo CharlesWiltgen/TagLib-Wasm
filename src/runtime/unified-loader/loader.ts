@@ -71,8 +71,7 @@ async function createUnifiedModule(
     });
   } else {
     const emscriptenModule = module as TagLibModule;
-    return {
-      ...emscriptenModule,
+    return Object.assign(emscriptenModule, {
       runtime,
       isWasi: false,
       isEmscripten: true,
@@ -80,9 +79,9 @@ async function createUnifiedModule(
         initTime,
         wasmType: "emscripten" as const,
         environment: runtime.environment,
-        memoryUsage: emscriptenModule.HEAP8?.buffer.byteLength,
+        memoryUsage: emscriptenModule.HEAP8.buffer.byteLength,
       }),
-    };
+    });
   }
 }
 

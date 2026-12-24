@@ -11,9 +11,6 @@
 extern "C" {
 #endif
 
-// API version
-#define TAGLIB_WASM_API_VERSION 3
-
 // Error codes, each with one meaning; src/runtime/native-error.ts has the public
 // error of each (ADR-011).
 typedef enum {
@@ -74,10 +71,8 @@ const char* tl_get_last_error(void);
 int tl_get_last_error_code(void);
 void tl_clear_error(void);
 
-// Version and capability detection
+// Version
 const char* tl_version(void);
-int tl_api_version(void);
-bool tl_has_capability(const char* capability);
 
 #ifdef __cplusplus
 }

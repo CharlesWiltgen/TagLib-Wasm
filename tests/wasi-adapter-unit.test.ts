@@ -72,59 +72,6 @@ describe("WasiToTagLibAdapter", () => {
     expect(calls).toStrictEqual([1024]);
   });
 
-  it("should implement realloc by allocating, copying, and freeing", () => {
-    const mock = createMockWasiModule();
-    const actions: string[] = [];
-    mock.malloc = (size: number) => {
-      actions.push(`malloc(${size})`);
-      return 2048;
-    };
-    mock.free = (ptr: number) => {
-      actions.push(`free(${ptr})`);
-    };
-
-    const adapter = new WasiToTagLibAdapter(mock);
-    const newPtr = adapter._realloc(1024, 128);
-    expect(newPtr).toStrictEqual(2048);
-    expect(actions.includes("malloc(128)")).toStrictEqual(true);
-    expect(actions.includes("free(1024)")).toStrictEqual(true);
-  });
-
-  it("should convert C string to JS string", () => {
-    const mock = createMockWasiModule();
-    const text = "Hello World";
-    const encoded = new TextEncoder().encode(text);
-    new Uint8Array(mock.memory.buffer).set(encoded, 100);
-    new Uint8Array(mock.memory.buffer)[100 + encoded.length] = 0;
-
-    const adapter = new WasiToTagLibAdapter(mock);
-    expect(adapter.UTF8ToString(100)).toStrictEqual("Hello World");
-  });
-
-  it("should return empty string for null pointer", () => {
-    const adapter = new WasiToTagLibAdapter(createMockWasiModule());
-    expect(adapter.UTF8ToString(0)).toStrictEqual("");
-  });
-
-  it("should write JS string to C memory", () => {
-    const mock = createMockWasiModule();
-    const adapter = new WasiToTagLibAdapter(mock);
-    const ptr = 200;
-    const len = adapter.stringToUTF8("Hi", ptr, 10);
-
-    const heap = new Uint8Array(mock.memory.buffer);
-    expect(len).toStrictEqual(2);
-    expect(heap[ptr]).toStrictEqual(72); // 'H'
-    expect(heap[ptr + 1]).toStrictEqual(105); // 'i'
-    expect(heap[ptr + 2]).toStrictEqual(0); // null terminator
-  });
-
-  it("should calculate UTF-8 byte length", () => {
-    const adapter = new WasiToTagLibAdapter(createMockWasiModule());
-    expect(adapter.lengthBytesUTF8("hello")).toStrictEqual(5);
-    expect(adapter.lengthBytesUTF8("")).toStrictEqual(0);
-  });
-
   it("should create file handle", () => {
     const mock = createMockWasiModule();
     const adapter = new WasiToTagLibAdapter(mock);
@@ -137,19 +84,6 @@ describe("WasiToTagLibAdapter", () => {
     mock.tl_version = () => "2.1.0";
     const adapter = new WasiToTagLibAdapter(mock);
     expect(adapter.version()).toStrictEqual("2.1.0");
-  });
-
-  it("should throw for unsupported Emscripten functions", () => {
-    const adapter = new WasiToTagLibAdapter(createMockWasiModule());
-
-    expect(() => adapter.addFunction(() => {})).toThrow();
-    expect(() => adapter.removeFunction(0)).toThrow();
-    expect(() => {
-      adapter.cwrap("fn", null, []);
-    }).toThrow();
-    expect(() => {
-      adapter.ccall("fn", null, [], []);
-    }).toThrow();
   });
 
   it("should throw when constructing FileHandle directly", () => {
@@ -898,6 +832,7 @@ function createMockWasiModule(): WasiModule {
     tl_get_last_error_code: () => 0,
     tl_get_last_error: () => 0,
     takeSystemError: () => undefined,
+    tl_live_input: (len: number) => mock.malloc(len),
     tl_live_open_buffer: (bufPtr: number, len: number) => {
       const buffer = new Uint8Array(memory.buffer).slice(bufPtr, bufPtr + len);
       const id = nextHandle++;

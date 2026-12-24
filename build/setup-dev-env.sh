@@ -310,7 +310,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 echo ""
 echo "Next steps:"
 echo ""
-echo "1. Build browser (Embind Wasm):"
+echo "1. Build browser (Emscripten Wasm):"
 echo -e "   ${CYAN}./build/build-wasm.sh${NC}"
 echo ""
 echo "2. Build WASI:"

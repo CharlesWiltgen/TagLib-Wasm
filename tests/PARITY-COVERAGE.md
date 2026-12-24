@@ -1,9 +1,9 @@
 # Cross-Backend Parity Coverage
 
-taglib-wasm ships **two Wasm backends** — **Emscripten** (Embind, stateful
-imperative method calls on a C++ `FileHandle`) and **WASI** (a live handle over
-the parsed TagLib file, reached through MessagePack argument verbs). Any
-feature can drift between them in subtle ways, and such drift is only caught by
+taglib-wasm ships **two Wasm backends**, **Emscripten** and **WASI**. Since
+`taglib-mfmy.137` both are built from the same C++ sources and share the handle in
+`src/runtime/wasi-adapter/`; they differ in compiler, memory limit, and how they reach
+files. Any feature can drift between them, and such drift is only caught by
 tests that exercise BOTH backends through the same scenario (e.g. `taglib-y91`,
 `taglib-nc5`, the `bitrateMode`-in-`properties()` leak).
 

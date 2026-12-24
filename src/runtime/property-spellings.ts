@@ -5,43 +5,25 @@
  * (src/capi/taglib_property_spellings.h).
  */
 
-import type { TagLibModule } from "../wasm.ts";
 import type { WasiModule } from "./wasi-adapter/types.ts";
 import { PROPERTY_SPELLINGS } from "../constants/properties.ts";
 import { taglibError } from "../errors/base.ts";
 import { encodeMessagePack } from "../msgpack/encoder.ts";
 import { WasmArena } from "./wasi-memory.ts";
 
-function spellingsTable(): Uint8Array {
-  return encodeMessagePack(Object.values(PROPERTY_SPELLINGS));
-}
-
-function assertTaken(taken: boolean, backend: string): void {
-  if (taken) return;
-  throw taglibError(
-    "INITIALIZATION",
-    `The Wasm file of the ${backend} backend is of another version of TagLib-Wasm`,
-    {},
-    { operation: "initialize" },
-  );
-}
-
-/** Set up a module made by the Emscripten factory, and return it. */
-export function withPropertySpellings(module: TagLibModule): TagLibModule {
-  assertTaken(
-    module.setPropertySpellings?.(spellingsTable()) === true,
-    "Emscripten",
-  );
-  return module;
-}
-
-/** Set up a WASI module, and return it. */
-export function withWasiPropertySpellings<T extends WasiModule>(wasi: T): T {
+/** Set up a module that was just loaded, and return it. */
+export function withPropertySpellings<T extends WasiModule>(wasi: T): T {
   using arena = new WasmArena(wasi);
-  const table = arena.allocBuffer(spellingsTable());
-  assertTaken(
-    wasi.tl_set_property_spellings(table.ptr, table.size) === 0,
-    "WASI",
+  const table = arena.allocBuffer(
+    encodeMessagePack(Object.values(PROPERTY_SPELLINGS)),
   );
+  if (wasi.tl_set_property_spellings(table.ptr, table.size) !== 0) {
+    throw taglibError(
+      "INITIALIZATION",
+      "The Wasm file is of another version of TagLib-Wasm",
+      {},
+      { operation: "initialize" },
+    );
+  }
   return wasi;
 }

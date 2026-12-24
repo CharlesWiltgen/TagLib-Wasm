@@ -25,12 +25,25 @@ const { factory } = vi.hoisted(() => ({
 // absolute module so no Emscripten build is required for this contract test.
 vi.mock("../build/taglib-wrapper.js", () => ({ default: factory }));
 
-const setPropertySpellings = vi.fn<(table: Uint8Array) => boolean>();
+const setPropertySpellings = vi.fn<(table: Uint8Array) => number>();
 
-/** What the factory resolves to: the one call the loader makes on it. */
+/** What the factory resolves to: a module that takes the spellings, and does nothing else. */
 function loadedModule() {
-  setPropertySpellings.mockReset().mockReturnValue(true);
-  return { setPropertySpellings };
+  setPropertySpellings.mockReset().mockReturnValue(0);
+  const wasmMemory = new WebAssembly.Memory({ initial: 1 });
+  const functions: Record<string, unknown> = {
+    wasmMemory,
+    _tl_malloc: () => 1024,
+    _tl_set_property_spellings: (at: number, size: number) =>
+      setPropertySpellings(
+        new Uint8Array(wasmMemory.buffer).slice(at, at + size),
+      ),
+  };
+  // The factory is awaited, so it must not seem to be a promise.
+  return new Proxy(functions, {
+    get: (target, name: string) =>
+      target[name] ?? (name.startsWith("_tl_") ? () => 0 : undefined),
+  });
 }
 
 describe("browser module loader", () => {

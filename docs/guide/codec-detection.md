@@ -184,8 +184,7 @@ if (props) {
 
 ## Next Steps
 
-- [Implementation Guide](/advanced/implementation) — why the two backends can
-  answer differently: Embind reads the buffer directly, while the WASI C shim
-  serializes a MessagePack snapshot
+- [Implementation Guide](/advanced/implementation) — how the two backends are
+  built from the same code
 - [Runtime Compatibility](/concepts/runtime-compatibility) — which backend each
   platform gets, and how to force one with `forceWasmType`

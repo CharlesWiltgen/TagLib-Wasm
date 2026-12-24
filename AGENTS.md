@@ -895,13 +895,21 @@ Auto-selected at runtime. Both wrap TagLib 2.3.2 C++ via a C boundary layer, plu
 fixes from TagLib that are not in a release yet: Matroska sizes (#1469), offsets of MP4
 fragments (#1510) and terminated MP4 user data (#1511).
 
-Key files: `build/taglib_embind.cpp` (Emscripten), `src/capi/taglib_read.cpp` +
-`src/capi/taglib_write.cpp` (WASI halves, shared `taglib_shim_common.cpp`),
-`src/capi/core/taglib_boundary.c` (C boundary), `src/taglib.ts` (core TS API).
+Both are built from the same C++ sources and export the same `tl_*` functions; the
+lists of both are in `build/build-wasi.sh`, and `build/build-wasm.sh` reads them there.
+The names inside `taglib-web.wasm` are new in each build, so
+`scripts/pair-wasm-with-glue.mjs` makes it and `taglib-wrapper.js` refuse the files of any
+other build: always commit the two together.
+
+Key files: `src/capi/taglib_live_wasi.cpp` (the `tl_*` functions),
+`src/capi/taglib_read.cpp` + `src/capi/taglib_write.cpp` (reads and writes, shared
+`taglib_shim_common.cpp`), `src/runtime/guest-functions.ts` (those functions as
+TypeScript calls them), `src/runtime/wasi-adapter/` (the file handle of both
+backends), `src/taglib.ts` (core TS API).
 
 Dependencies are git submodules: `lib/taglib`, `lib/mpack`. (The C
 `lib/msgpack` submodule was removed with the orphan Emscripten C-API path;
-the WASI backend speaks MessagePack through `lib/mpack`, and the
+the C++ code speaks MessagePack through `lib/mpack`, and the
 TS side has an encoder/decoder pair in `src/msgpack/` built on the
 `@msgpack/msgpack` runtime dependency — its one runtime dependency.)
 
@@ -910,14 +918,17 @@ TS side has an encoder/decoder pair in `src/msgpack/` built on the
 Both backends keep **one live parsed TagLib object** as the state — there is no
 write snapshot and no diff. Reads call TagLib accessors on the live object;
 writes call TagLib setters on the same object; a save asks TagLib to save it.
-The WASI adapter caches the decoded read projection (`tagData` /
+The file handle caches the decoded read projection (`tagData` /
 `rawProperties`) so repeated reads avoid re-encoding; every write invalidates
 that cache, and it is never sent back as write state.
 
-- **Emscripten**: the handle is an Embind object owning the parsed file over an
-  in-memory `VectorStream`.
-- **WASI**: the handle is an integer id into `src/capi/taglib_live.cpp` —
-  `tl_live_open_buffer` parses an in-memory `VectorStream`; `tl_live_open_path`
+- **Every value crosses as bytes in memory that was taken first**: through `WasmArena`
+  or `tl_live_input`, which raise `OUT_OF_MEMORY` when there is none. Never bind a
+  function with Embind: it does not check the memory for a string, and writes over the
+  other open files when there is none (taglib-mfmy.137, `tests/full-memory.test.ts`).
+- **Both backends**: the handle is an integer id into `src/capi/taglib_live.cpp`.
+  `tl_live_open_buffer` parses an in-memory `VectorStream`.
+- **WASI only**: `tl_live_open_path`
   parses an `OverlayStream` (`src/capi/core/overlay_stream.h`): the file is read
   where it is, and what TagLib writes is held in memory as pieces between the
   ranges of the file. A save renders into those pieces. The handle stays bound

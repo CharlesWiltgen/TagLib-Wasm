@@ -16,7 +16,7 @@ runs:
         path: |
           build/taglib-web.wasm
           build/taglib-wrapper.js
-        key: ${{ runner.os }}-emscripten-files-${{ hashFiles('.github/actions/build-emscripten/action.yml', 'build/build-wasm.sh', 'build/taglib_embind.cpp', 'scripts/fix-deno-compat.js', 'scripts/taglib-cxx20/**', 'src/capi/**', 'lib/taglib/**', 'lib/mpack/**') }}
+        key: ${{ runner.os }}-emscripten-files-${{ hashFiles('.github/actions/build-emscripten/action.yml', 'build/build-wasm.sh', 'build/build-wasi.sh', 'scripts/fix-deno-compat.js', 'scripts/pair-wasm-with-glue.mjs', 'scripts/taglib-cxx20/**', 'src/capi/**', 'lib/taglib/**', 'lib/mpack/**') }}
 
     - name: Install Emscripten
       if: steps.built.outputs.cache-hit != 'true'

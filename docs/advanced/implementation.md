@@ -6,28 +6,28 @@ Technical details about the TagLib-Wasm architecture.
 
 TagLib-Wasm has a dual-backend architecture:
 
-| Layer            | Emscripten (browser)                        | WASI (server)                                         |
-| ---------------- | ------------------------------------------- | ----------------------------------------------------- |
-| **C++ bindings** | Embind — direct JS ↔ C++ object access      | C shim — FileRef with MessagePack serialization       |
-| **I/O model**    | Buffer: entire file loaded into Wasm memory | Seek-based: reads only headers/tags via WASI syscalls |
-| **Binary**       | `taglib-web.wasm` (1.0 MB)                  | `taglib-wasi.wasm` (1.2 MB)                           |
-| **Selection**    | Auto for browsers, Workers                  | Auto for Node.js, Bun, Deno                           |
+| Layer            | Emscripten (browser)                            | WASI (server)                                         |
+| ---------------- | ----------------------------------------------- | ----------------------------------------------------- |
+| **C++ bindings** | C shim — FileRef with MessagePack serialization | The same                                              |
+| **I/O model**    | Buffer: entire file loaded into Wasm memory     | Seek-based: reads only headers/tags via WASI syscalls |
+| **Binary**       | `taglib-web.wasm` (1.0 MB)                      | `taglib-wasi.wasm` (1.2 MB)                           |
+| **Selection**    | Auto for browsers, Workers                      | Auto for Node.js, Bun, Deno                           |
 
 A unified loader (`src/runtime/unified-loader.ts`) auto-selects the backend
 based on runtime detection. Users can override with `forceWasmType: "emscripten" | "wasi"`.
 
 ## Emscripten Backend
 
-Used in browsers and as a fallback. Embind exposes TagLib's C++ classes
-directly to JavaScript:
+Used in browsers and as a fallback. It is built from the same C++ sources as the
+WASI backend, exports the same functions, and is driven by the same TypeScript.
+It has no files, so it opens bytes only:
 
 ```
-Audio buffer (JS) → Wasm memory → FileRef(IOStream*) → TagLib → JSON result
+Audio buffer (JS) → Wasm memory → FileRef(IOStream*) → TagLib → MessagePack result
 ```
 
 - Entire file copied into Wasm linear memory
-- Embind provides automatic C++ ↔ JS type conversion
-- FileRef with ByteVectorStream for in-memory processing
+- FileRef with an in-memory stream
 
 ## WASI Backend
 

@@ -283,9 +283,12 @@ const LOADER_REDIRECT = {
   to: "src/runtime/module-loader-browser.ts",
 };
 
-/** Modules a browser entry must never reach (the WASI/filesystem tree). */
+/**
+ * Modules a browser entry must never reach: the file system and the WASI host. Both backends
+ * share src/runtime/wasi-adapter/.
+ */
 const NODE_ONLY_MODULES =
-  /^(?:src\/file-utils\/|src\/folder-api\/(?:directory-walker|file-processors|folder-operations|scan-for-albums|scan-operations)\.ts|src\/runtime\/(?:module-loader|wasi-fs-node|wasi-host-loader)\.ts|src\/runtime\/unified-loader\/|src\/runtime\/wasi-adapter\/)/;
+  /^(?:src\/file-utils\/|src\/folder-api\/(?:directory-walker|file-processors|folder-operations|scan-for-albums|scan-operations)\.ts|src\/runtime\/(?:module-loader|wasi-fs-node|wasi-host-loader)\.ts|src\/runtime\/unified-loader\/)/;
 
 interface RuntimeGraph {
   modules: string[];

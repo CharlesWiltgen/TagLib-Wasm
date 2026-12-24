@@ -56,8 +56,7 @@ export function getAudioProperties(
       : {}),
     // isEncrypted: include it only when the parse reports true, or default it
     // for the two formats whose contract carries the flag; an explicit false
-    // from any other format stays absent — the exact evaluation the
-    // Emscripten adapter performs (taglib-rcz).
+    // from any other format stays absent (taglib-rcz).
     ...encryptionEntries(d.isEncrypted, containerFormat),
     ...(formatVersion > 0 ? { formatVersion } : {}),
     ...(typeof bitrateMode === "string" && isBitrateMode(bitrateMode)

@@ -1,7 +1,7 @@
 /**
  * @fileoverview One canonical native file-type projection for both bindings.
  *
- * Both the Embind handle and the WASI live projection report the file type of
+ * The live projection reports the file type of
  * the established TagLib file object through this routine, so the backends
  * cannot drift in their declared FileType spelling (including the MPEG/ADTS
  * distinction). `native_format` is the same fact as the internal tl_format

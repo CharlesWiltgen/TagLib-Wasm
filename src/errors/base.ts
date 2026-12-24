@@ -17,7 +17,7 @@ import {
  * describe all of them identically. Measured 2026-09-18 (taglib-uat8):
  * `getFormat()` answers every member on both backends, but on Emscripten
  * `audioProperties().containerFormat` / `.codec` still report `"unknown"` for
- * the formats the embind sniffer cannot place (APE, DSF, DSDIFF, MPC, SHN,
+ * the formats the format sniffer cannot place (APE, DSF, DSDIFF, MPC, SHN,
  * MOD, S3M, IT, XM); their tags and the rest of their properties load.
  */
 export const SUPPORTED_FORMATS = [

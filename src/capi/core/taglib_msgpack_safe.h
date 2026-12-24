@@ -15,10 +15,18 @@
 
 #include <mpack/mpack.h>
 
+#include "taglib_core.h"
+
 namespace taglib_wasm {
 
 // Matches the TypeScript encoder's maxDepth so a valid snapshot always fits.
 inline constexpr unsigned kMaxMsgpackDepth = 32;
+
+/*! The code of a writer that ended with \a error. */
+inline tl_error_code msgpack_writer_code(mpack_error_t error) {
+    if (error == mpack_ok) return TL_SUCCESS;
+    return error == mpack_error_memory ? TL_ERROR_OUT_OF_MEMORY : TL_ERROR_INTERNAL;
+}
 
 /*! True when the reader has at least \a len bytes left in its input buffer. */
 inline bool msgpack_has_remaining(mpack_reader_t* reader, size_t len) {

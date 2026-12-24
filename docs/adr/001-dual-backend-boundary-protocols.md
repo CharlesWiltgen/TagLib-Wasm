@@ -3,14 +3,15 @@
 - **Status:** Superseded — 2026-12-14. Historical record of the retired
   declarative WASI snapshot protocol.
 - **Current architecture:** Both backends hold one live parsed TagLib file as
-  the state. Emscripten keeps its Embind handle; WASI keeps an integer handle
+  the state: an integer handle
   in `src/capi/taglib_live.cpp` (`LiveFile` over `FileRef`) whose reads project
   the live object on demand and whose writes call TagLib setters immediately.
   MessagePack encodes complex live-verb arguments (`encodeMessagePack`) and also transports the read projection returned by
   `tl_live_get_state`; it is not a stored file-state snapshot.
   See "The backend state model" in `AGENTS.md`,
   `src/runtime/wasi-adapter/file-handle.ts`, and
-  `build/taglib_embind.cpp`.
+  `src/capi/taglib_live_wasi.cpp`. Embind was removed on 2026-12-24: it does not
+  check the memory it takes for a string.
 - **Original status:** Accepted (Option A) — 2026-06-03, on resolution of
   `taglib-g0f`
 - **Date:** 2026-05-14 (proposed) · 2026-06-03 (accepted) · 2026-12-14

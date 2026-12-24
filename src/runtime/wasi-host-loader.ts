@@ -5,7 +5,8 @@
  * implementations, enabling efficient seek-based file I/O.
  */
 
-import { withWasiPropertySpellings } from "./property-spellings.ts";
+import { guestFunctions } from "./guest-functions.ts";
+import { withPropertySpellings } from "./property-spellings.ts";
 import {
   createWasiImports,
   type WasiHostConfig,
@@ -13,8 +14,7 @@ import {
 } from "./wasi-host.ts";
 import type { FileSystemProvider } from "./wasi-fs-provider.ts";
 import type { WasiModule } from "./wasi-adapter/types.ts";
-import { taglibError } from "../errors/base.ts";
-import { startupError, unexpectedError } from "../errors/unexpected-error.ts";
+import { startupError } from "../errors/unexpected-error.ts";
 import { fileUrlToPath, hostPathForPreopens } from "../utils/path.ts";
 import { isDeno } from "./detector.ts";
 
@@ -120,7 +120,7 @@ async function startWasiHost(
     importObject,
     memoryProxy,
   );
-  return withWasiPropertySpellings(
+  return withPropertySpellings(
     createWasiModuleFromInstance(instance, memory, wasiImports, preopens),
   );
 }
@@ -141,98 +141,18 @@ async function loadWasmBinary(
   return fs.readFile(path);
 }
 
-/** Read a NUL-terminated string from guest memory at `ptr`. */
-function readCString(memory: WebAssembly.Memory, ptr: number): string {
-  if (!ptr) return "";
-  const u8 = new Uint8Array(memory.buffer);
-  let end = ptr;
-  while (end < u8.length && u8[end] !== 0) end++;
-  return new TextDecoder().decode(u8.slice(ptr, end));
-}
-
-/** The functions of the module that the adapter calls by their own name. */
-const GUEST_FUNCTIONS = [
-  "tl_api_version",
-  "tl_get_last_error",
-  "tl_get_last_error_code",
-  "tl_clear_error",
-  "tl_set_property_spellings",
-  "tl_live_open_buffer",
-  "tl_live_open_buffer_like",
-  "tl_live_open_window",
-  "tl_live_open_window_like",
-  "tl_live_open_path",
-  "tl_live_content_size",
-  "tl_live_copy_content",
-  "tl_live_content_ranges",
-  "tl_live_settle_source",
-  "tl_live_is_valid",
-  "tl_live_invalidate",
-  "tl_live_is_mp4",
-  "tl_live_dispose",
-  "tl_live_handle_count",
-  "tl_live_get_state",
-  "tl_live_apply_write",
-  "tl_live_set_properties",
-  "tl_live_set_pictures",
-  "tl_live_get_id3v2_frames",
-  "tl_live_holds",
-  "tl_live_strip_id3",
-  "tl_live_save",
-  "tl_live_buffer_size",
-  "tl_live_buffer_ptr",
-] as const satisfies readonly (keyof WasiModule)[];
-
-type GuestFunctions = Pick<WasiModule, (typeof GUEST_FUNCTIONS)[number]>;
-
-/**
- * The function `name` of the module. What it throws is a trap, or an exception that the C++
- * code did not catch: this is the one place that makes our error of it.
- */
-function guestFunction(
-  exports: WebAssembly.Exports,
-  name: string,
-): (...args: number[]) => number {
-  const call = exports[name];
-  if (typeof call !== "function") {
-    throw taglibError(
-      "INITIALIZATION",
-      `The Wasm file has no function ${name}, so it is of another version of TagLib-Wasm`,
-      {},
-      { operation: "initialize" },
-    );
-  }
-  return (...args) => {
-    try {
-      return (call as (...args: number[]) => number)(...args);
-    } catch (error) {
-      throw unexpectedError(error, name);
-    }
-  };
-}
-
 function createWasiModuleFromInstance(
   instance: WebAssembly.Instance,
   memory: WebAssembly.Memory,
   wasiImports: WasiImportDisposable,
   preopens: Record<string, string>,
 ): WasiModule & Disposable {
-  const exports = instance.exports;
-  const version = guestFunction(exports, "tl_version");
-  const extensions = guestFunction(exports, "tl_file_extensions");
   return {
-    ...(Object.fromEntries(
-      GUEST_FUNCTIONS.map((name) => [name, guestFunction(exports, name)]),
-    ) as unknown as GuestFunctions),
-    tl_version: () => readCString(memory, version()),
-    tl_file_extensions: () => readCString(memory, extensions()),
-    malloc: guestFunction(exports, "tl_malloc"),
-    free: guestFunction(exports, "tl_free"),
+    ...guestFunctions(memory, (name) => instance.exports[name]),
     resetOpenedFileTrace: () => wasiImports.resetOpenedFileTrace(),
     takeOpenedFileIdentities: () => wasiImports.takeOpenedFileIdentities(),
     takeSystemError: () => wasiImports.takeSystemError(),
     hostPathFor: (wasiPath) => hostPathForPreopens(wasiPath, preopens),
-    memory,
     [Symbol.dispose]: () => wasiImports[Symbol.dispose](),
   };
 }

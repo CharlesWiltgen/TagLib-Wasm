@@ -178,7 +178,8 @@ export const ERROR_CATALOG: Readonly<Record<TagLibErrorCode, CatalogEntry>> = {
   INITIALIZATION: {
     category: "runtime",
     summary: "The TagLib Wasm module could not be started",
-    remedy: "Check that the Wasm file can be loaded",
+    remedy:
+      "Check that the Wasm file can be loaded, and that it is from the same build of the package as the JavaScript",
   },
   ENVIRONMENT: {
     category: "runtime",

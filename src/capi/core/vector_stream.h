@@ -7,9 +7,7 @@
  * detach(), the stream must deep-copy the entire file buffer.
  *
  * VectorStream::read() constructs ByteVectors from raw pointers instead,
- * producing independent copies of only the small metadata blocks. Extracted
- * from build/taglib_embind.cpp so both backends use the same stream
- * (taglib-d3c).
+ * producing independent copies of only the small metadata blocks (taglib-d3c).
  */
 #pragma once
 

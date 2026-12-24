@@ -1,8 +1,6 @@
 // Error handling for TagLib-Wasm - Pure C-style state to avoid std::string EH symbols
 #include "taglib_core.h"
 #include <array>
-#include <string.h>
-#include <stdlib.h>
 
 // Simple C error state (no thread_local, no std::string).
 // These are mutable by design; Sonar S5421 is not applicable.
@@ -41,47 +39,6 @@ int tl_get_last_error_code(void) {
 void tl_clear_error(void) {
     g_last_error_code = TL_SUCCESS;
     g_last_error_message[0] = '\0';
-}
-
-// Version information — returns the TagLib version string
-const char* tl_version(void) {
-    #ifdef TAGLIB_VERSION
-        return TAGLIB_VERSION;
-    #else
-        return "unknown";
-    #endif
-}
-
-// API version
-int tl_api_version(void) {
-    return TAGLIB_WASM_API_VERSION;
-}
-
-// Capability detection - Pure C implementation
-bool tl_has_capability(const char* capability) {
-    if (!capability) return false;
-
-    static const std::array<const char*, 25> CAPABILITIES = {{
-        "msgpack", "json", "streaming", "memory-pool",
-        "format-mp3", "format-flac", "format-m4a", "format-ogg",
-        "format-wav", "format-ape", "format-wavpack", "format-opus",
-        "format-aiff", "format-asf", "format-dsf", "format-dsdiff",
-        "format-mpc", "format-tta", "format-shorten", "format-mod",
-        "format-s3m", "format-it", "format-xm", "format-speex",
-        "format-ogg-flac",
-    }};
-    for (const char* supported : CAPABILITIES) {
-        if (strcmp(capability, supported) == 0) return true;
-    }
-    if (strcmp(capability, "wasi") == 0) {
-        #ifdef __wasi__
-        return true;
-        #else
-        return false;
-        #endif
-    }
-
-    return false;
 }
 
 } // extern "C"

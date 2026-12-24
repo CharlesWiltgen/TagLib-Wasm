@@ -10,11 +10,7 @@ import { isTagLibError, TagLibError } from "../src/errors.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { FIXTURE_PATH, twoFormats } from "./shared-fixtures.ts";
-import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
-import {
-  type EmbindFileHandle,
-  wrapEmbindHandle,
-} from "../src/taglib/embind-adapter.ts";
+import { cppOf } from "./wasi-test-helpers.ts";
 
 const BACKENDS = ["wasi", "emscripten"] as const;
 
@@ -311,21 +307,15 @@ describe("a trap of the Wasm module", () => {
   };
   const expected = { code: "INTERNAL", trapped: true };
 
-  it("[wasi] is INTERNAL, with the trap as its cause", async () => {
-    using wasi = await loadWasiHost({ wasmPath: "build/taglib-wasi.wasm" });
-    expect(
-      await trap(() => wasi.tl_live_open_buffer(0xfffffff0, 4096, 0)),
-    ).toStrictEqual(expected);
-  });
-
-  it("[emscripten] is INTERNAL, with the trap as its cause", async () => {
-    const handle = wrapEmbindHandle({
-      getFormat() {
-        throw new WebAssembly.RuntimeError("unreachable");
-      },
-    } as unknown as EmbindFileHandle);
-    expect(await trap(() => handle.getFormat())).toStrictEqual(expected);
-  });
+  it.each(BACKENDS)(
+    "[%s] is INTERNAL, with the trap as its cause",
+    async (type) => {
+      const cpp = cppOf(await TagLib.initialize({ forceWasmType: type }));
+      expect(
+        await trap(() => cpp.tl_live_open_buffer(0xfffffff0, 4096, 0)),
+      ).toStrictEqual(expected);
+    },
+  );
 });
 
 describe("a TagLib object that JavaScript makes itself", () => {

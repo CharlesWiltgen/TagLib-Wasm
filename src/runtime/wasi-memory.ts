@@ -34,8 +34,16 @@ export const heapViews = (mem: WasmMemoryLike) => ({
   dv: new DataView(mem.buffer),
 });
 
-export function outOfMemory(size: number): TagLibError {
+function outOfMemory(size: number): TagLibError {
   return taglibError("OUT_OF_MEMORY", `No room for ${size} bytes`, {});
+}
+
+/** The place of `size` bytes that `take` made room for, which gives 0 where it could not. */
+export function takeRoom(size: number, take: (size: number) => number): number {
+  // Wasm would take a larger number modulo 2 ** 32.
+  const ptr = size < 2 ** 32 ? take(size) : 0;
+  if (ptr === 0) throw outOfMemory(size);
+  return ptr;
 }
 
 /**
@@ -49,10 +57,7 @@ export class WasmAlloc {
 
   constructor(wasm: WasmExports, size: number) {
     this.#wasm = wasm;
-    this.#ptr = wasm.malloc(size);
-    if (this.#ptr === 0) {
-      throw outOfMemory(size);
-    }
+    this.#ptr = takeRoom(size, (bytes) => wasm.malloc(bytes));
     this.#size = size;
   }
 

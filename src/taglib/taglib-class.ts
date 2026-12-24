@@ -344,13 +344,7 @@ export class TagLib {
   }
 
   private taglibVersion(): string {
-    if (this.module.getVersion) {
-      return this.module.getVersion();
-    }
-    if (this.module.version) {
-      return this.module.version();
-    }
-    return "unknown";
+    return this.module.version?.() ?? "unknown";
   }
 }
 

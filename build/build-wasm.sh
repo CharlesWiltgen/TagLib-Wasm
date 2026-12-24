@@ -71,14 +71,21 @@ emmake make -j$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)
 echo "📋 Installing TagLib..."
 emmake make install
 
-echo "🌐 Creating Wasm bindings with Embind..."
+echo "🔗 Compiling Wasm module..."
 
-# Use the Embind wrapper
-cp "$BUILD_DIR/taglib_embind.cpp" "$BUILD_DIR/taglib_wasm.cpp"
+# The C++ sources and the functions that JavaScript calls are those of the WASI build,
+# which has the lists.
+WASI_BUILD="$BUILD_DIR/build-wasi.sh"
+CAPI_SOURCES=()
+while IFS= read -r src; do
+  CAPI_SOURCES+=("$PROJECT_ROOT/src/capi/$src")
+done < <(sed -nE 's|^ +"\$SRC_DIR/([^"]+\.cpp)".*|\1|p' "$WASI_BUILD")
+EXPORTS="$(sed -nE 's|^ +-Wl,--export=(tl_[a-z0-9_]+) .*|_\1|p' "$WASI_BUILD" | paste -sd, -)"
+if [ "${#CAPI_SOURCES[@]}" -eq 0 ] || [ -z "$EXPORTS" ]; then
+  echo "❌ Could not read the sources and exports from $WASI_BUILD"
+  exit 1
+fi
 
-echo "🔗 Compiling Wasm module with Embind..."
-
-# Compile the Wasm module with Embind.
 # -I"$TAGLIB_DIR/taglib" (last, so installed headers win everywhere else) makes
 # internal TagLib headers reachable.
 # DEFAULT_TO_CXX: Emscripten >= 6.0.4 tightened the C++ runtime default for
@@ -93,13 +100,9 @@ echo "🔗 Compiling Wasm module with Embind..."
 # imported WebAssembly.Module, which workerd allows where runtime compilation
 # does not.
 #
-# DYNAMIC_EXECUTION=0: Embind otherwise builds method invokers with
-# `new Function`, and workerd also rejects code generation from strings. The
-# fallback invoker in libembind.js keeps the same API without eval.
-# The metadata read helpers serialize through mpack, so the Emscripten build
-# links the same C MessagePack library the WASI build does. The C sources are
-# compiled separately: emcc rejects the C++ standard flag on a C translation
-# unit.
+# DYNAMIC_EXECUTION=0: workerd also rejects code generation from strings.
+# The C sources are compiled separately: emcc rejects the C++ standard flag on a
+# C translation unit.
 MPACK_EMBUILD="$BUILD_DIR/mpack-emscripten"
 mkdir -p "$MPACK_EMBUILD"
 for mpack_src in mpack-common mpack-expect mpack-node mpack-platform \
@@ -108,26 +111,23 @@ for mpack_src in mpack-common mpack-expect mpack-node mpack-platform \
     -I"$PROJECT_ROOT/lib/mpack/src" -O3 \
     -o "$MPACK_EMBUILD/$mpack_src.o"
 done
+emcc -c "$PROJECT_ROOT/src/capi/taglib_boundary.c" -O3 \
+  -o "$MPACK_EMBUILD/taglib_boundary.o"
 
-emcc "$BUILD_DIR/taglib_wasm.cpp" \
-  "$PROJECT_ROOT/src/capi/formats/taglib_lame.cpp" \
-  "$PROJECT_ROOT/src/capi/taglib_audio_props.cpp" \
-  "$PROJECT_ROOT/src/capi/taglib_file_type.cpp" \
-  "$PROJECT_ROOT/src/capi/taglib_shim_common.cpp" \
-  "$PROJECT_ROOT/src/capi/taglib_select.cpp" \
+emcc "${CAPI_SOURCES[@]}" \
+  "$MPACK_EMBUILD/taglib_boundary.o" \
   "$MPACK_EMBUILD/mpack-common.o" \
   "$MPACK_EMBUILD/mpack-expect.o" \
   "$MPACK_EMBUILD/mpack-node.o" \
   "$MPACK_EMBUILD/mpack-platform.o" \
   "$MPACK_EMBUILD/mpack-reader.o" \
   "$MPACK_EMBUILD/mpack-writer.o" \
-  -I"$PROJECT_ROOT/src/capi/formats" \
+  -I"$PROJECT_ROOT/src/capi" \
   -I"$PROJECT_ROOT/lib/mpack/src" \
   -I"$CMAKE_BUILD_DIR/install/include" \
   -I"$CMAKE_BUILD_DIR/install/include/taglib" \
   -I"$TAGLIB_DIR/taglib" \
   "$CMAKE_BUILD_DIR/install/lib/libtag.a" \
-  "$CMAKE_BUILD_DIR/install/lib/libtag_c.a" \
   -o "$OUTPUT_DIR/taglib-wrapper.js" \
   -s WASM=1 \
   -s MODULARIZE=1 \
@@ -135,7 +135,8 @@ emcc "$BUILD_DIR/taglib_wasm.cpp" \
   -s EXPORT_NAME="createTagLibModule" \
   -s ALLOW_MEMORY_GROWTH=1 \
   -s MAXIMUM_MEMORY=4GB \
-  -s EXPORTED_RUNTIME_METHODS='["getValue", "setValue", "UTF8ToString", "stringToUTF8", "lengthBytesUTF8"]' \
+  -s EXPORTED_FUNCTIONS="$EXPORTS" \
+  -s EXPORTED_RUNTIME_METHODS=wasmMemory \
   -s NO_FILESYSTEM=1 \
   -s INCOMING_MODULE_JS_API=wasmBinary,locateFile,instantiateWasm \
   -s ENVIRONMENT='web,worker,node' \
@@ -146,11 +147,15 @@ emcc "$BUILD_DIR/taglib_wasm.cpp" \
   -s DYNAMIC_EXECUTION=0 \
   -fwasm-exceptions \
   -frtti \
-  -lembind \
   -sUSE_ZLIB=1 \
   --no-entry \
   -std=c++20 \
   -O3
+
+# Name the .wasm and its glue after this build, so that neither accepts another's.
+echo "🔗 Pairing the Wasm file with its glue..."
+node "$PROJECT_ROOT/scripts/pair-wasm-with-glue.mjs" \
+  "$OUTPUT_DIR/taglib-wrapper.wasm" "$OUTPUT_DIR/taglib-wrapper.js"
 
 # Apply the Deno compatibility patches (deno-environment-detection,
 # node-module-loading, deno-file-reading, wasm-instantiation-checks, and the
@@ -169,7 +174,7 @@ sed -i.bak 's/taglib-wrapper\.wasm/taglib-web.wasm/g' "$OUTPUT_DIR/taglib-wrappe
 rm "$OUTPUT_DIR/taglib-wrapper.js.bak"
 
 # ── Build-time consistency guard (do NOT remove) ──────────────────────────
-# Validates that the freshly-built wasm's (minified) import MODULE name matches
+# Validates that the freshly-built wasm's import MODULE name matches
 # the glue's import-object key, so a build-time skew (e.g. a stray wasm-opt) that
 # desyncs them can't ship.
 WASM_DIS="${BINARYEN_ROOT:+$BINARYEN_ROOT/bin/wasm-dis}"
@@ -177,8 +182,8 @@ WASM_DIS="${BINARYEN_ROOT:+$BINARYEN_ROOT/bin/wasm-dis}"
 WASM_IMPORT_MODULE="$("$WASM_DIS" "$OUTPUT_DIR/taglib-web.wasm" 2>/dev/null \
   | grep -m1 -oE '\(import "[^"]+"' | sed 's/(import "//; s/"$//')"
 # Match the first import-object key.
-GLUE_IMPORT_KEY="$(grep -oE 'var imports=\{[A-Za-z_]+:wasmImports' "$OUTPUT_DIR/taglib-wrapper.js" \
-  | grep -m1 -oE '\{[A-Za-z_]+:' | tr -d '{:')"
+GLUE_IMPORT_KEY="$(grep -oE 'var imports=\{[A-Za-z0-9_]+:wasmImports' "$OUTPUT_DIR/taglib-wrapper.js" \
+  | grep -m1 -oE '\{[A-Za-z0-9_]+:' | tr -d '{:')"
 if [ -z "$WASM_IMPORT_MODULE" ] || [ -z "$GLUE_IMPORT_KEY" ]; then
   echo "❌ Build guard: could not extract import module names" \
        "(wasm='$WASM_IMPORT_MODULE' glue='$GLUE_IMPORT_KEY')"
@@ -200,6 +205,5 @@ echo "   - $OUTPUT_DIR/taglib-web.wasm"
 
 # Clean up temporary files
 rm -rf "$CMAKE_BUILD_DIR"
-rm -f "$BUILD_DIR/taglib_wasm.cpp"
 
 echo "🎉 Build finished successfully!"

@@ -162,9 +162,9 @@ entry base to the repo root and nests everything under `dist/src/`.
 
 ### Key Files
 
-- `build/taglib_embind.cpp` - Emscripten C++ wrapper using Embind
-- `src/capi/taglib_read.cpp` / `src/capi/taglib_write.cpp` - WASI C++ shim halves (shared `taglib_shim_common.cpp`)
-- `src/capi/core/taglib_boundary.c` - Pure C WASI exports
+- `src/capi/taglib_live_wasi.cpp` - The functions that TypeScript calls, in both backends
+- `src/capi/taglib_read.cpp` / `src/capi/taglib_write.cpp` - C++ shim halves (shared `taglib_shim_common.cpp`)
+- `src/capi/core/taglib_boundary.c` - Pure C exports
 - `src/taglib.ts` - Core TypeScript API
 - `src/simple.ts` - Simple API entry point
 - `tests/index.test.ts` - Main test suite
@@ -326,12 +326,13 @@ chore: update TagLib to v2.1.1
 
 The project has two Wasm backends:
 
-| Backend    | Script                           | Used by           | C++ entry point                                 |
-| ---------- | -------------------------------- | ----------------- | ----------------------------------------------- |
-| Emscripten | `pnpm run build:wasm:emscripten` | Browsers, Workers | `build/taglib_embind.cpp`                       |
-| WASI       | `pnpm run build:wasm:wasi`       | Deno, Node.js     | `src/capi/taglib_read.cpp` + `taglib_write.cpp` |
+| Backend    | Script                           | Used by           |
+| ---------- | -------------------------------- | ----------------- |
+| Emscripten | `pnpm run build:wasm:emscripten` | Browsers, Workers |
+| WASI       | `pnpm run build:wasm:wasi`       | Deno, Node.js     |
 
-After C++ changes, rebuild the affected backend and test thoroughly.
+Both compile the sources in `src/capi/` that `build/build-wasi.sh` lists. After C++
+changes, rebuild both and test thoroughly.
 
 ### C++ Guidelines
 

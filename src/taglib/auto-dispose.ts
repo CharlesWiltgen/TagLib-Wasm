@@ -5,8 +5,7 @@ import type { FileHandle } from "../wasm.ts";
  *
  * The Full API requires an explicit dispose() — via `using` or a finally
  * block — but nothing enforces it, and a forgotten wrapper leaks the native
- * FileHandle for the life of the process (the Wasm C++ object on Emscripten,
- * file buffers on WASI). tuneup's engine worker hit exactly this in its write
+ * FileHandle for the life of the process. tuneup's engine worker hit exactly this in its write
  * path.
  *
  * The registry releases the FileHandle when the wrapper becomes unreachable
@@ -15,10 +14,9 @@ import type { FileHandle } from "../wasm.ts";
  * an explicit release.
  *
  * Safety: the finalizer only ever fires when the wrapper is garbage, so a live
- * wrapper can never observe a destroyed handle. destroy() is idempotent on
- * both backends (WasiFileHandle nulls fields and sets `destroyed`; the Embind
- * binding resets unique_ptrs), so even a double-destroy via the open()-failure
- * path plus a later finalizer run is harmless.
+ * wrapper can never observe a destroyed handle. destroy() is idempotent, so even
+ * a double-destroy via the open()-failure path plus a later finalizer run is
+ * harmless.
  */
 // Cloudflare Workers (workerd) does not expose FinalizationRegistry. The
 // registry is a best-effort safety net, so its absence is not an error: skip

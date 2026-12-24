@@ -8,7 +8,7 @@
  */
 
 import { isTagLibError } from "../src/errors.ts";
-import { describe, expect, it } from "vite-plus/test";
+import { describe, expect, it, vi } from "vite-plus/test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -24,14 +24,13 @@ import { type TagLibError } from "../src/errors.ts";
 import { cpuTime, expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH, FORMATS } from "./shared-fixtures.ts";
 import { patchFlacComments } from "./test-utils.ts";
+import { cppOf } from "./wasi-test-helpers.ts";
 import { encodeMessagePack } from "../src/msgpack/encoder.ts";
-import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasmArena } from "../src/runtime/wasi-memory.ts";
 import { parseYear } from "../src/utils/mirror-fields.ts";
 import { mergeTagUpdates, readExtendedTag } from "../src/utils/tag-mapping.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import type { SaveOptions } from "../src/types.ts";
-import type { TagLibModule } from "../src/wasm.ts";
 
 const enc = new TextEncoder();
 const decLatin1 = new TextDecoder("latin1");
@@ -594,8 +593,8 @@ describe("native property patch decoding agrees on both bindings", () => {
       ? patch
       : encodeMessagePack(patch);
 
-  it("[wasi] rejects every malformed shape", async () => {
-    using wasi = await loadWasiHost({ wasmPath: "build/taglib-wasi.wasm" });
+  it.each(BACKENDS)("[%s] rejects every malformed shape", async (type) => {
+    const wasi = cppOf(await TagLib.initialize({ forceWasmType: type }));
     const seed = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     const results = shapes.map(([label, patch]) => {
       using arena = new WasmArena(wasi);
@@ -615,38 +614,6 @@ describe("native property patch decoding agrees on both bindings", () => {
         ];
       } finally {
         wasi.tl_live_dispose(handle);
-      }
-    });
-    expect(results).toStrictEqual(expected);
-  });
-
-  /** The binding throws an error with the native code where the WASI one returns null. */
-  function accepts(write: () => unknown): boolean {
-    try {
-      write();
-      return true;
-    } catch (error) {
-      if ((error as { nativeCode?: unknown }).nativeCode === undefined)
-        throw error;
-      return false;
-    }
-  }
-
-  it("[emscripten] rejects every malformed shape", async () => {
-    const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
-    const module = (taglib as unknown as { module: TagLibModule }).module;
-    const seed = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
-    const results = shapes.map(([label, patch]) => {
-      const raw = module.createFileHandle() as unknown as {
-        loadFromBuffer(buffer: Uint8Array): boolean;
-        setProperties(patch: Uint8Array): Uint8Array;
-        destroy(): void;
-      };
-      try {
-        expect(raw.loadFromBuffer(seed), `${label}: open`).toBe(true);
-        return [label, accepts(() => raw.setProperties(wire(patch)))];
-      } finally {
-        raw.destroy();
       }
     });
     expect(results).toStrictEqual(expected);
@@ -4286,44 +4253,32 @@ describe("an edit that differs little from what was read is made", () => {
   }
 });
 
-/** The raw call of each kind of edit, for both bindings. */
-const RAW_EDITS = {
-  pictures: ["tl_live_set_pictures", "setPictures"],
-  properties: ["tl_live_set_properties", "setProperties"],
-  ratings: ["tl_live_apply_write", "setRatings"],
+/** The function of the C++ code for each kind of edit, and what it gives on failure. */
+const EDIT_CALLS = {
+  pictures: ["tl_live_set_pictures", -1],
+  properties: ["tl_live_set_properties", 0],
+  ratings: ["tl_live_apply_write", -1],
 } as const;
 
 describe("an edit that breaks off", () => {
   const OUT_OF_MEMORY = -3;
 
-  /** Run `run` where the raw call `edit` runs out of memory. */
+  /** Run `run` where the C++ call for `edit` runs out of memory. */
   function withoutMemory(
     taglib: TagLib,
-    edit: keyof typeof RAW_EDITS,
+    edit: keyof typeof EDIT_CALLS,
     run: () => void,
   ): void {
-    const { module } = taglib as unknown as { module: TagLibModule };
-    const [wasiName, embindName] = RAW_EDITS[edit];
-    const handle = module.createFileHandle() as unknown as {
-      state?: { wasi: Record<string, unknown> };
-      destroy(): void;
-    };
-    const wasi = handle.state?.wasi;
-    const target = wasi ?? (Object.getPrototypeOf(handle) as typeof wasi);
-    if (target === undefined) throw new Error("no binding");
-    const name = wasi === undefined ? embindName : wasiName;
-    const { [name]: real, tl_get_last_error_code: code } = target;
-    target[name] = () => {
-      if (wasi !== undefined) return edit === "properties" ? 0 : -1;
-      throw Object.assign(new Error(""), { nativeCode: OUT_OF_MEMORY });
-    };
-    if (wasi !== undefined) wasi.tl_get_last_error_code = () => OUT_OF_MEMORY;
+    const cpp = cppOf(taglib);
+    const [name, failure] = EDIT_CALLS[edit];
+    const spies = [
+      vi.spyOn(cpp, name).mockReturnValue(failure),
+      vi.spyOn(cpp, "tl_get_last_error_code").mockReturnValue(OUT_OF_MEMORY),
+    ];
     try {
       run();
     } finally {
-      target[name] = real;
-      if (wasi !== undefined) wasi.tl_get_last_error_code = code;
-      handle.destroy();
+      for (const spy of spies) spy.mockRestore();
     }
   }
 
@@ -4331,18 +4286,19 @@ describe("an edit that breaks off", () => {
     it(`[${backend}] cannot be saved, for it may be half done`, async () => {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
       const seed = new Uint8Array(await readFile(FIXTURE_PATH.flac));
-      const edits: Record<keyof typeof RAW_EDITS, (file: AudioFile) => void> = {
-        pictures: (file) =>
-          file.setPictures([
-            {
-              mimeType: "image/png",
-              data: new Uint8Array(9),
-              type: "FrontCover",
-            },
-          ]),
-        properties: (file) => file.setProperties({ title: ["New"] }),
-        ratings: (file) => file.setRating(1),
-      };
+      const edits: Record<keyof typeof EDIT_CALLS, (file: AudioFile) => void> =
+        {
+          pictures: (file) =>
+            file.setPictures([
+              {
+                mimeType: "image/png",
+                data: new Uint8Array(9),
+                type: "FrontCover",
+              },
+            ]),
+          properties: (file) => file.setProperties({ title: ["New"] }),
+          ratings: (file) => file.setRating(1),
+        };
       for (const kind of ["pictures", "properties", "ratings"] as const) {
         using file = await taglib.open(seed.slice());
         withoutMemory(taglib, kind, () => {

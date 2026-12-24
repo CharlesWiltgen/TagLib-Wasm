@@ -187,11 +187,8 @@ static void fill_wav(AudioPropertiesData& info, const TagLib::RIFF::WAV::File* f
 {
     auto* props = f->audioProperties();
     if (props) info.bitsPerSample = props->bitsPerSample();
-    // Three-way codec mapping and the lossless flag that follows it, exactly
-    // as the Emscripten binding reports both (build/taglib_embind.cpp: the
-    // WAV branch maps the RIFF format code 1/3/other, and its codec-name
-    // isLossless rule treats PCM and IEEEFloat as lossless, "WAV" as lossy).
-    // Keep both backends in sync (taglib-e2cg).
+    // The RIFF format code 1/3/other gives the codec, and the codec the lossless
+    // flag: PCM and IEEEFloat are lossless, "WAV" is not (taglib-e2cg).
     unsigned int format = 0;
     if (auto const* wavProps =
             dynamic_cast<TagLib::RIFF::WAV::Properties*>(props)) {

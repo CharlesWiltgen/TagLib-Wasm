@@ -21,10 +21,7 @@ import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/adapter.ts";
 import { TagLib } from "../src/taglib.ts";
 import { createTagLib } from "../src/taglib/taglib-class.ts";
-import {
-  type EmbindFileHandle,
-  wrapEmbindHandle,
-} from "../src/taglib/embind-adapter.ts";
+import { cppOf } from "./wasi-test-helpers.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import type { AudioFileInput } from "../src/types.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";
@@ -164,20 +161,13 @@ const SCENARIOS: Record<
       _resetPlatformIO();
     }
   },
-  // Filling the memory takes gigabytes; tests/wasi-path-io.test.ts has a file too large.
+  // tests/full-memory.test.ts fills the memory.
   OUT_OF_MEMORY: () => {
     throw nativeError(-3, "std::bad_alloc");
   },
   INTERNAL: async (_, backend) => {
-    if (backend === "wasi") {
-      using wasi = await loadWasiHost({ wasmPath: "build/taglib-wasi.wasm" });
-      wasi.tl_live_open_buffer(0xfffffff0, 4096, 0);
-    }
-    wrapEmbindHandle({
-      getFormat() {
-        throw new WebAssembly.RuntimeError("unreachable");
-      },
-    } as unknown as EmbindFileHandle).getFormat();
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    cppOf(tl).tl_live_open_buffer(0xfffffff0, 4096, 0);
   },
 };
 

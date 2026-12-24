@@ -7,13 +7,19 @@ import { WasmArena, type WasmExports } from "../src/runtime/wasi-memory.ts";
 import { remapKeysFromTagLib } from "../src/constants/properties.ts";
 import { decodeMessagePack } from "../src/msgpack/decoder.ts";
 import { liveContent } from "../src/runtime/wasi-adapter/live-io.ts";
+import type { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/adapter.ts";
 import type { WasiModule } from "../src/runtime/wasi-adapter/types.ts";
+import type { TagLib } from "../src/taglib.ts";
 import { contentBytes } from "../src/utils/publish.ts";
 import { nativeError } from "../src/runtime/native-error.ts";
 import type { ExtendedTag } from "../src/types.ts";
 import { encodeMessagePack } from "../src/msgpack/encoder.ts";
 import { toNativePropertyPatch } from "../src/taglib/property-merge.ts";
 import { normalizeTagInput } from "../src/utils/tag-mapping.ts";
+
+/** The functions of the C++ code that `taglib` runs on, in either backend. */
+export const cppOf = (taglib: TagLib): WasiModule =>
+  (taglib as unknown as { module: WasiToTagLibAdapter }).module.hostModule;
 
 export const FORMAT_FILES: Record<string, { virtual: string; real: string }> = {
   FLAC: {

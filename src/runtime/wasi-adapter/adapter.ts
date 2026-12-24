@@ -1,8 +1,6 @@
 /**
- * @fileoverview WASI to TagLibModule adapter
- *
- * Adapts a WASI module interface to the TagLibModule interface,
- * providing Emscripten-compatible memory access and string operations.
+ * @fileoverview The TagLibModule of both backends, over the functions of the C++ code
+ * and the memory of the module.
  */
 
 import type {
@@ -12,19 +10,15 @@ import type {
 } from "../../wasm.ts";
 import type { WasiModule } from "./types.ts";
 import { taglibError } from "../../errors/base.ts";
-import { outOfMemory } from "../wasi-memory.ts";
-import { UTF8_DECODER } from "../../utils/utf8.ts";
 import type { FileIdentity } from "../../utils/file-identity.ts";
 import { WasiFileHandle } from "./file-handle.ts";
 import { openAudioPath } from "./path-open.ts";
 
 export class WasiToTagLibAdapter implements TagLibModule {
   private readonly wasi: WasiModule;
-  private readonly heap: Uint8Array;
 
   constructor(wasiModule: WasiModule) {
     this.wasi = wasiModule;
-    this.heap = new Uint8Array(wasiModule.memory.buffer);
   }
 
   FileHandle = class {
@@ -81,38 +75,6 @@ export class WasiToTagLibAdapter implements TagLibModule {
     this.wasi.free(ptr);
   }
 
-  _realloc(ptr: number, newSize: number): number {
-    const newPtr = this.wasi.malloc(newSize);
-    if (!newPtr) {
-      throw outOfMemory(newSize);
-    }
-    if (ptr) {
-      const oldData = this.heap.slice(ptr, ptr + newSize);
-      this.heap.set(oldData, newPtr);
-      this.wasi.free(ptr);
-    }
-    return newPtr;
-  }
-
-  UTF8ToString(ptr: number): string {
-    if (!ptr) return "";
-    let end = ptr;
-    while (this.heap[end] !== 0) end++;
-    return UTF8_DECODER.decode(this.heap.slice(ptr, end));
-  }
-
-  stringToUTF8(str: string, ptr: number, maxBytes: number): number {
-    const bytes = new TextEncoder().encode(str);
-    const len = Math.min(bytes.length, maxBytes - 1);
-    this.heap.set(bytes.slice(0, len), ptr);
-    this.heap[ptr + len] = 0;
-    return len;
-  }
-
-  lengthBytesUTF8(str: string): number {
-    return new TextEncoder().encode(str).length;
-  }
-
   createFileHandle(): FileHandle {
     return new WasiFileHandle(this.wasi);
   }
@@ -143,38 +105,5 @@ export class WasiToTagLibAdapter implements TagLibModule {
 
   version(): string {
     return this.wasi.tl_version();
-  }
-
-  addFunction(_func: any): number {
-    throw taglibError("INTERNAL", "addFunction not supported in WASI mode", {});
-  }
-
-  removeFunction(_ptr: number): void {
-    throw taglibError(
-      "INTERNAL",
-      "removeFunction not supported in WASI mode",
-      {},
-    );
-  }
-
-  cwrap(_name: string, _returnType: string | null, _argTypes: string[]): any {
-    throw taglibError(
-      "INTERNAL",
-      "cwrap not supported in WASI mode - use direct exports",
-      {},
-    );
-  }
-
-  ccall(
-    _name: string,
-    _returnType: string | null,
-    _argTypes: string[],
-    _args: any[],
-  ): any {
-    throw taglibError(
-      "INTERNAL",
-      "ccall not supported in WASI mode - use direct exports",
-      {},
-    );
   }
 }

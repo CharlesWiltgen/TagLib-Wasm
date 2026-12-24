@@ -74,10 +74,10 @@ void LiveFile::invalidate() {
     format_ = TL_FORMAT_AUTO;
 }
 
-std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes,
+std::unique_ptr<LiveFile> LiveFile::openBuffer(std::vector<char>&& bytes,
                                                const char* filenameHint) {
     if (bytes.empty()) return nullptr;
-    auto stream = std::make_unique<taglib_wasm::VectorStream>(bytes);
+    auto stream = std::make_unique<taglib_wasm::VectorStream>(std::move(bytes));
     tl_format format = TL_FORMAT_AUTO;
     std::unique_ptr<TagLib::FileRef> ref;
     if (!adoptSelected(stream.get(), filenameHint, &format, &ref))
@@ -89,10 +89,10 @@ std::unique_ptr<LiveFile> LiveFile::openBuffer(std::span<const char> bytes,
     return live;
 }
 
-std::unique_ptr<LiveFile> LiveFile::openBufferAs(std::span<const char> bytes,
+std::unique_ptr<LiveFile> LiveFile::openBufferAs(std::vector<char>&& bytes,
                                                  tl_format format) {
     if (bytes.empty() || format == TL_FORMAT_AUTO) return nullptr;
-    auto stream = std::make_unique<taglib_wasm::VectorStream>(bytes);
+    auto stream = std::make_unique<taglib_wasm::VectorStream>(std::move(bytes));
     std::unique_ptr<TagLib::FileRef> ref =
         taglib_wasm::reselect_file(stream.get(), format);
     if (ref == nullptr || ref->isNull() || ref->file() == nullptr ||

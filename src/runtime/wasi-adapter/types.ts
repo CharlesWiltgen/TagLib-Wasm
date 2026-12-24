@@ -5,12 +5,12 @@
 import type { OpenedFileIdentity } from "../wasi-fs-provider.ts";
 
 /**
- * WASI module interface matching our C API exports
+ * A loaded module of either backend: the functions of the C++ code, and what its host knows
+ * of files. The Emscripten module has no files.
  */
 export interface WasiModule {
   // Core metadata functions
   tl_version(): string;
-  tl_api_version(): number;
   /** The extensions of the files that TagLib opens, one space between. */
   tl_file_extensions(): string;
 
@@ -20,6 +20,8 @@ export interface WasiModule {
 
   // Live handle (one parsed TagLib file per open handle). Reads project the
   // live object; writes apply immediately; save calls File::save().
+  /** Room for the bytes of a file, which the next open from memory takes over. */
+  tl_live_input(len: number): number;
   tl_live_open_buffer(bufPtr: number, len: number, filenamePtr: number): number;
   tl_live_open_buffer_like(bufPtr: number, len: number, like: number): number;
   tl_live_open_window_like(

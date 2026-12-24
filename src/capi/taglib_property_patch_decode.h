@@ -1,13 +1,11 @@
 /**
- * @fileoverview Decode a native property patch, and encode what it did, for both
- * bindings.
+ * @fileoverview Decode a native property patch, and encode what it did.
  *
  * A patch is MessagePack `{edits: {key: values, ...}, strict: boolean}`
  * (src/taglib/property-merge.ts NativePropertyPatch, encoded by
  * src/msgpack/encoder.ts), and its outcome `{changed: boolean, notStored: [key,
- * ...]}`. The WASI export tl_live_set_properties and the Embind
- * FileHandle::setProperties both take and give those bytes through
- * run_property_patch(), so the two backends accept and report the same.
+ * ...]}`. tl_live_set_properties takes and gives those bytes through
+ * run_property_patch().
  */
 #pragma once
 
@@ -225,7 +223,10 @@ inline tl_error_code encode_property_outcome(const PropertyOutcome& outcome,
     }
     mpack_finish_array(&writer);
     mpack_finish_map(&writer);
-    if (mpack_writer_destroy(&writer) != mpack_ok) return TL_ERROR_INTERNAL;
+    if (const tl_error_code rc = msgpack_writer_code(mpack_writer_destroy(&writer));
+        rc != TL_SUCCESS) {
+        return rc;
+    }
     *outBuf = reinterpret_cast<uint8_t*>(buffer);
     *outSize = size;
     return TL_SUCCESS;

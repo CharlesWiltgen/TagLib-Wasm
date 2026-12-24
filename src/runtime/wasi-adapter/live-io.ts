@@ -1,5 +1,5 @@
 /**
- * Low-level marshalling for the WASI live handle (`tl_live_*`).
+ * Low-level marshalling for the live handle (`tl_live_*`) of both backends.
  *
  * A handle is a number; scalar verbs cross as C strings and complex values as
  * MessagePack arguments. Nothing here stores metadata: each call reaches the
@@ -13,7 +13,7 @@ import type { SaveOptions } from "../../types/save-options.ts";
 import { ID3V1_SAVE_MODES, ID3V1_UPDATE } from "../../types/save-options.ts";
 import { fileError } from "../../errors/file-error.ts";
 import { type NativeCall, nativeError } from "../native-error.ts";
-import { WasmArena } from "../wasi-memory.ts";
+import { takeRoom, WasmArena } from "../wasi-memory.ts";
 import type { FileContent } from "../../utils/publish.ts";
 import type { WasiModule } from "./types.ts";
 
@@ -96,16 +96,24 @@ function nativeBytes(
   }
 }
 
+/** Hand the bytes of a file to the C++ code, which keeps them where they are put. */
+function giveInput(wasi: WasiModule, buffer: Uint8Array): number {
+  if (buffer.length === 0) return 0;
+  const ptr = takeRoom(buffer.length, (size) => wasi.tl_live_input(size));
+  new Uint8Array(wasi.memory.buffer).set(buffer, ptr);
+  return ptr;
+}
+
 export function openLiveBuffer(
   wasi: WasiModule,
   buffer: Uint8Array,
   filenameHint?: string,
 ): number {
   using arena = new WasmArena(wasi);
-  const input = arena.allocBuffer(buffer);
   const name = filenameHint ? arena.allocString(filenameHint) : undefined;
+  const input = giveInput(wasi, buffer);
   return openedHandle(wasi, buffer.length, () =>
-    wasi.tl_live_open_buffer(input.ptr, input.size, name?.ptr ?? 0),
+    wasi.tl_live_open_buffer(input, buffer.length, name?.ptr ?? 0),
   );
 }
 
@@ -118,10 +126,9 @@ export function openLiveBufferLike(
   buffer: Uint8Array,
   like: number,
 ): number {
-  using arena = new WasmArena(wasi);
-  const input = arena.allocBuffer(buffer);
+  const input = giveInput(wasi, buffer);
   return openedHandle(wasi, buffer.length, () =>
-    wasi.tl_live_open_buffer_like(input.ptr, input.size, like),
+    wasi.tl_live_open_buffer_like(input, buffer.length, like),
   );
 }
 

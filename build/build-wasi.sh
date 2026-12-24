@@ -22,14 +22,6 @@ TAGLIB_DIR="$PROJECT_ROOT/lib/taglib"
 BUILD_DIR="$PROJECT_ROOT/build/wasi"
 OUT_DIR="$BUILD_DIR/out"
 
-# Extract TagLib version from source header
-TAGLIB_HEADER="$TAGLIB_DIR/taglib/toolkit/taglib.h"
-TAGLIB_MAJOR=$(grep '#define TAGLIB_MAJOR_VERSION' "$TAGLIB_HEADER" | awk '{print $3}')
-TAGLIB_MINOR=$(grep '#define TAGLIB_MINOR_VERSION' "$TAGLIB_HEADER" | awk '{print $3}')
-TAGLIB_PATCH=$(grep '#define TAGLIB_PATCH_VERSION' "$TAGLIB_HEADER" | awk '{print $3}')
-TAGLIB_VER="${TAGLIB_MAJOR}.${TAGLIB_MINOR}.${TAGLIB_PATCH}"
-echo -e "${BLUE}TagLib version: ${TAGLIB_VER}${NC}"
-
 # Source WASI environment
 source "$SCRIPT_DIR/wasi-env.sh"
 
@@ -226,7 +218,7 @@ cd "$PROJECT_ROOT"
 # Compile and link the C API with TagLib and MessagePack
 echo "Linking C API with TagLib and MessagePack..."
 
-# Compile C API sources - Minimal version (no memory pooling for now)
+# build-wasm.sh compiles this list too, and exports the tl_* functions of the link below.
 CAPI_SOURCES=(
     "$SRC_DIR/taglib_boundary.c"           # Pure C boundary (no exceptions) - WASI exports
     "$SRC_DIR/taglib_shim_common.cpp"     # Shared WASI file factory
@@ -243,7 +235,7 @@ CAPI_SOURCES=(
     "$SRC_DIR/taglib_id3v2_frames.cpp"    # C++ raw ID3v2 frame read/apply (taglib-b67)
     "$SRC_DIR/taglib_audio_props.cpp"     # C++ extended audio properties via dynamic_cast
     "$SRC_DIR/taglib_live.cpp"            # Live handle: the parsed FileRef is the state
-    "$SRC_DIR/taglib_live_wasi.cpp"       # tl_live_* export table over taglib_live
+    "$SRC_DIR/taglib_live_wasi.cpp"       # tl_* functions that JavaScript calls
     "$SRC_DIR/formats/taglib_lame.cpp"    # C++ LAME extension parser - exception-free
     "$SRC_DIR/core/taglib_error.cpp"      # C++ with pure C internals - compiled with Wasm EH
 )
@@ -297,7 +289,6 @@ for src in "${CAPI_SOURCES[@]}"; do
             --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
             -I"$SRC_DIR" \
             -I"$MPACK_DIR/src" \
-            -DTAGLIB_VERSION=\"${TAGLIB_VER}\" \
             -O3 -std=c++20 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
             -c -o "$BUILD_DIR/$obj_name"
     fi
@@ -318,6 +309,7 @@ done
     --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
     -mexec-model=reactor \
     -o "$OUT_DIR/taglib-wasi.wasm" \
+    -Wl,--export=tl_live_input \
     -Wl,--export=tl_live_open_buffer \
     -Wl,--export=tl_live_open_buffer_like \
     -Wl,--export=tl_live_open_window \
@@ -350,8 +342,6 @@ done
     -Wl,--export=tl_get_last_error \
     -Wl,--export=tl_get_last_error_code \
     -Wl,--export=tl_clear_error \
-    -Wl,--export=tl_api_version \
-    -Wl,--export=tl_has_capability \
     -Wl,--export=malloc \
     -Wl,--export=free \
     -Wl,--export=__heap_base \

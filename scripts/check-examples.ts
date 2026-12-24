@@ -5,7 +5,7 @@
  * build config includes only `src/`, `tsconfig.check.json` excludes
  * `examples/`, and no workflow named the directory — which is how four rotted
  * examples accumulated unseen (taglib-wo7z, taglib-dxnz). What this gate found
- * when it first ran: importing `examples/browser/embind-example.ts` executed
+ * when it first ran: importing the browser example executed
  * `main()`, because its entry guard read "no window means run in Node". What
  * its sibling type gate (`tsconfig.examples.json`) found with it:
  * `simple-api.ts` printing `undefined` for constants that went with the

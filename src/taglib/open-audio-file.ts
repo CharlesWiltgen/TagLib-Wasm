@@ -158,7 +158,7 @@ export async function openFromBuffer(
   // that depend on it refuse.
   const captureIdentity = loaded.identity;
   if (loaded.kind === "window") {
-    const fileHandle = createWasmFileHandle(module, createFileHandle);
+    const fileHandle = createWasmFileHandle(createFileHandle);
     try {
       const { head, tail, totalSize } = loaded.window;
       fileHandle.loadPartial!(head, tail, totalSize, parseName);
@@ -185,7 +185,6 @@ export async function openFromBuffer(
     }
   }
   const fileHandle = createFullBufferHandle(
-    module,
     createFileHandle,
     loaded.data,
     parseName,
@@ -207,7 +206,6 @@ export function openPrivateBuffer(
   createFileHandle: CreateFileHandle,
 ): AudioFile {
   const fileHandle = createFullBufferHandle(
-    module,
     createFileHandle,
     bytes,
     filenameHint,

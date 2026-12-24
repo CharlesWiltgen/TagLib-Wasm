@@ -53,9 +53,10 @@ tl_error_code read_id3v2_frames_to_msgpack(
     }
     mpack_finish_array(&writer);
 
-    if (mpack_writer_destroy(&writer) != mpack_ok) {
-        if (buf) free(buf);
-        return TL_ERROR_INTERNAL;
+    if (const tl_error_code rc =
+            taglib_wasm::msgpack_writer_code(mpack_writer_destroy(&writer));
+        rc != TL_SUCCESS) {
+        return rc;
     }
     *out_buf = reinterpret_cast<uint8_t*>(buf);
     *out_size = used;

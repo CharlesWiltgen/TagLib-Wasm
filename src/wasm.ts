@@ -1,5 +1,5 @@
 /**
- * @fileoverview WebAssembly module interface types for Emscripten
+ * @fileoverview WebAssembly module interface types
  */
 
 import type { PropertyEditOptions } from "./taglib/property-merge.ts";
@@ -84,26 +84,6 @@ export interface EmscriptenModule {
   // Memory management
   _malloc(size: number): number;
   _free(ptr: number): void;
-  _realloc?(ptr: number, newSize: number): number;
-  // String conversion
-  ccall?(
-    ident: string,
-    returnType: string,
-    argTypes: string[],
-    args: any[],
-  ): any;
-  cwrap?(
-    ident: string,
-    returnType: string,
-    argTypes: string[],
-  ): (...args: any[]) => any;
-
-  UTF8ToString?(ptr: number): string;
-  stringToUTF8?(str: string, ptr: number, maxBytes: number): number;
-  lengthBytesUTF8?(str: string): number;
-
-  addFunction?(func: any): number;
-  removeFunction?(funcPtr: number): void;
 
   // File system (if enabled)
   FS?: any;
@@ -123,7 +103,6 @@ export type HeldMetadata =
   | "otherComments"
   | `mp4:${string}`;
 
-// Embind class interfaces
 export interface FileHandle {
   loadFromBuffer(data: Uint8Array, filenameHint?: string): boolean;
   /**
@@ -234,11 +213,8 @@ export interface FileHandle {
 /**
  * Branded, library-owned file handle (taglib-0te).
  *
- * Only the wrap boundaries produce this type: the WASI adapter's
- * createFileHandle and wrapEmbindHandle. A raw {@link FileHandle} (e.g. a
- * naked Embind handle) is NOT a WasmFileHandle, so it cannot be passed into
- * the AudioFile or save paths — the brand prevents mixing raw handles with
- * library-owned ones.
+ * Only createWasmFileHandle (src/taglib/open-handle.ts) and the open by path make
+ * this type, so no other object passes into the AudioFile or save paths.
  */
 export type WasmFileHandle = FileHandle & {
   readonly __brand: "WasmFileHandle";
@@ -246,31 +222,22 @@ export type WasmFileHandle = FileHandle & {
 
 /**
  * TagLib WebAssembly module interface.
- * Provides access to Embind classes and low-level C-style functions.
+ * Provides access to file handles and low-level C-style functions.
  * @internal Most users should use {@link TagLib} instead of accessing this directly.
  */
 export interface TagLibModule extends Omit<EmscriptenModule, "then"> {
   /** Whether this module uses the WASI backend (vs Emscripten) */
   isWasi?: boolean;
 
-  /** @internal Embind FileHandle class constructor */
+  /** @internal Not to be called: use createFileHandle() */
   FileHandle: new () => FileHandle;
-  /** @internal Create a new (raw) file handle for audio file operations */
+  /** @internal Create a file handle for audio file operations */
   createFileHandle(): FileHandle;
-
-  /**
-   * @internal Embind function: take the table of each property's spellings
-   * (src/runtime/property-spellings.ts). False when it is malformed.
-   */
-  setPropertySpellings?(table: Uint8Array): boolean;
 
   /** @internal The extensions of the files that TagLib opens, one space between. */
   fileExtensions(): string;
 
-  /** @internal Embind function: returns TagLib version (e.g. "2.2.1") */
-  getVersion?(): string;
-
-  /** @internal WASI adapter: returns TagLib version (e.g. "2.2.1") */
+  /** @internal The version of TagLib (e.g. "2.2.1") */
   version?(): string;
 
   /**

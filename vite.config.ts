@@ -48,8 +48,8 @@ const BROWSER_COMMENTS = {
  * Runtime dependencies the single-file browser bundles carry inline. They are
  * served as they are (a CDN URL, examples/browser/smoke.html), with no
  * bundler to resolve a package name; scripts/check-dist-resolution.mjs fails
- * on any bare specifier left in them. @msgpack/msgpack encodes property
- * patches for the Emscripten binding (src/taglib/embind-adapter.ts).
+ * on any bare specifier left in them. @msgpack/msgpack encodes what
+ * goes to the C++ code and decodes what it gives.
  */
 const BROWSER_BUNDLED_DEPS = ["@msgpack/msgpack"];
 

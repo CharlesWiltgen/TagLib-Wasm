@@ -1,7 +1,9 @@
 import { startupError } from "../errors/unexpected-error.ts";
 import type { TagLibModule } from "../wasm.ts";
 import type { LoadTagLibOptions } from "./loader-types.ts";
+import { guestFunctions } from "./guest-functions.ts";
 import { withPropertySpellings } from "./property-spellings.ts";
+import { WasiToTagLibAdapter } from "./wasi-adapter/index.ts";
 
 /** Wasm source fields shared by LoadTagLibOptions and UnifiedLoaderOptions. */
 type EmscriptenSourceOptions = Pick<
@@ -79,6 +81,23 @@ function configureInstantiateWasm(
 /** What `build/taglib-wrapper.js` exports: the factory of the Emscripten module. */
 export type EmscriptenFactory = (config?: object) => Promise<unknown>;
 
+/** That module: its memory, and each function of the C++ code with a `_` before its name. */
+type EmscriptenExports = Readonly<Record<string, unknown>> & {
+  readonly wasmMemory: WebAssembly.Memory;
+};
+
+/** The Emscripten module as the adapter of both backends takes it. It has no files. */
+const adapted = (module: EmscriptenExports): TagLibModule =>
+  new WasiToTagLibAdapter(
+    withPropertySpellings({
+      ...guestFunctions(module.wasmMemory, (name) => module[`_${name}`]),
+      resetOpenedFileTrace: () => undefined,
+      takeOpenedFileIdentities: () => [],
+      takeSystemError: () => undefined,
+      hostPathFor: () => undefined,
+    }),
+  );
+
 /**
  * Start the Emscripten module of `loadFactory` from the selected Wasm source. A failure of
  * any part is an INITIALIZATION error with its cause.
@@ -97,7 +116,7 @@ export async function startEmscripten(
       const config = configureEmscriptenModule(options, defaultWasmUrl, reject);
       create(config).then(resolve, reject);
     });
-    return withPropertySpellings(module as TagLibModule);
+    return adapted(module as EmscriptenExports);
   } catch (error) {
     throw startupError(error);
   }

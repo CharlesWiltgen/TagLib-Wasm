@@ -75,7 +75,7 @@ export function saveToDestination(
 }
 
 /**
- * Implementation of AudioFile interface using Embind API.
+ * Implementation of AudioFile interface over a FileHandle.
  *
  * @internal This class is not meant to be instantiated directly.
  * Use TagLib.open() to create instances.
@@ -108,11 +108,10 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
 
   /** A fresh library-owned handle over bytes — the partial replay's object. */
   private replayHandle(bytes: Uint8Array): WasmFileHandle {
-    // The WASI adapter's factory reads its module off `this`, so call it
+    // The factory reads its module off `this`, so call it
     // through the member expression rather than a detached reference. The
     // replay keeps the class the live handle was opened with (slice 1b).
     return createFullBufferHandle(
-      this.module,
       () => this.module.createFileHandle(),
       bytes,
       this.sourcePath,
