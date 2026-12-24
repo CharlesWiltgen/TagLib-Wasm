@@ -501,6 +501,12 @@ description is read by its likely byte order, and the text or picture is shown. 
 or web address is then shown under its description, as `COMMENT:My note`, `LYRICS:My note`
 or `URL:My shop`, like one whose description needs no guess.
 
+TagLib also shortens some frames that it can read, when it writes the tag anew, as for a save in
+another ID3v2 version. It drops the text behind a NUL in a comment, a web address (`WXXX`) in
+UTF-16 or without a description, and names or text without a byte order mark in an attached file
+(`GEOB`), synchronized lyrics (`SYLT`) or an ownership frame (`OWNE`). TagLib-Wasm writes such a
+frame with the content that it had, unless you edit it.
+
 A save that writes the frame anew still drops one of several values in a text frame, when it
 alone cannot be decoded. The frame shows the others.
 

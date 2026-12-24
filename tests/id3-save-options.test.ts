@@ -1166,6 +1166,94 @@ describe("a save in another ID3v2 version keeps odd values", () => {
       }
     });
 
+    it(`[${backend}] a frame that TagLib would shorten keeps its content in every version`, async () => {
+      const utf16 = (value: string) => wide(value, true);
+      const raw = (value: string) => wide(value, false);
+      const bytes = (...parts: (string | number[] | Uint8Array)[]) =>
+        new Uint8Array(
+          Buffer.concat(
+            parts.map((part) =>
+              typeof part === "string"
+                ? Buffer.from(part, "latin1")
+                : Buffer.from(part),
+            ),
+          ),
+        );
+      const FRAMES: [string, string, Uint8Array][] = [
+        ["text behind a NUL", "COMM", bytes([0], "eng\0One\0Two")],
+        [
+          "text behind a NUL in UTF-16",
+          "USLT",
+          bytes([1], "eng", utf16(""), END, utf16("One"), END, utf16("Two")),
+        ],
+        ["an unknown encoding", "COMM", bytes([7], "engOld text")],
+        ["no end of the description", "WXXX", bytes([0], "http://x.y/z")],
+        [
+          "an address in UTF-16",
+          "WXXX",
+          bytes([1], utf16("Shop"), END, utf16("http://x.y/z")),
+        ],
+        [
+          "names without a mark",
+          "GEOB",
+          bytes([1], "a/b\0", raw("f.bin"), END, raw("descr"), END, [1, 2, 3]),
+        ],
+        [
+          "words without a mark",
+          "SYLT",
+          bytes(
+            [1],
+            "eng",
+            [2, 1],
+            raw("D"),
+            END,
+            raw("Hello"),
+            END,
+            [0, 0, 0, 1],
+          ),
+        ],
+        [
+          "a seller without a mark",
+          "OWNE",
+          bytes([1], "USD1.00\x0020200101", raw("Seller")),
+        ],
+      ];
+      const lost: string[] = [];
+      for (const [name, id, content] of FRAMES) {
+        for (const major of [3, 4] as const) {
+          for (const path of [[3], [4], [4, 3], [3, 4]] as const) {
+            let saved = tagged(major, [[id, content]]);
+            for (const id3v2Version of path) {
+              saved = await saveAs(backend, saved, { id3v2Version }, (file) =>
+                file.tag().setTitle(`As ${id3v2Version}`),
+              );
+            }
+            if (!holds(saved, content)) {
+              lost.push(`${name} (${id}) of v2.${major} as ${path.join()}`);
+            }
+          }
+        }
+      }
+      expect(lost).toStrictEqual([]);
+    });
+
+    it(`[${backend}] an ID3v2.2 picture keeps a description that cannot be decoded`, async () => {
+      const picture = Buffer.concat([
+        Buffer.from("\x01PNG\x03", "latin1"),
+        wide("Front", false),
+        END,
+        Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]),
+      ]);
+      const saved = await saveAs(
+        backend,
+        tagged(2, [["PIC", new Uint8Array(picture)]]),
+        {},
+        (file) => file.tag().setTitle("New"),
+      );
+      const [shown] = await read(backend, saved, (f) => f.getPictures());
+      expect(shown?.description).toBe("Front");
+    });
+
     it(`[${backend}] a picture keeps a description that cannot be decoded`, async () => {
       const image = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
       const picture = Buffer.concat([

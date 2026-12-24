@@ -199,7 +199,7 @@ inline TagLib::String likely_text(const TagLib::ByteVector& text,
     return String(text, first > 0 ? String::UTF16BE : String::UTF16LE);
 }
 
-/** What the frames with a description hold: COMM, USLT, TXXX, WXXX and APIC. */
+/** What the frames with a description hold: COMM, USLT, TXXX, WXXX, APIC and v2.2's PIC. */
 struct DescribedContent {
     TagLib::String::Type encoding = TagLib::String::Latin1;
     TagLib::ByteVector description;
@@ -214,6 +214,8 @@ inline std::optional<DescribedContent> described_content(const TagLib::ByteVecto
     unsigned int at = 1;
     if (id == "COMM" || id == "USLT") {
         at = 4;
+    } else if (id == "PIC") {
+        at = 5;
     } else if (id == "APIC") {
         const int end = content.find('\0', 1);
         if (end < 0) return {};
