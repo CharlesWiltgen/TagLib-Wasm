@@ -70,6 +70,18 @@ inline unsigned int skip_zeros(const ByteVector& raw, unsigned int from) {
     return from;
 }
 
+/** Whether audio or another tag starts at \a at. */
+inline bool leads_on(TagLib::File* file, offset_t at) {
+    return id3v2_layout::is_tag_header(read_at(file, at, TagLib::ID3v2::Header::size())) ||
+           audio_starts(file, at);
+}
+
+/** How many zeros stand at \a at, as far as a stray padding goes. */
+inline unsigned int zeros_at(TagLib::File* file, offset_t at) {
+    constexpr unsigned int kMost = 1 << 16;
+    return skip_zeros(read_at(file, at, kMost), 0);
+}
+
 /** The position in \a raw that decodes to \a decoded bytes, its unsynchronisation undone. */
 inline unsigned int raw_position(const ByteVector& raw, unsigned int start,
                                  unsigned int decoded) {
@@ -140,11 +152,11 @@ inline bool id3v2_tag_takes_audio(TagLib::File* file, offset_t location,
             // But a damaged footer can be a copy of the header.
             const bool isFooter = TagLib::ID3v2::Header(raw).footerPresent() &&
                                   raw.size() - at == TagLib::ID3v2::Header::size();
-            // What an older, larger tag left in the padding leads past the right end.
+            // What an older, larger tag left in the padding leads to no audio itself.
             const offset_t end = location + stated;
-            const bool isRight =
-                id3v2_layout::is_tag_header(read_at(file, end, TagLib::ID3v2::Header::size())) ||
-                audio_starts(file, end);
+            const bool isRight = leads_on(file, end) ||
+                                 (!leads_on(file, location + at + size) &&
+                                  leads_on(file, end + zeros_at(file, end)));
             return isWhole && !isFooter && !isRight && size > raw.size() - at;
         }
         at = skip_zeros(raw, at + size);

@@ -43,6 +43,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace taglib_wasm {
@@ -507,14 +508,20 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
     if (tag == nullptr || delta.isEmpty()) return;
 
     const auto& [single, tipl, tmcl] = split_delta(delta);
-    // The identity of the first comment/lyrics frame each key replaces.
-    std::map<String, FrameIdentity> replacedIdentity;
+    // The identity of the first comment/lyrics frame each key replaces, and its place.
+    std::map<String, std::pair<size_t, FrameIdentity>> replacedIdentity;
+    std::map<const Frame*, size_t> places;
+    const auto note_identity = [&](const Frame* frame, const String& key,
+                                   const FrameIdentity& identity) {
+        const auto [it, isNew] = replacedIdentity.emplace(key, std::pair{places[frame], identity});
+        if (!isNew && places[frame] < it->second.first) it->second = {places[frame], identity};
+    };
     const std::set<Frame*> superseded = superseded_id3v2_frames(tag, delta);
     for (auto* frame : tag->frameList()) {
+        places.emplace(frame, places.size());
         FrameIdentity identity;
-        if (superseded.count(frame) == 0) continue;
-        if (unread_frame_identity(frame, &identity)) {
-            replacedIdentity.emplace(unread_id3v2_field(frame), identity);
+        if (superseded.count(frame) != 0 && unread_frame_identity(frame, &identity)) {
+            note_identity(frame, unread_id3v2_field(frame), identity);
         }
     }
     for (Frame* frame : superseded) tag->removeFrame(frame);
@@ -575,7 +582,7 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         }
         if (FrameIdentity identity; frame_identity(frame, &identity)) {
             for (const auto& [key, _] : frameProps) {
-                replacedIdentity.emplace(key, identity);
+                note_identity(frame, key, identity);
             }
         }
         tag->removeFrame(frame);
@@ -592,7 +599,7 @@ inline void apply_id3v2_delta(TagLib::ID3v2::Tag* tag,
         if (created == nullptr) continue;
         if (const auto it = replacedIdentity.find(key);
             it != replacedIdentity.end()) {
-            inherit_identity(created, it->second);
+            inherit_identity(created, it->second.second);
         }
         tag->addFrame(created);
     }

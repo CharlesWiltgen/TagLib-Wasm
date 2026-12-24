@@ -498,7 +498,7 @@ frame, named as in the entry above.
 The same goes for a comment (`COMM`), lyrics (`USLT`) or a named field (`TXXX`) whose text
 cannot be decoded. Where only its description cannot be, or that of a picture (`APIC`), the
 description is read by its likely byte order, and the text or picture is shown. A comment, lyrics
-or web address is then shown under its description too, as `COMMENT:My note`, `LYRICS:My note`
+or web address is then shown under its description, as `COMMENT:My note`, `LYRICS:My note`
 or `URL:My shop`, like one whose description needs no guess.
 
 A save that writes the frame anew still drops one of several values in a text frame, when it
@@ -1084,6 +1084,20 @@ does not concern keeps its bytes, also one that cannot be read. An edited field 
 as UTF-8. All fields end up in one list. `clearTags()` removes them all.
 
 **Tests.** `tests/wav-info.test.ts`.
+
+### WAV and AIFF: an edit deletes a second tag or block of broadcast data
+
+**TagLib.** Some programs write a tag to a chunk named `id3 `, others to one named `ID3 `, so a
+file can have both. TagLib reads the first one and deletes both in a save. In a WAV, it reads the
+last of several `bext` or iXML chunks and deletes the others. It also reads iXML that is not UTF-8
+as empty, and then deletes it.
+
+**TagLib-Wasm.** Several tags are read as one, by the rules for several ID3v2 tags at the start of
+a file. An edit of the text writes one tag with all that was shown. Without one, the chunks stay as
+they were, and so does a second chunk that is no ID3v2 tag. All `bext` and iXML chunks keep their
+bytes, until `setBextData()` or `setIxml()` replaces or removes all of that kind.
+
+**Tests.** `tests/riff-repeated-chunks.test.ts`.
 
 ### WAV and AIFF: an edit changes what stands behind the file, or is not stored
 

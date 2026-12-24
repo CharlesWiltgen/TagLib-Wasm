@@ -19,6 +19,7 @@
 #include "taglib_id3v23_text.h"
 #include "taglib_pair_totals.h"
 #include "taglib_property_spellings.h"
+#include "taglib_riff_sizes.h"
 
 #include <id3v2tag.h>
 #include <mpeg/id3v2/frames/attachedpictureframe.h>
@@ -69,7 +70,7 @@ class StackedId3v2Tags {
 public:
     virtual ~StackedId3v2Tags() = default;
 
-    /** Whether the file starts with more than one tag. */
+    /** Whether the file has more than one tag, in a row at its start or in chunks. */
     bool stacked = false;
     /** Where the first tag starts, and its version. */
     TagLib::offset_t location = 0;
@@ -77,6 +78,9 @@ public:
     /** How many bytes of the tags the fold read, and where TagLib counts them to end. */
     TagLib::offset_t readSize = 0;
     TagLib::offset_t end = 0;
+    /** In a WAV or AIFF: the chunks with the tags, and those that the fold did not read whole. */
+    RiffChunks::Chunks chunks;
+    RiffChunks::Chunks unreadChunks;
     /** The parts of the tags the fold did not read, from and to, in the file's order. */
     std::vector<std::pair<TagLib::offset_t, TagLib::offset_t>> unread;
     /** The folded tag in the form its bytes are kept in; empty when none can be. */

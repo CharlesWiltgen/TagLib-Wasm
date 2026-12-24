@@ -1107,6 +1107,26 @@ describe("a save in another ID3v2 version keeps odd values", () => {
       }
     });
 
+    it(`[${backend}] an edit keeps the language of the first comment, decoded or not`, async () => {
+      const mine = described("COMM", wide("", true), wide("Hello", true));
+      const theirs = described("COMM", wide("", true), wide("Hallo", false));
+      Buffer.from(theirs[1].buffer).write("deu", 1);
+      for (const [frames, language] of [
+        [[mine, theirs], "eng"],
+        [[theirs, mine], "deu"],
+      ] as [Frames, string][]) {
+        const bytes = await saveAs(backend, tagged(4, frames), {}, (file) =>
+          file.setProperty("comment", "New"),
+        );
+        const languages = await read(backend, bytes, (f) =>
+          f
+            .getId3v2Frames("COMM")
+            .map(({ data }) => Buffer.from(data).toString("latin1", 1, 4)),
+        );
+        expect(languages).toStrictEqual([language]);
+      }
+    });
+
     it(`[${backend}] an edit replaces such a field in a FLAC's ID3v2 tag too`, async () => {
       const flac = await readFile(FIXTURE_PATH.flac);
       for (const [id, key] of FIELDS) {

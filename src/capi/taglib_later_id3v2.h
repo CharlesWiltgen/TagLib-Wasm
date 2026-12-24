@@ -18,6 +18,10 @@
  * is written, and the bytes the fold did not read (the rest of a damaged tag,
  * tags past the limits) stay behind it. Appended ID3v2 tags are not read.
  *
+ * A WAV or AIFF can have its tags in several chunks, as "id3 " and "ID3 ". TagLib reads the
+ * first and deletes all at a save (taglib-mfmy.164). They fold by the same rules. A chunk
+ * that the fold did not read whole stays, behind the one with the folded tag.
+ *
  * A save compares the first tag with its stored form: its own bytes, or the
  * fold's. Only the frames of a field that differs are replaced; everything else,
  * frames TagLib cannot represent included, keeps its bytes (saved_frames).
@@ -42,6 +46,7 @@
 #include <mpeg/id3v2/frames/chapterframe.h>
 #include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
+#include <rifffile.h>
 #include <tfile.h>
 #include <trueaudiofile.h>
 #include <tstring.h>
@@ -607,6 +612,40 @@ inline void fold(Tag* first, const LaterTags& later) {
     if (!lost.isEmpty()) give_fields(first, lost, before);
 }
 
+/** The tags in the chunks behind the first one of a WAV or AIFF. */
+inline LaterTags read_later_chunks(TagLib::RIFF::File& file, StackedId3v2Tags& stack) {
+    using TagLib::ID3v2::Header;
+    LaterTags later;
+    RiffChunks::Chunks chunks = RiffChunks::id3v2_chunks(file);
+    if (chunks.size() < 2) return later;
+    stack.stacked = true;
+    unsigned int frames = 0;
+    for (size_t i = 0; i < chunks.size(); ++i) {
+        const ByteVector& data = chunks[i].second;
+        const bool isTag = is_tag_header(data.mid(0, Header::size()));
+        const ByteVector raw =
+            isTag ? data.mid(0, Header(data.mid(0, Header::size())).completeTagSize()) : data;
+        if (i == 0) {
+            stack.version = isTag ? Header(raw).majorVersion() : 4;
+            if (!isTag) stack.unreadChunks.push_back(chunks[i]);
+            continue;
+        }
+        const auto extent = isTag ? read_size(raw) : std::nullopt;
+        const ByteVector part = extent ? read_part(raw, *extent) : ByteVector();
+        if (extent) frames += count_frames(part);
+        const bool isRead = extent && later.parsed.size() < kMaxTags && frames <= kMaxFrames;
+        if (isRead) {
+            later.parsed.push_back(std::make_unique<ParsedId3v2Tag>(part));
+            if (const auto plain = plain_form(part)) later.plain.push_back(*plain);
+        }
+        if (!isRead || tag_bounds_detail::skip_zeros(data, *extent) < data.size()) {
+            stack.unreadChunks.push_back(chunks[i]);
+        }
+    }
+    stack.chunks = std::move(chunks);
+    return later;
+}
+
 /** Note in \a stack the form the folded \a first is stored in, and what it holds. */
 inline void note_folded(TagLib::File* file, const Tag* first, LaterTags& later,
                         StackedId3v2Tags& stack) {
@@ -630,7 +669,9 @@ inline void fold_later_id3v2_tags(TagLib::File* file) {
     auto* stack = dynamic_cast<StackedId3v2Tags*>(file);
     auto* first = stack == nullptr ? nullptr : file_id3v2_tag(*file, false);
     if (first == nullptr) return;
-    LaterTags later = read_later_tags(file, first, *stack);
+    auto* riff = dynamic_cast<TagLib::RIFF::File*>(file);
+    LaterTags later = riff != nullptr ? read_later_chunks(*riff, *stack)
+                                      : read_later_tags(file, first, *stack);
     if (!stack->stacked) return;
     fold(first, later);
     note_folded(file, first, later, *stack);
@@ -742,6 +783,7 @@ inline StackedId3v2Save prepare_stacked_id3v2(TagLib::File* file,
     if (stack == nullptr || first == nullptr) return save;
     save.active = true;
     save.whole = keeps_stacked_id3v2(file, version);
+    if (!stack->chunks.empty()) return save;
     if (save.whole) {
         save.bytes = read_at(file, stack->location,
                              static_cast<unsigned int>(stack->end - stack->location));
@@ -761,6 +803,15 @@ inline void settle_stacked_id3v2(TagLib::File* file, const StackedId3v2Save& sav
     const StackedId3v2Tags* stack = stacked_id3v2_tags(file);
     const auto* first = file_id3v2_tag(*file, false);
     if (!save.active || stack == nullptr || first == nullptr) return;
+    if (auto* riff = dynamic_cast<TagLib::RIFF::File*>(file)) {
+        RiffChunks::Chunks chunks = stack->chunks;
+        if (!save.whole) {
+            chunks = first->isEmpty() ? RiffChunks::Chunks() : RiffChunks::id3v2_chunks(*riff);
+            chunks.insert(chunks.end(), stack->unreadChunks.begin(), stack->unreadChunks.end());
+        }
+        RiffChunks::write_id3v2_chunks(*riff, chunks);
+        return;
+    }
     const TagLib::offset_t at = stack->location;
     const TagLib::ByteVector head = read_at(file, at, Header::size());
     const unsigned int written =

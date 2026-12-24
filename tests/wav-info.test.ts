@@ -198,6 +198,53 @@ describe.each(BACKENDS)("[%s] the INFO list of a WAV", (backend) => {
     expect(listsOf(saved)).toStrictEqual([damaged]);
   });
 
+  it("keeps the byte behind an odd field when it is no padding", async () => {
+    const cut = Buffer.concat([
+      latin1("ICMT"),
+      u32(100),
+      latin1("cut comment!"),
+    ]);
+    const odd = Buffer.concat([latin1("IART"), u32(5), latin1("Alice")]);
+    const saved = await edited(wav([odd, cut]), setAlbum);
+    const kept = Buffer.concat(listsOf(saved));
+    expect(kept.toString("latin1").replace(ALBUM.toString("latin1"), "")).toBe(
+      Buffer.concat([odd, cut]).toString("latin1"),
+    );
+  });
+
+  it("does not join what cannot be read in two lists", async () => {
+    const cut = (name: string, size: number, text: string) =>
+      Buffer.concat([latin1(name), u32(size), latin1(text)]);
+    const first = cut("ICMT", 30, "cut comment!");
+    const second = cut("IGNR", 24, "genre cut in the mid");
+    const source = wav(
+      [field("INAM", "T1"), first],
+      [field("IART", "A"), field("IGNR", "Rock"), second],
+    );
+    const before = await shown(source);
+    const saved = await edited(source, setAlbum);
+    expect(await shown(saved)).toStrictEqual({ ...before, album: ["New"] });
+    for (const each of [first, second])
+      expect(Buffer.from(saved).includes(each)).toBe(true);
+  });
+
+  it("replaces a field that shows nothing when its value is set", async () => {
+    const source = wav([chunk("IART", latin1("\0hidden")), field("INAM", "T")]);
+    const saved = await edited(source, (f) => f.setProperty("artist", "New"));
+    expect(listsOf(saved)).toStrictEqual([
+      Buffer.concat([field("IART", "New"), field("INAM", "T")]),
+    ]);
+  });
+
+  it("saves many long fields of one name in a short time", async () => {
+    const fields = Array.from({ length: 20_000 }, () => field("IART", "A"));
+    const source = wav([...fields, field("IART", "B".repeat(1_000_000))]);
+    const start = performance.now();
+    await edited(source, setAlbum);
+    // It took 16 s. A busy machine needs less than 1.
+    expect(performance.now() - start).toBeLessThan(5000);
+  });
+
   it("is gone when the tags are cleared", async () => {
     setBufferMode(backend === "emscripten");
     try {
@@ -205,6 +252,7 @@ describe.each(BACKENDS)("[%s] the INFO list of a WAV", (backend) => {
         field("IART", "Bj\xf6rk"),
         field("IART", "Two"),
         field("I\x01AB", "Thing"),
+        field("IKEY", "A keyword"),
         field("ICMT", "Comment", 0x7fffff),
       ]);
       expect(listsOf(await clearTags(source))).toStrictEqual([]);

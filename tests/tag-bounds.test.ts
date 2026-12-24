@@ -308,6 +308,15 @@ const INTACT: [string, string, Buffer, Buffer][] = [
           MP3,
         ],
       ],
+      [
+        "such a header in its padding, and zeros behind it",
+        [
+          id3v2(20, 14 + 60),
+          id3v2(0, 4000).subarray(0, 10),
+          Buffer.alloc(130),
+          MP3,
+        ],
+      ],
     ] as [string, Buffer[]][]
   ).map(([name, parts]): [string, string, Buffer, Buffer] => [
     name,

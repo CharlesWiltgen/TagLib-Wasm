@@ -12,7 +12,7 @@
 
 #include "taglib_pictures_support.h"
 #include "taglib_rating_core.h"
-#include "taglib_wav_info.h"
+#include "taglib_wav_file.h"
 
 #include <flacfile.h>
 #include <mp4file.h>

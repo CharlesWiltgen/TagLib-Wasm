@@ -1,7 +1,7 @@
 #include "taglib_bwf.h"
 #include "core/taglib_msgpack_safe.h"
 #include "taglib_flac_save.h"
-#include "taglib_wav_info.h"
+#include "taglib_wav_file.h"
 
 #include <tfile.h>
 #include <tstring.h>
@@ -52,12 +52,12 @@ bool get_ixml(TagLib::File* file, TagLib::String* out) {
 }
 
 void set_bext(TagLib::File* file, const TagLib::ByteVector& data) {
-    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) { wav->setBEXTData(data); return; }
+    if (auto* wav = dynamic_cast<taglib_wasm::WavFile*>(file)) { wav->setBEXTData(data); return; }
     if (auto* flac = dynamic_cast<taglib_wasm::FlacFile*>(file)) flac->setBEXTData(data);
 }
 
 void set_ixml(TagLib::File* file, const TagLib::String& data) {
-    if (auto* wav = dynamic_cast<TagLib::RIFF::WAV::File*>(file)) { wav->setiXMLData(data); return; }
+    if (auto* wav = dynamic_cast<taglib_wasm::WavFile*>(file)) { wav->setiXMLData(data); return; }
     if (auto* flac = dynamic_cast<taglib_wasm::FlacFile*>(file)) flac->setiXMLData(data);
 }
 

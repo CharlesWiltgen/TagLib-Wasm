@@ -195,8 +195,11 @@ inline bool give_id3v1_only_fields(TagLib::MPEG::File* mpeg, const Id3v1OnlyFiel
     // Nobody edited a field whose text cannot be decoded: it stays, behind the one given.
     std::vector<TagLib::ID3v2::Frame*> unread;
     const auto delta = tag_removal_detail::giving_delta(v2, only.fields, only.before);
-    for (auto* frame : superseded_id3v2_frames(v2, delta)) {
-        if (!unread_id3v2_field(frame).isEmpty()) unread.push_back(frame);
+    const auto superseded = superseded_id3v2_frames(v2, delta);
+    for (auto* frame : v2->frameList()) {
+        if (superseded.contains(frame) && !unread_id3v2_field(frame).isEmpty()) {
+            unread.push_back(frame);
+        }
     }
     for (auto* frame : unread) v2->removeFrame(frame, false);
     property_patch_detail::apply_tag_delta(v2, delta, only.before, {});

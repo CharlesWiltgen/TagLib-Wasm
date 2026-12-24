@@ -71,6 +71,40 @@ struct RiffChunks : TagLib::RIFF::File {
         Size size;
     };
 
+    /** The names and contents of the chunks that hold an ID3v2 tag. */
+    using Chunks = std::vector<std::pair<TagLib::ByteVector, TagLib::ByteVector>>;
+
+    static Chunks id3v2_chunks(TagLib::RIFF::File& file) {
+        Chunks chunks;
+        for (unsigned int i = 0; i < count_of(file); i++) {
+            const TagLib::ByteVector name = (file.*&RiffChunks::chunkName)(i);
+            if (name == "ID3 " || name == "id3 ") chunks.emplace_back(name, data_of(file, i));
+        }
+        return chunks;
+    }
+
+    /** Write \a chunks in place of all that id3v2_chunks() gives. */
+    static void write_id3v2_chunks(TagLib::RIFF::File& file, const Chunks& chunks) {
+        constexpr void (TagLib::RIFF::File::*remove)(const TagLib::ByteVector&) =
+            &RiffChunks::removeChunk;
+        for (const char* name : {"ID3 ", "id3 "}) (file.*remove)(name);
+        for (const auto& [name, data] : chunks) add_chunk(file, name, data);
+    }
+
+    /**
+     * Add a chunk at the end. TagLib adds a second one of a name only for "LIST", so it is
+     * written as that and gets its name in the file. TagLib's list has it as a LIST until
+     * the file is read again.
+     */
+    static void add_chunk(TagLib::RIFF::File& file, const TagLib::ByteVector& name,
+                          const TagLib::ByteVector& data) {
+        constexpr void (TagLib::RIFF::File::*add)(const TagLib::ByteVector&,
+                                                  const TagLib::ByteVector&, bool) =
+            &RiffChunks::setChunkData;
+        (file.*add)("LIST", data, true);
+        file.insert(name, offset_of(file, count_of(file) - 1) - 8, 4);
+    }
+
     /** What TagLib has to read, beside what it does already, to come to the rules above. */
     static Readings next_readings(TagLib::RIFF::File& file) {
         const auto audio = first_audio(file);
