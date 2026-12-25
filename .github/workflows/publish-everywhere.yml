@@ -32,6 +32,7 @@ concurrency:
 #    (wasi-sdk's prebuilt libc++ archives embed the builder's absolute paths,
 #    so only a CI/Linux build is valid; taglib-yk7j), which is why the publish
 #    workflow is the one place that produces the copy the package ships.
+#    Then exercise the finished npm package, before any registry write.
 # 2. test-windows: Run the Windows Vitest suite before any registry write (the
 #    per-push CI is ubuntu-only; nightly runs cover drift)
 # 3. publish-jsr: Publish to JSR first (fail-fast if JSR OIDC is not working)
@@ -284,6 +285,15 @@ jobs:
         if: steps.check.outputs.should-publish == 'true'
         run: pnpm run build
 
+      - name: Verify the browser Wasm is the tested one
+        if: steps.check.outputs.should-publish == 'true'
+        # CI tests the committed files and makes the same comparison (ci.yml).
+        run: |
+          if ! git diff --exit-code --stat -- build/taglib-web.wasm build/taglib-wrapper.js; then
+            echo "::error::The Emscripten build differs from the committed files, which CI tested."
+            exit 1
+          fi
+
       - name: Verify build artifacts
         if: steps.check.outputs.should-publish == 'true'
         run: |
@@ -317,7 +327,28 @@ jobs:
           mkdir publish-dir
           tar -xzf "$TARBALL" -C publish-dir --strip-components=1
           rm "$TARBALL"
+          # npm adds the commit itself only in a checkout, and publish-npm has none.
+          (cd publish-dir && npm pkg set gitHead="$GITHUB_SHA")
           ls -la publish-dir publish-dir/dist
+
+      - name: Setup Deno
+        if: steps.check.outputs.should-publish == 'true'
+        # The verification below runs the same probes as the one after the
+        # publish, including its Deno leg. Same pinned version as CI.
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: "2.9.6"
+
+      - name: Verify the staged package before publishing
+        if: steps.check.outputs.should-publish == 'true'
+        # Here, before the first registry: JSR gets the version before npm does,
+        # and neither lets a version be replaced. The verifier packs publish-dir
+        # itself (applying its `files`), asserts the installed tree carries every
+        # file the registry must receive and exactly the version this run
+        # publishes, then runs the Node and Deno probes.
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/verify-published.mjs publish-dir "$VERSION"
 
       - name: Upload the npm package
         if: steps.check.outputs.should-publish == 'true'
@@ -469,12 +500,6 @@ jobs:
     outputs:
       published: ${{ steps.publish.outputs.published }}
     steps:
-      # The pre-publish verification below runs this commit's
-      # scripts/verify-published.mjs and reads a fixture from tests/test-files,
-      # so the repository has to be here. The package itself is in publish-dir,
-      # built from this same SHA; the verification also checks its version.
-      - uses: actions/checkout@v7
-
       # No project dependency install in this job, so no pnpm store cache: npm
       # is retained as the registry client, not as the package manager — the
       # release path's OIDC trusted publishing is verified against the npm CLI.
@@ -510,23 +535,6 @@ jobs:
             echo "::error::ACTIONS_ID_TOKEN_REQUEST_URL is unset — the job lacks 'id-token: write'."
             exit 1
           fi
-
-      - name: Setup Deno
-        # The pre-publish verification runs the same probes as the post-publish
-        # one, including its Deno leg. Same pinned version as CI.
-        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
-        with:
-          deno-version: "2.9.6"
-
-      - name: Verify the staged package before publishing
-        # Irreversibility is the point: an npm version cannot be unpublished
-        # after 24h, so the artifact is exercised BEFORE the PUT. The verifier
-        # packs publish-dir itself (applying its `files`), asserts the installed
-        # tree carries every file the registry must receive and exactly the
-        # version this run publishes, then runs the Node and Deno probes.
-        env:
-          VERSION: ${{ needs.prepare-and-build.outputs.version }}
-        run: node scripts/verify-published.mjs publish-dir "$VERSION"
 
       - name: Publish to NPM with retry
         id: publish
@@ -669,12 +677,12 @@ jobs:
           "
 
       - name: Verify the rewritten manifest
-        # The npm leg verified this same dist/ byte-for-byte; what differs on
+        # prepare-and-build verified this same dist/; what differs on
         # this leg is the manifest rewritten above, so check that the rewrite
         # produced a publishable one: the scoped name, the registry, and every
         # path the manifest points at must exist in the staging directory.
         # (This leg deliberately does not re-run the wasm/Deno probes: they
-        # exercise dist/, which the npm leg already verified.)
+        # exercise dist/, which prepare-and-build already verified.)
         run: |
           node -e "
             const { existsSync, readFileSync } = require('node:fs');
