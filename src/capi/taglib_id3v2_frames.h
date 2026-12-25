@@ -75,18 +75,19 @@ inline TagLib::ID3v2::Tag* file_id3v2_tag(TagLib::File& file, bool create) {
 }
 
 /**
- * The ID of the first frame, \a frame or one inside it, whose meaning a render
- * would change, or nothing. TagLib's renderer writes every flag as zero, so an
+ * The first frame, \a frame or one inside it, whose meaning a render
+ * would change, or null. TagLib's renderer writes every flag as zero, so an
  * encrypted frame, one with a grouping byte, and a compressed one that cannot
  * be inflated (taglib_id3v2_factory.h) come back as other content. An ID3v2.2 frame
  * without a newer name cannot be written at all.
  */
-inline TagLib::ByteVector opaque_id3v2_frame(const TagLib::ID3v2::Frame* frame) {
+inline const TagLib::ID3v2::Frame* opaque_id3v2_frame(
+    const TagLib::ID3v2::Frame* frame) {
     const auto* header = frame != nullptr ? frame->header() : nullptr;
-    if (header == nullptr) return {};
+    if (header == nullptr) return nullptr;
     if (header->encryption() || header->groupingIdentity() ||
         header->compression() || header->frameID().size() != 4) {
-        return frame->frameID();
+        return frame;
     }
     const TagLib::ID3v2::FrameList* inside = nullptr;
     if (const auto* chapter =
@@ -97,11 +98,11 @@ inline TagLib::ByteVector opaque_id3v2_frame(const TagLib::ID3v2::Frame* frame) 
                        frame)) {
         inside = &contents->embeddedFrameList();
     }
-    if (inside == nullptr) return {};
+    if (inside == nullptr) return nullptr;
     for (const auto* embedded : *inside) {
-        if (const auto id = opaque_id3v2_frame(embedded); !id.isEmpty()) return id;
+        if (const auto* opaque = opaque_id3v2_frame(embedded)) return opaque;
     }
-    return {};
+    return nullptr;
 }
 
 }  // namespace taglib_wasm

@@ -187,7 +187,7 @@ inline std::vector<UserTextFrame*> user_frames(TagLib::ID3v2::Tag* tag,
     for (auto* frame : tag->frameList("TXXX")) {
         auto* user = dynamic_cast<UserTextFrame*>(frame);
         if (user != nullptr && user->description() == description &&
-            opaque_id3v2_frame(user).isEmpty()) {
+            opaque_id3v2_frame(user) == nullptr) {
             found.push_back(user);
         }
     }

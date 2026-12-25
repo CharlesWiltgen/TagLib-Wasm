@@ -617,6 +617,53 @@ describe("a compressed frame that cannot be unpacked", () => {
   }
 });
 
+describe("a save that a frame prevents", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] names the frame and the one reason`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const unread = (
+        id: string,
+        format: number,
+        body = enc.encode("abcdef"),
+      ) => frame(4, id, body, { format });
+      const packed = (megabytes: number) => {
+        const size = megabytes * 1024 * 1024;
+        const content = cat(syncsafe(size), deflateSync(new Uint8Array(size)));
+        return unread("PRIV", V24_COMPRESSED, content);
+      };
+      const reasonFor = async (version: Version, ...frames: Uint8Array[]) => {
+        const source = await FILES.mp3(tag(version, 0, ...frames, padding));
+        const file = await tl.open(source);
+        try {
+          file.setProperty("title", "New");
+          // Another version, so no frame can keep its bytes.
+          const save = () => file.save({ id3v2Version: version === 4 ? 3 : 4 });
+          const { message } = expectThrows(save, "SAVE_REFUSED");
+          return /ID3v2 frame .*?(?=\. )/.exec(message)?.[0];
+        } finally {
+          file.dispose();
+        }
+      };
+      expect([
+        await reasonFor(4, unread("TPE1", 0x04)),
+        await reasonFor(
+          4,
+          unread("TPE2", 0x40, enc.encode("\u0001\u0003Name")),
+        ),
+        await reasonFor(4, damagedZlib()),
+        await reasonFor(4, packed(40), packed(40)),
+        await reasonFor(2, frame(2, "XYZ", enc.encode("abc"))),
+      ]).toStrictEqual([
+        "ID3v2 frame TPE1 cannot be preserved: it is encrypted",
+        "ID3v2 frame TPE2 cannot be preserved: it belongs to a group of frames",
+        "ID3v2 frame APIC cannot be preserved: its content cannot be read",
+        "ID3v2 frame PRIV cannot be preserved: the compressed frames of the file unpack to more than 64 MB",
+        "ID3v2 frame XYZ cannot be preserved: it is from ID3v2.2 and has no newer name",
+      ]);
+    });
+  }
+});
+
 describe("a tag made to be slow to read", () => {
   for (const backend of BACKENDS) {
     it(`[${backend}] opens in time linear in its size`, async () => {

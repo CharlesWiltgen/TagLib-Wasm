@@ -101,12 +101,35 @@ inline bool settle_kept(TagLib::File* file, const TagLib::ByteVector& kept) {
                           : taglib_wasm::settle_id3v2_frames(file, kept);
 }
 
-/** The ID of the first frame in \a tag that a save cannot preserve, or "". */
+/** Why a render would change the meaning of \a frame (opaque_id3v2_frame). */
+inline std::string opaque_reason(const TagLib::ID3v2::Frame* frame) {
+    const TagLib::ID3v2::Frame::Header* header = frame->header();
+    if (header->encryption()) return "it is encrypted";
+    if (header->groupingIdentity()) return "it belongs to a group of frames";
+    if (header->frameID().size() != 4) {
+        return "it is from ID3v2.2 and has no newer name";
+    }
+    // Behind the length of the content. Nothing is inflated from a damaged one.
+    constexpr unsigned int kLengthField = 4;
+    const auto* packed = dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame);
+    const bool isWhole =
+        packed != nullptr &&
+        !TagLib::zlib::decompress(packed->data().mid(kLengthField),
+                                  taglib_wasm::kMaxInflated)
+             .isEmpty();
+    return isWhole ? "the compressed frames of the file unpack to more than 64 MB"
+                   : "its content cannot be read";
+}
+
+/** The first frame in \a tag that a save cannot preserve, and why, or "". */
 inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
     if (tag == nullptr) return {};
     for (const auto* frame : tag->frameList()) {
-        const TagLib::ByteVector id = taglib_wasm::opaque_id3v2_frame(frame);
-        if (!id.isEmpty()) return std::string(id.data(), id.size());
+        const auto* opaque = taglib_wasm::opaque_id3v2_frame(frame);
+        if (opaque == nullptr) continue;
+        const TagLib::ByteVector id = opaque->frameID();
+        return std::string(id.data(), id.size()) + " cannot be preserved: " +
+               opaque_reason(opaque);
     }
     return {};
 }
@@ -209,9 +232,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "ID3v2 frame " + opaque +
-            " cannot be preserved (encrypted, grouped, compressed and "
-            "damaged or too large, or from ID3v2.2 without a newer name). "
-            "Remove it with removeId3v2Frames() or replace it before saving";
+            ". Remove it with removeId3v2Frames() or replace it before saving";
         return outcome;
     }
     if (taglib_wasm::hides_mp4_parts(established)) {

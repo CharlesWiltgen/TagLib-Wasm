@@ -52,7 +52,7 @@ using TagLib::ID3v2::Frame;
 using TagLib::ID3v2::Tag;
 
 inline bool is_opaque(const Frame* frame) {
-    return !opaque_id3v2_frame(frame).isEmpty();
+    return opaque_id3v2_frame(frame) != nullptr;
 }
 
 /** Whether TagLib renders \a frame. It drops TDAT and TIME, parts of the date. */
