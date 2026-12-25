@@ -521,15 +521,15 @@ TagLib also shortens some frames that it can read, when it writes the tag anew, 
 another ID3v2 version. It drops the text behind a NUL in a comment or a web address, a web address
 (`WXXX`) in UTF-16 or without a description, names or text without a byte order mark in an attached
 file (`GEOB`), synchronized lyrics (`SYLT`) or an ownership frame (`OWNE`), and part of a play count
-(`POPM`) of more than 4 bytes. TagLib-Wasm writes such a
-frame with the content that it had, unless you edit it. A frame inside a chapter is written as
-TagLib writes it.
+(`POPM`) of more than 4 bytes. TagLib-Wasm keeps such a frame whole until you edit one of its
+values, also inside a chapter. `getId3v2Frames()` gives all of it, and `setId3v2Frames()` stores
+all of it, so a frame can be copied to another file.
 
 A save that writes the frame anew still drops one of several values in a text frame, when it
 alone cannot be decoded. The frame shows the others.
 
 **Tests.** `tests/id3-save-options.test.ts` ("a save in another ID3v2 version keeps
-odd values").
+odd values"), `tests/id3v2-frames.test.ts` ("a raw frame keeps all of its content").
 
 ### ID3v2: a second tag at the start of the file is deleted
 

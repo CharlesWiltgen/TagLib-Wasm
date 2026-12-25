@@ -45,7 +45,8 @@ export interface Rating {
  *
  * `data` is the frame BODY only (no 10-byte header); the caller owns the
  * body encoding. Reads of TagLib-modeled IDs (TIT2, APIC, ...) return
- * TagLib's canonical rendering; see the raw-frames docs for caveats.
+ * TagLib's canonical rendering, or for a comment, web address and some others
+ * that TagLib reads only in part, all that the file has; see the raw-frames docs.
  */
 export interface Id3v2Frame {
   /** 4-character frame ID matching [A-Z0-9]{4}, e.g. "TXXX", "RGAD" */

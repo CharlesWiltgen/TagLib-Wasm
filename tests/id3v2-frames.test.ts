@@ -821,3 +821,131 @@ it("read-freshness for modeled IDs reports the live tag on both backends (spec c
   // ...and the raw read cannot silently diverge between the backends.
   expect(results["wasi"]).toStrictEqual(results["emscripten"]);
 });
+
+const withoutId3v2 = (bytes: Buffer) =>
+  bytes.subarray(
+    10 + ((bytes[6] << 21) | (bytes[7] << 14) | (bytes[8] << 7) | bytes[9]),
+  );
+const latin = (text: string) => Buffer.from(text, "latin1");
+const wide = (text: string) => Buffer.from(text, "utf16le");
+/** Frames that TagLib does not read in full. */
+const ODD_FRAMES: Record<string, [id: string, body: Buffer]> = {
+  "a web address in UTF-16": [
+    "WXXX",
+    Buffer.concat([latin("\x01\xff\xfed\0\0\0\xff\xfe"), wide("http://a.b")]),
+  ],
+  "a web address behind a NUL": ["WOAF", latin("http://a\0http://b")],
+  "a comment with text behind a NUL": ["COMM", latin("\0engd\0one\0two")],
+  "lyrics with text behind a NUL": ["USLT", latin("\0engd\0one\0two")],
+  "a file with names without a byte order mark": [
+    "GEOB",
+    Buffer.concat([latin("\x01a/b\0"), wide("f\0d\0"), latin("DATA")]),
+  ],
+  "synchronized lyrics without a byte order mark": [
+    "SYLT",
+    Buffer.concat([
+      latin("\x01eng\x02\x01\xff\xfed\0\0\0"),
+      wide("la\0"),
+      latin("\0\0\0\x09"),
+    ]),
+  ],
+  "an owner without a byte order mark": [
+    "OWNE",
+    Buffer.concat([latin("\x01USD1\x0020200101"), wide("shop")]),
+  ],
+  "a long play count": ["POPM", latin("a@b\0\xc8\0\0\0\x01\x02\x03")],
+};
+
+for (const backend of BACKENDS) {
+  describe(`[${backend}] a raw frame keeps all of its content (taglib-mfmy.167)`, () => {
+    for (const [what, [id, body]] of Object.entries(ODD_FRAMES)) {
+      it(what, async () => {
+        const taglib = await TagLib.initialize({ forceWasmType: backend });
+        const own = new Uint8Array(body);
+        const bodies = (file: AudioFile) =>
+          file.getId3v2Frames(id).map((frame) => frame.data);
+        const saved = async (
+          bytes: Uint8Array,
+          edit: (file: AudioFile) => void,
+          id3v2Version: 3 | 4,
+        ) => {
+          using file = await taglib.open(bytes);
+          edit(file);
+          file.save({ id3v2Version });
+          return file.getFileBuffer();
+        };
+        const source = new Uint8Array(await readFile(MP3_FIXTURE));
+        for (const version of [3, 4] as const) {
+          const set = await saved(
+            source,
+            (file) => {
+              file.setId3v2Frames(id, [own]);
+              expect(bodies(file), "right after the call").toStrictEqual([own]);
+            },
+            version,
+          );
+          // Given back as it was read, and saved as the other version.
+          const again = await saved(
+            set,
+            (file) => {
+              expect(bodies(file), `ID3v2.${version}`).toStrictEqual([own]);
+              file.setId3v2Frames(id, bodies(file));
+              file.tag().setTitle("New");
+            },
+            version === 3 ? 4 : 3,
+          );
+          using file = await taglib.open(again);
+          expect(bodies(file), "after another save").toStrictEqual([own]);
+        }
+      });
+    }
+
+    it("also when the file stores it unsynchronised", async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const [id, body] = ODD_FRAMES["a web address in UTF-16"];
+      // A zero stands behind each 0xFF that a player could take for audio.
+      const stored = Buffer.from(
+        [...body].flatMap((byte) => (byte === 0xff ? [byte, 0] : [byte])),
+      );
+      const size = (length: number) => [0, 0, 0, length];
+      const source = Buffer.concat([
+        latin("ID3\x04\0\0"),
+        Buffer.from(size(stored.length + 10)),
+        latin(id),
+        Buffer.from([...size(stored.length), 0, 2]),
+        stored,
+        withoutId3v2(await readFile(MP3_FIXTURE)),
+      ]);
+      const own = [new Uint8Array(body)];
+      using file = await taglib.open(new Uint8Array(source));
+      const read = file.getId3v2Frames(id).map((frame) => frame.data);
+      file.tag().setTitle("New");
+      file.save({ id3v2Version: 3 });
+      using saved = await taglib.open(file.getFileBuffer());
+      expect([
+        read,
+        saved.getId3v2Frames(id).map((frame) => frame.data),
+      ]).toStrictEqual([own, own]);
+    });
+
+    // Says that the frame does not outlive its value. It passed before the fix too.
+    it("until its value is edited", async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      using file = await taglib.open(
+        new Uint8Array(await readFile(MP3_FIXTURE)),
+      );
+      file.removeId3v2Frames("COMM");
+      file.setId3v2Frames("COMM", [new Uint8Array(latin("\0eng\0one\0two"))]);
+      expect(file.tag().comment).toBe("one");
+      file.tag().setComment("new");
+      file.save();
+      using reopened = await taglib.open(file.getFileBuffer());
+      expect([
+        reopened.tag().comment,
+        reopened
+          .getId3v2Frames("COMM")
+          .map(({ data }) => Buffer.from(data).includes("two")),
+      ]).toStrictEqual(["new", [false]]);
+    });
+  });
+}

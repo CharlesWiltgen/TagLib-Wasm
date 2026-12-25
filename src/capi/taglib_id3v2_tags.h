@@ -302,7 +302,13 @@ inline std::vector<ShownFrame> shown_frames(const std::vector<Tag*>& tags) {
  */
 inline ByteVector stated_bytes(Frame* frame) {
     using namespace TagLib::ID3v2;
-    const auto in_utf8 = [](auto* f) {
+    // Not what the frame holds beside its values.
+    const auto frame_bytes = [](Frame* f) {
+        const auto* whole = dynamic_cast<const WholeContent*>(f);
+        return whole != nullptr ? whole->read_fields()
+                                : id3v2_tags_detail::frame_bytes(f).mid(Header::size());
+    };
+    const auto in_utf8 = [&](auto* f) {
         const auto encoding = f->textEncoding();
         f->setTextEncoding(TagLib::String::UTF8);
         const ByteVector bytes = frame_bytes(f);

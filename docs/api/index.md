@@ -2073,7 +2073,8 @@ removeId3v2Frames(id: string): void
 encoding. Frames are built with TagLib's frame factory: an ID TagLib models
 (`TIT2`, `COMM`, `APIC`, …) becomes that real frame type, so typed getters see
 the value immediately and a save renders it through TagLib (the bytes may be
-normalized); an unmodeled ID (`RGAD`, `NCON`, `SYTC`, …) stays an unknown frame
+normalized, but a comment, a web address and some others that TagLib reads only in part
+keep them); an unmodeled ID (`RGAD`, `NCON`, `SYTC`, …) stays an unknown frame
 and its bytes round-trip verbatim. Raw reads report the live tag's current
 frames, including typed edits made before save. Raw and typed writes operate on
 the same live TagLib tag, so for the same frame ID the later write wins.

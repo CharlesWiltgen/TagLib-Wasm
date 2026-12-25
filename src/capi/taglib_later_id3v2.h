@@ -28,9 +28,7 @@
  * frames TagLib cannot represent included, keeps its bytes (saved_frames).
  * TagLib still places the tag, in every container: hold_id3v2_frames() gives it
  * one frame of the same size, and settle_id3v2_frames() writes what it stands
- * for. TagLib writes a tag of another version anew. A frame that it would give less
- * content than it had then keeps its own (keep_own_contents): text behind a NUL, or in
- * UTF-16 without its mark, is not in what TagLib read (taglib-mfmy.165).
+ * for. TagLib writes a tag of another version anew.
  * How a tag's bytes divide into frames is taglib_id3v2_layout.h's to say.
  */
 #ifndef TAGLIB_LATER_ID3V2_H
@@ -444,71 +442,6 @@ inline std::optional<ByteVector> merged_chapter(Frame* frame, unsigned int versi
     return frame->frameID() + size + own->mid(0, 2) + fields;
 }
 
-/** The content in \a bytes, a frame of an ID3v2.\a version tag; nothing if it is packed. */
-inline std::optional<ByteVector> plain_content(const ByteVector& bytes, unsigned int version) {
-    const unsigned int header = frame_header_size(version);
-    if (bytes.size() <= header || (version > 2 && bytes[9] != 0)) return std::nullopt;
-    return bytes.mid(header);
-}
-
-/**
- * Whether TagLib would write less for \a frame than \a content, which it was read from, and
- * that content can stand in a tag of every version. Zeros at the end say nothing.
- */
-inline bool loses_content(Frame* frame, const ByteVector& content) {
-    static const std::set<ByteVector> same{"COMM", "USLT", "GEOB", "SYLT", "OWNE", "POPM"};
-    const ByteVector id = frame->frameID();
-    if (dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame) != nullptr ||
-        (!same.contains(id) && !id.startsWith("W"))) {
-        return false;
-    }
-    const auto without_zeros = [](const ByteVector& bytes) {
-        unsigned int size = bytes.size();
-        while (size > 0 && bytes[static_cast<int>(size) - 1] == 0) --size;
-        return bytes.mid(0, size);
-    };
-    return without_zeros(frame_bytes(frame).mid(TagLib::ID3v2::Header::size())) !=
-           without_zeros(content);
-}
-
-/**
- * Before TagLib writes \a tag anew: give each frame that no edit concerns, and that would
- * lose content, the content that it has in \a plain, the tag's stored form. Returns whether
- * there was any.
- */
-inline bool keep_own_contents(Tag* tag, const PlainTag& plain,
-                              const std::set<std::string>& edited) {
-    using namespace TagLib::ID3v2;
-    const Id3v2FrameFactory factory;
-    TagLib::ID3v2::Header header;
-    header.setMajorVersion(plain.version);
-    std::map<std::string, std::queue<const ByteVector*>> own;
-    for (const ByteVector& bytes : plain.frames) {
-        own[raw_field(factory, bytes, &header)].push(&bytes);
-    }
-    bool isAny = false;
-    // All are taken out and put back, to keep their order.
-    for (Frame* frame : frames_of(tag)) {
-        const std::string field = stored_field(frame);
-        tag->removeFrame(frame, false);
-        auto& candidates = own[field];
-        std::optional<ByteVector> content;
-        if (!edited.contains(field) && !candidates.empty()) {
-            content = plain_content(*candidates.front(), plain.version);
-            candidates.pop();
-        }
-        if (content && loses_content(frame, *content)) {
-            const ByteVector kept = frame->frameID() + SynchData::fromUInt(content->size()) +
-                                    ByteVector(2, '\0') + *content;
-            delete frame;
-            frame = new UnknownFrame(kept);
-            isAny = true;
-        }
-        tag->addFrame(frame);
-    }
-    return isAny;
-}
-
 /**
  * The frames of \a tag as an ID3v2.\a version tag stores them: each one with
  * the bytes it has in one of \a sources, a chapter the fold merged as its copies
@@ -521,25 +454,12 @@ inline ByteVector stored_frames(const Tag* tag, unsigned int version,
     const Id3v2FrameFactory factory;
     TagLib::ID3v2::Header header;
     std::multimap<ByteVector, ByteVector> stored;
+    header.setMajorVersion(version);
     for (const PlainTag& plain : sources) {
-        header.setMajorVersion(plain.version);
+        if (plain.version != version) continue;
         for (const ByteVector& bytes : plain.frames) {
             const std::unique_ptr<Frame> frame(factory.createFrame(bytes, &header));
-            if (frame == nullptr) continue;
-            if (plain.version == version) {
-                stored.emplace(frame_bytes(frame.get()), bytes);
-                continue;
-            }
-            if (!plain_content(bytes, plain.version)) continue;
-            // As TagLib writes it, but for what that would lose.
-            Tag alone;
-            alone.addFrame(factory.createFrame(bytes, &header));
-            const PlainTag own{plain.version, plain.flags, {bytes}};
-            if (keep_own_contents(&alone, own, {})) {
-                stored.emplace(frame_bytes(frame.get()),
-                               render_tag(&alone, version == 3 ? TagLib::ID3v2::v3
-                                                               : TagLib::ID3v2::v4));
-            }
+            if (frame != nullptr) stored.emplace(frame_bytes(frame.get()), bytes);
         }
     }
     ByteVector frames;
@@ -894,12 +814,6 @@ inline std::optional<TagLib::ByteVector> hold_id3v2_frames(
     auto* tag = file_id3v2_tag(*file, false);
     auto frames = first_id3v2_frames(file, version);
     if (!frames) {
-        const TagLib::ByteVector raw = stored_id3v2_tag(file);
-        if (const auto plain = id3v2_layout::plain_form(raw)) {
-            using namespace later_id3v2_detail;
-            ParsedId3v2Tag stored(raw);
-            keep_own_contents(tag, *plain, edited_fields(stored.tag(), tag));
-        }
         if (version != TagLib::ID3v2::v3) return std::nullopt;
         frames = render_id3v23(tag);
     }

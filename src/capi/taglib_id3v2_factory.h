@@ -45,6 +45,12 @@
  * a description is, the rest would be hidden with it: it is read by its likely byte
  * order, or as Latin-1.
  *
+ * CONTENT THAT TAGLIB DOES NOT READ (taglib-mfmy.165, .167). TagLib ends a comment or a web
+ * address at a NUL, reads no web address in UTF-16, and drops text without a byte order
+ * mark. A save as another version, or a frame that an app copied, then lost it. Such a
+ * frame keeps its whole content here, and gives it back until one of its values is
+ * edited (WholeFrame).
+ *
  * CREDITS WITHOUT A NAME (taglib-mfmy.68). TagLib passes over the empty fields of
  * a list of credits, so every name behind one goes to the wrong role. A list that
  * is then odd shows no credits, and an ID3v2.3 save drops its last entry. Here
@@ -75,6 +81,10 @@
 #include <mpeg/id3v2/frames/attachedpictureframe.h>
 #include <mpeg/id3v2/frames/chapterframe.h>
 #include <mpeg/id3v2/frames/commentsframe.h>
+#include <mpeg/id3v2/frames/generalencapsulatedobjectframe.h>
+#include <mpeg/id3v2/frames/ownershipframe.h>
+#include <mpeg/id3v2/frames/popularimeterframe.h>
+#include <mpeg/id3v2/frames/synchronizedlyricsframe.h>
 #include <mpeg/id3v2/frames/tableofcontentsframe.h>
 #include <mpeg/id3v2/frames/textidentificationframe.h>
 #include <mpeg/id3v2/frames/unknownframe.h>
@@ -332,6 +342,60 @@ inline unsigned int embedded_start(const TagLib::ByteVector& fields,
     return at;
 }
 
+/** What TagLib writes for the values of a frame that keeps its whole content. */
+class WholeContent {
+public:
+    virtual ~WholeContent() = default;
+    [[nodiscard]] virtual TagLib::ByteVector read_fields() const = 0;
+};
+
+/** A TagLib frame that gives back all of its content, until a value is edited. */
+template <typename Base>
+class WholeFrame final : public Base, public WholeContent {
+public:
+    /** The frame with \a content that TagLib, or this factory, reads as \a read. */
+    WholeFrame(const TagLib::ByteVector& content, const Base* read)
+        : Base(read->frameID() + TagLib::ID3v2::SynchData::fromUInt(content.size()) +
+               TagLib::ByteVector(2, '\0') + content),
+          content_(content) {
+        if constexpr (requires { this->setDescription(read->description()); }) {
+            this->setDescription(read->description());
+        }
+        this->header()->setVersion(read->header()->version());
+        this->header()->setFrameSize(read->header()->frameSize());
+        read_ = read_fields();
+    }
+
+    [[nodiscard]] TagLib::ByteVector read_fields() const override {
+        // Another version can store them in another encoding.
+        auto* header = this->header();
+        const unsigned int version = header->version();
+        header->setVersion(4);
+        const TagLib::ByteVector fields = Base::renderFields();
+        header->setVersion(version);
+        return fields;
+    }
+
+    /** Whether TagLib writes less than the content. Zeros at the end say nothing. */
+    [[nodiscard]] bool is_needed() const {
+        const auto without_zeros = [](const TagLib::ByteVector& bytes) {
+            unsigned int size = bytes.size();
+            while (size > 0 && bytes[static_cast<int>(size) - 1] == 0) --size;
+            return bytes.mid(0, size);
+        };
+        return without_zeros(read_) != without_zeros(content_);
+    }
+
+protected:
+    [[nodiscard]] TagLib::ByteVector renderFields() const override {
+        return read_fields() == read_ ? content_ : Base::renderFields();
+    }
+
+private:
+    TagLib::ByteVector content_;
+    TagLib::ByteVector read_;
+};
+
 /** Where in a file TagLib read a tag, and the size its own header states. */
 struct Id3v2TagPlace {
     TagLib::offset_t location = 0;
@@ -569,6 +633,39 @@ private:
     }
 
     TagLib::ID3v2::Frame* create_plain_frame(
+        const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
+        const TagLib::ID3v2::Header* tagHeader) const {
+        const TagLib::ByteVector content = data.mid(header->size(), header->frameSize());
+        std::unique_ptr<TagLib::ID3v2::Frame> frame(
+            create_read_frame(data, header, tagHeader));
+        return with_whole_content(std::move(frame), content);
+    }
+
+    /** \a frame, or where TagLib does not read all of its \a content, one that keeps it. */
+    static TagLib::ID3v2::Frame* with_whole_content(
+        std::unique_ptr<TagLib::ID3v2::Frame> frame, const TagLib::ByteVector& content) {
+        using namespace TagLib::ID3v2;
+        const auto keep = [&]<typename Base>(const Base* read) -> Frame* {
+            auto whole = std::make_unique<WholeFrame<Base>>(content, read);
+            if (whole->is_needed()) return whole.release();
+            return frame.release();
+        };
+        const Frame* read = frame.get();
+        if (const auto* f = dynamic_cast<const CommentsFrame*>(read)) return keep(f);
+        if (const auto* f = dynamic_cast<const UnsynchronizedLyricsFrame*>(read)) return keep(f);
+        if (const auto* f = dynamic_cast<const UserUrlLinkFrame*>(read)) return keep(f);
+        if (const auto* f = dynamic_cast<const UrlLinkFrame*>(read)) return keep(f);
+        if (const auto* f = dynamic_cast<const GeneralEncapsulatedObjectFrame*>(read)) {
+            return keep(f);
+        }
+        if (const auto* f = dynamic_cast<const SynchronizedLyricsFrame*>(read)) return keep(f);
+        if (const auto* f = dynamic_cast<const OwnershipFrame*>(read)) return keep(f);
+        if (const auto* f = dynamic_cast<const PopularimeterFrame*>(read)) return keep(f);
+        return frame.release();
+    }
+
+    /** The frame in \a data as TagLib reads it, with the corrections of this factory. */
+    TagLib::ID3v2::Frame* create_read_frame(
         const TagLib::ByteVector& data, TagLib::ID3v2::Frame::Header* header,
         const TagLib::ID3v2::Header* tagHeader) const {
         // TagLib reads a grouped frame's group byte as its content.
