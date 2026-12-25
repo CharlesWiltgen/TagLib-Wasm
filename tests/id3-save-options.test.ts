@@ -1573,6 +1573,14 @@ for (const backend of BACKENDS) {
         [custom("DATE", "2001\x001999-05\0TBA"), textFrame("TYER", "1999")],
         { date: ["2001", "1999-05", "TBA", "1999"] },
       ],
+      [
+        "a year in front",
+        [
+          textFrame("TYER", "1999"),
+          custom("DATE", "1999-12-31\x001999-01-02\x001999-01"),
+        ],
+        { date: ["1999", "1999-12-31", "1999-01-02", "1999-01"] },
+      ],
     ])("shows %s of another program as it is", async (_, frames, expected) => {
       const source = await tagged(...frames);
       source[3] = 3;

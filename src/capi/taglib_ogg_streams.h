@@ -33,17 +33,24 @@ struct Page {
     unsigned int stream = 0;
     unsigned int number = 0;
     bool isFirst = false;
+    /** Which of the files it belongs to, where several are joined to one. */
+    unsigned int part = 0;
     /** The packets that end on it. */
     unsigned int ended = 0;
     /** Whether its last packet goes on in the next page of the stream. */
     bool isOpen = false;
 };
 
-/** Call \a visit with each page of \a file, up to other bytes, while it returns true. */
+/**
+ * Call \a visit with each page of \a file, from the first that TagLib finds up to other
+ * bytes, while it returns true.
+ */
 template <typename Visit>
 void each_page(TagLib::File* file, Visit&& visit) {
     constexpr unsigned int kHeadSize = 27;
-    for (TagLib::offset_t offset = 0;;) {
+    unsigned int part = 0;
+    bool wasFirst = true;
+    for (TagLib::offset_t offset = file->find("OggS"); offset >= 0;) {
         file->seek(offset);
         const TagLib::ByteVector head = file->readBlock(kHeadSize);
         if (head.size() < kHeadSize || !head.startsWith("OggS")) return;
@@ -57,6 +64,9 @@ void each_page(TagLib::File* file, Visit&& visit) {
         page.stream = head.toUInt(14U, false);
         page.number = head.toUInt(18U, false);
         page.isFirst = (head[5] & 2) != 0;
+        if (page.isFirst && !wasFirst) ++part;
+        wasFirst = page.isFirst;
+        page.part = part;
         for (const char size : sizes) {
             const auto bytes = static_cast<unsigned char>(size);
             page.size += bytes;
@@ -106,6 +116,10 @@ inline void renumber(TagLib::File* file, const Page& page, unsigned int number) 
 /** What a save has to know of an Ogg file with several streams; empty for any other. */
 struct OggStreams {
     unsigned int edited = 0;
+    /** Joined files can use one number for a stream of each. */
+    [[nodiscard]] bool is_edited(const ogg_streams_detail::Page& page) const {
+        return page.stream == edited && page.part == 0;
+    }
     /** Whether a page of another stream stands inside a packet that a save writes. */
     bool isInterleaved = false;
     /** The number of each page, in the order of the file. */
@@ -142,7 +156,7 @@ inline OggStreams ogg_streams(TagLib::File* file) {
     bool isOpen = false;
     bool otherInside = false;
     each_page(file, [&](const Page& page) {
-        if (page.stream != streams.edited) {
+        if (!streams.is_edited(page)) {
             streams.otherNumbers.push_back(page.number);
             otherInside = isOpen;
             return true;
@@ -164,10 +178,9 @@ inline void settle_ogg_streams(TagLib::File* file, const OggStreams& streams) {
     std::vector<Page> edited;
     std::vector<Page> others;
     each_page(file, [&](const Page& page) {
-        (page.stream == streams.edited ? edited : others).push_back(page);
+        (streams.is_edited(page) ? edited : others).push_back(page);
         return true;
     });
-    if (edited.size() == streams.editedNumbers.size()) return;
     for (size_t i = 0; i < others.size() && i < streams.otherNumbers.size(); ++i) {
         const unsigned int number = streams.otherNumbers[i];
         if (others[i].number != number) renumber(file, others[i], number);

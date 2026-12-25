@@ -460,6 +460,15 @@ inline void restore_id3v23_text(TagLib::File* file) {
         if (!has_text(left) && shown != values && shown != without_time_mark(values)) {
             continue;
         }
+        // keep_id3v23_text puts the standard frame behind the TXXX.
+        const std::vector<Frame*> frames = frames_of(tag);
+        const auto isPart = [&](const Frame* frame) {
+            return frame == users.front() || frame->frameID() == kept.id;
+        };
+        if (*first > 0 &&
+            *std::find_if(frames.begin(), frames.end(), isPart) != users.front()) {
+            continue;
+        }
         const TagLib::ID3v2::FrameList& standard = tag->frameList(kept.id);
         std::set<const Frame*> old(standard.begin(), standard.end());
         old.insert(users.front());

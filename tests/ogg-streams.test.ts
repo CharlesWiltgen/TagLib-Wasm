@@ -100,6 +100,94 @@ for (const backend of ["wasi", "emscripten"] as const) {
       ]).toStrictEqual([true, numbers.map((_, i) => i)]);
     });
 
+    // Both packets are written, and each time TagLib renumbers what is behind. With one of
+    // these sizes, the file has as many pages as before.
+    it("keeps the numbers when the text grows as a picture goes", async () => {
+      const [first, comment, , , ...audio] = SOURCES.FLAC;
+      const image = pictureBlock(Buffer.alloc(600_000, 9));
+      const own = oggPages([first, comment, image, ...audio], EDITED);
+      const source = [
+        own[0],
+        OTHER_PAGES[0],
+        own[1],
+        ...OTHER_PAGES.slice(1),
+        ...own.slice(2),
+      ];
+      const wrong: number[] = [];
+      for (const size of [70_000, 80_000, 90_000]) {
+        const result = await saved(source, (file) => {
+          file.removePictures();
+          file.setProperty("title", "T".repeat(size));
+        });
+        const numbers = oggPageHeads(result)
+          .filter((head) => head.stream === EDITED)
+          .map((head) => head.number);
+        const isRight =
+          OTHER_PAGES.every((page) => result.includes(page)) &&
+          numbers.every((number, i) => number === i);
+        if (!isRight) wrong.push(size);
+      }
+      expect(wrong).toStrictEqual([]);
+    });
+
+    it("leaves a file that is joined to it as it is", async () => {
+      const own = oggPages(SOURCES.Opus, EDITED);
+      const part = [
+        own[0],
+        OTHER_PAGES[0],
+        ...own.slice(1),
+        ...OTHER_PAGES.slice(1),
+      ];
+      const result = await saved([...part, ...part], (file) =>
+        file.setProperty("title", LONG),
+      );
+      const second = Buffer.concat(part);
+      expect(result.subarray(-second.length).equals(second)).toBe(true);
+    });
+
+    it("is protected behind an ID3v2 tag too", async () => {
+      const tag = Buffer.from(
+        "ID3\x04\0\0\0\0\0\x0a".padEnd(20, "\0"),
+        "latin1",
+      );
+      const own = oggPages(SOURCES.Opus, EDITED);
+      const long = oggPages(
+        SOURCES.Opus.map((packet, i) =>
+          i === 1 ? Buffer.concat([packet, Buffer.alloc(100_000)]) : packet,
+        ),
+        EDITED,
+      );
+      const refused = await saved(
+        [
+          tag,
+          long[0],
+          OTHER_PAGES[0],
+          long[1],
+          OTHER_PAGES[1],
+          ...long.slice(2),
+        ],
+        (file) => file.setProperty("title", "New"),
+      ).catch(
+        (error: unknown) =>
+          isTagLibError(error, "SAVE_REFUSED") && error.message.split(":")[0],
+      );
+      const result = await saved(
+        [
+          tag,
+          own[0],
+          OTHER_PAGES[0],
+          own[1],
+          ...OTHER_PAGES.slice(1),
+          ...own.slice(2),
+        ],
+        (file) => file.setProperty("title", LONG),
+      );
+      expect([
+        refused,
+        OTHER_PAGES.every((page) => result.includes(page)),
+      ]).toStrictEqual(["interleaved-streams", true]);
+    });
+
     // TagLib writes a packet over all pages from its first to its last.
     it("is not saved where that would delete a part of the other stream", async () => {
       const [first, comment, , , ...audio] = SOURCES.FLAC;
