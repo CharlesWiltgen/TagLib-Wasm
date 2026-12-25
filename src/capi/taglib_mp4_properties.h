@@ -61,8 +61,6 @@ using Mp4AtomNames = std::map<TagLib::String, std::string>;
 
 namespace mp4_properties_detail {
 
-inline constexpr const char* kAppleMean = "com.apple.iTunes";
-
 inline std::string ascii_upper(std::string value) {
     for (char& ch : value) {
         if (ch >= 'a' && ch <= 'z') ch = static_cast<char>(ch - 32);
@@ -188,20 +186,19 @@ inline void remove_case_variants(TagLib::MP4::Tag* tag, const TagLib::String& ba
     for (const auto& atom : doomed) tag->removeItem(atom);
 }
 
-/** Remove the text freeform atoms in Apple's mean that TagLib reads as \a field. */
+/**
+ * Remove the text freeform atoms in Apple's mean that TagLib reads as \a field, also
+ * those with a colon in their name.
+ */
 inline void remove_text_spellings(TagLib::MP4::Tag* tag,
                                   const TagLib::MP4::ItemFactory* factory,
                                   const std::string& field) {
     std::vector<TagLib::String> doomed;
     for (const auto& [atomKey, item] : tag->itemMap()) {
-        std::string mean;
-        std::string name;
-        if (!is_text_item(item) ||
-            !split_mp4_freeform_atom(atomKey.to8Bit(true), mean, name) ||
-            mean != kAppleMean) {
-            continue;
+        if (is_text_item(item) && atomKey.startsWith("----:com.apple.iTunes:") &&
+            atom_field(factory, atomKey) == field) {
+            doomed.push_back(atomKey);
         }
-        if (atom_field(factory, atomKey) == field) doomed.push_back(atomKey);
     }
     for (const auto& atom : doomed) tag->removeItem(atom);
 }

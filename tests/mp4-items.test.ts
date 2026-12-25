@@ -1144,6 +1144,42 @@ for (const backend of BACKENDS) {
     }
   });
 
+  it(`[${backend}] a field with a colon in its name can be removed`, async () => {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    const source = new Uint8Array(
+      await readFile("lib/taglib/tests/data/infloop.m4a"),
+    );
+    const key = "UFIDHTTP://WWW.CDDB.COM/ID3/TAGINFO1.HTML";
+    const left = async (bytes: Uint8Array) => {
+      using file = await tl.open(bytes);
+      return { value: file.getProperty(key), title: file.tag().title };
+    };
+    const edited = async (edit: (file: AudioFile) => unknown) => {
+      using file = await tl.open(source);
+      edit(file);
+      file.save();
+      return left(file.getFileBuffer());
+    };
+    const before = await left(source);
+    expect(before.value).toStrictEqual([
+      "3CD3N77Q212557223V982EEA5EC41A3CF8AF48C52AFD66BC57D2P2",
+    ]);
+    expect([
+      await edited((file) => file.setProperties({ [key]: [] })),
+      await edited((file) => file.removeProperty(key)),
+      await edited((file) => file.setProperty(key, "")),
+      await left(await clearTags(source)),
+      // TagLib cannot write such a name, so the field stays as it is.
+      await edited((file) => file.setProperties({ [key]: ["new"] })),
+    ]).toStrictEqual([
+      { value: undefined, title: before.title },
+      { value: undefined, title: before.title },
+      { value: undefined, title: before.title },
+      { value: undefined, title: "" },
+      before,
+    ]);
+  });
+
   it(`[${backend}] a partial setProperties keeps a text freeform atom it does not name`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const source = new Uint8Array(await readFile(FIXTURE_PATH.m4a));

@@ -124,9 +124,9 @@ inline bool is_xiph_picture_key(const TagLib::String& key) {
 }
 
 /**
- * Give \a each the name of every whole field in the \a data of a Vorbis comment, in capitals,
- * and its bytes with its length. Returns where the fields end, by the lengths that they state.
- * A number of fields that is too large does no harm.
+ * Give \a each the bytes of every whole field in the \a data of a Vorbis comment, its length
+ * included. Returns where the fields end, by the lengths that they state. A number of fields
+ * that is too large does no harm.
  */
 template <typename Each>
 unsigned long long each_flac_comment_field(const TagLib::ByteVector& data, Each&& each) {
@@ -142,17 +142,13 @@ unsigned long long each_flac_comment_field(const TagLib::ByteVector& data, Each&
         const unsigned long long start = end;
         end += 4 + number(end);
         if (end > data.size()) break;
-        const TagLib::ByteVector field = data.mid(static_cast<unsigned int>(start),
-                                                  static_cast<unsigned int>(end - start));
-        const int equals = field.find('=', 4);
-        const auto name = field.mid(4, equals < 0 ? 0U : static_cast<unsigned int>(equals) - 4U);
-        each(TagLib::String(name, TagLib::String::Latin1).upper(), field);
+        each(data.mid(static_cast<unsigned int>(start), static_cast<unsigned int>(end - start)));
     }
     return end;
 }
 
 inline unsigned long long end_of_flac_comment(const TagLib::ByteVector& data) {
-    return each_flac_comment_field(data, [](const TagLib::String&, const TagLib::ByteVector&) {});
+    return each_flac_comment_field(data, [](const TagLib::ByteVector&) {});
 }
 
 /** The \a data of a Vorbis comment without its pictures. */
@@ -160,7 +156,12 @@ inline TagLib::ByteVector flac_comment_without_pictures(const TagLib::ByteVector
     TagLib::ByteVector fields;
     unsigned int count = 0;
     bool holdsPictures = false;
-    each_flac_comment_field(data, [&](const TagLib::String& name, const TagLib::ByteVector& field) {
+    each_flac_comment_field(data, [&](const TagLib::ByteVector& field) {
+        const int equals = field.find('=', 4);
+        const auto name =
+            TagLib::String(field.mid(4, equals < 0 ? 0U : static_cast<unsigned int>(equals) - 4U),
+                           TagLib::String::Latin1)
+                .upper();
         holdsPictures = holdsPictures || is_xiph_picture_key(name);
         // The type of the image in a COVERART.
         if (is_xiph_picture_key(name) || name == "COVERARTMIME") return;

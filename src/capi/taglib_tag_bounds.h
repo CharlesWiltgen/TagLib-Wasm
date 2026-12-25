@@ -282,9 +282,31 @@ struct EbmlElement {
     std::optional<offset_t> end;
 };
 
+/** Reads \a file in pieces: a live recording has tens of thousands of elements. */
+class EbmlHeads {
+public:
+    explicit EbmlHeads(TagLib::File* file) : file_(file) {}
+
+    /** What stands at \a at, enough for the ID and the size of an element. */
+    ByteVector at(offset_t at) {
+        constexpr unsigned int kHead = 12;
+        constexpr unsigned int kPiece = 4096;
+        if (at < start_ || at + kHead > start_ + piece_.size()) {
+            piece_ = read_at(file_, at, kPiece);
+            start_ = at;
+        }
+        return piece_.mid(static_cast<unsigned int>(at - start_), kHead);
+    }
+
+private:
+    TagLib::File* file_;
+    ByteVector piece_;
+    offset_t start_ = 0;
+};
+
 /** The EBML element at \a at; nothing where none can stand. */
-inline std::optional<EbmlElement> ebml_element(TagLib::File* file, offset_t at) {
-    const ByteVector head = read_at(file, at, 12);
+inline std::optional<EbmlElement> ebml_element(EbmlHeads& heads, offset_t at) {
+    const ByteVector head = heads.at(at);
     if (head.isEmpty()) return std::nullopt;
     const auto width = [](unsigned char first) {
         unsigned int bytes = 1;
@@ -332,9 +354,10 @@ inline bool is_top_ebml(unsigned int id) {
  * states no size to go on to the end of the segment, which is right for the last.
  */
 inline bool matroska_out_of_bounds(TagLib::File* file) {
+    EbmlHeads heads(file);
     std::optional<EbmlElement> segment;
     for (offset_t at = 0; at < file->length();) {
-        segment = ebml_element(file, at);
+        segment = ebml_element(heads, at);
         if (!segment) return false;
         if (segment->id == kSegment) break;
         if (!segment->end) return false;
@@ -343,12 +366,12 @@ inline bool matroska_out_of_bounds(TagLib::File* file) {
     if (!segment || segment->id != kSegment) return false;
     const offset_t end = std::min(segment->end.value_or(file->length()), file->length());
     for (offset_t at = segment->body; at < end;) {
-        const auto part = ebml_element(file, at);
+        const auto part = ebml_element(heads, at);
         if (!part) return false;
         if (is_written_ebml(part->id)) {
             const offset_t partEnd = std::min(part->end.value_or(end), end);
             for (offset_t inner = part->body; inner < partEnd;) {
-                const auto child = ebml_element(file, inner);
+                const auto child = ebml_element(heads, inner);
                 if (!child) break;
                 if (is_top_ebml(child->id)) return true;
                 if (!child->end) break;
