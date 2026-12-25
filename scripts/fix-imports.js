@@ -14,10 +14,29 @@
  * - tsc --emitDeclarationOnly (the `.d.ts` tree) preserves the `.ts` specifiers
  *   the sources import with (allowImportingTsExtensions); they are rewritten to
  *   the emitted `.js` files so the published declarations resolve.
+ *
+ * A declaration that uses Disposable or Symbol.dispose also gets a reference to the
+ * TypeScript library that has them, for projects whose `lib` does not. JSR refuses such
+ * a line in a source file, so it is added here.
  */
 
 import { readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, extname, join, relative } from "node:path";
+
+const DISPOSABLE_LIB = '/// <reference lib="esnext.disposable" />\n';
+
+function needsDisposableLib(declarations) {
+  if (declarations.startsWith(DISPOSABLE_LIB)) return false;
+  const code = declarations.replace(/\/\*[\s\S]*?\*\//g, "");
+  return /\bDisposable\b|\bSymbol\.dispose\b/.test(code);
+}
+
+/** Tell the source map that a line was added at the top. */
+function moveMapDown(mapPath) {
+  const map = JSON.parse(readFileSync(mapPath, "utf8"));
+  map.mappings = `;${map.mappings}`;
+  writeFileSync(mapPath, JSON.stringify(map));
+}
 
 function fixImportsInFile(filePath) {
   const original = readFileSync(filePath, "utf8");
@@ -33,6 +52,10 @@ function fixImportsInFile(filePath) {
       (_match, prefix, quote, specifier) =>
         `${prefix}${quote}${specifier}.js${quote}`,
     );
+    if (needsDisposableLib(content)) {
+      content = DISPOSABLE_LIB + content;
+      moveMapDown(`${filePath}.map`);
+    }
   } else {
     // vp pack's unbundled `.js` tree keeps `build/taglib-wrapper.js` and
     // `build/taglib-*.wasm` references; point them at the dist/ root copies.
