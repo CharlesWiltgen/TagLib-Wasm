@@ -28,6 +28,11 @@
  * PRIV frame. A TYER is shown, as one more date, and is one. A frame TagLib
  * converts whose text cannot be decoded goes to a PRIV frame too (taglib-mfmy.68).
  *
+ * ORDER (taglib-mfmy.67). The frames of one property show their values in the order
+ * of the tag, and apps show the first. All of this happens in the place of the frames
+ * that it is about, and render_id3v23 keeps their places, where TagLib writes what it
+ * converts behind all other frames.
+ *
  * What survives a conversion is asked of TagLib (converted), never copied
  * from its rules. The frames it discards that are not text (RVA2, EQU2, ASPI,
  * SEEK, SIGN) are still lost.
@@ -36,6 +41,7 @@
 #define TAGLIB_ID3V23_TEXT_H
 
 #include "taglib_id3v2_frames.h"
+#include "taglib_id3v2_layout.h"
 #include "taglib_id3v2_property_delta.h"
 
 #include <id3v2header.h>
@@ -50,6 +56,8 @@
 #include <algorithm>
 #include <array>
 #include <initializer_list>
+#include <set>
+#include <utility>
 #include <vector>
 
 namespace taglib_wasm {
@@ -57,6 +65,7 @@ namespace taglib_wasm {
 namespace id3v23_text_detail {
 
 using TagLib::StringList;
+using TagLib::ID3v2::Frame;
 using TextFrame = TagLib::ID3v2::TextIdentificationFrame;
 using UserTextFrame = TagLib::ID3v2::UserTextIdentificationFrame;
 
@@ -128,12 +137,33 @@ inline StringList without_time_mark(StringList values) {
     return values;
 }
 
-inline void set_text_frame(TagLib::ID3v2::Tag* tag, const char* id,
-                           const StringList& values) {
-    tag->removeFrames(id);
+inline Frame* text_frame(const char* id, const StringList& values) {
     auto* frame = new TextFrame(id, TagLib::String::UTF8);
     frame->setText(values);
-    tag->addFrame(frame);
+    return frame;
+}
+
+/** Put \a fresh in \a tag, in the place of the first of the \a old frames, which go. */
+inline void replace_frames(TagLib::ID3v2::Tag* tag, const std::set<const Frame*>& old,
+                           const std::vector<Frame*>& fresh) {
+    bool isPlaced = false;
+    for (Frame* frame : frames_of(tag)) {
+        tag->removeFrame(frame, false);
+        if (!old.contains(frame)) {
+            tag->addFrame(frame);
+            continue;
+        }
+        delete frame;
+        if (std::exchange(isPlaced, true)) continue;
+        for (Frame* each : fresh) tag->addFrame(each);
+    }
+}
+
+/** Make one frame of the text in all \a id frames of \a tag, with \a values. */
+inline void set_text_frame(TagLib::ID3v2::Tag* tag, const char* id,
+                           const StringList& values) {
+    const TagLib::ID3v2::FrameList& old = tag->frameList(id);
+    replace_frames(tag, {old.begin(), old.end()}, {text_frame(id, values)});
 }
 
 /** \a values as a frame must hold them for TagLib's ID3v2.3 render. */
@@ -147,7 +177,7 @@ inline StringList before_render(const char* id, const StringList& values) {
 /** What is read back after writing \a values as ID3v2.3. */
 inline StringList converted(const char* id, const StringList& values) {
     TagLib::ID3v2::Tag tag;
-    set_text_frame(&tag, id, before_render(id, values));
+    tag.addFrame(text_frame(id, before_render(id, values)));
     TagLib::ByteVectorStream stream(tag.render(TagLib::ID3v2::v3));
     Id3v2FrameFactory factory;
     TagLib::MPEG::File file(&stream, false, TagLib::AudioProperties::Average,
@@ -201,19 +231,15 @@ inline StringList user_values(const UserTextFrame* frame) {
     return values;
 }
 
-/** Make a TYER beside a TDRC one too, in the order ID3v2.4 shows them. */
+/** Make a TYER beside a TDRC one too. */
 inline void join_years(TagLib::ID3v2::Tag* tag) {
     if (tag->frameList("TYER").isEmpty() || tag->frameList("TDRC").isEmpty()) {
         return;
     }
-    std::vector<TagLib::ID3v2::Frame*> dates;
-    for (auto* frame : tag->frameList()) {
-        const TagLib::ByteVector id = frame->frameID();
-        if (id == "TDRC" || id == "TYER") dates.push_back(frame);
-    }
-    for (auto* frame : dates) {
+    // All are taken out and put back, to keep their order.
+    for (Frame* frame : frames_of(tag)) {
         tag->removeFrame(frame, false);
-        frame->header()->setFrameID("TDRC");
+        if (frame->frameID() == "TYER") frame->header()->setFrameID("TDRC");
         tag->addFrame(frame);
     }
 }
@@ -287,9 +313,19 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
         }
         // One TXXX per description (ID3v2.3 4.2.2): take in an existing one,
         // before deciding what the standard frame holds of the whole.
-        for (auto* frame : user_frames(tag, kept.description)) {
-            values.append(user_values(frame));
-            tag->removeFrame(frame);
+        const std::vector<UserTextFrame*> users = user_frames(tag, kept.description);
+        std::set<const Frame*> old(users.begin(), users.end());
+        values.clear();
+        for (const Frame* frame : frames_of(tag)) {
+            if (const auto* user = dynamic_cast<const UserTextFrame*>(frame)) {
+                if (old.contains(user)) values.append(user_values(user));
+            } else if (const auto* text = dynamic_cast<const TextFrame*>(frame);
+                       text != nullptr && text->frameID() == kept.id) {
+                old.insert(text);
+                for (const auto& value : text->fieldList()) {
+                    if (!value.isEmpty()) values.append(value);
+                }
+            }
         }
         // "Rock", not the "17" a TCON may hold for it.
         if (const StringList shown = projected(kept.id, values);
@@ -297,14 +333,43 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
             shown.size() == values.size() && all_text(shown)) {
             values = shown;
         }
-        tag->addFrame(new UserTextFrame(kept.description, values,
-                                        TagLib::String::UTF8));
+        std::vector<Frame*> fresh{new UserTextFrame(kept.description, values,
+                                                    TagLib::String::UTF8)};
         if (has_text(kept_in_frame(kept, values))) {
-            set_text_frame(tag, kept.id, before_render(kept.id, values));
-        } else {
-            tag->removeFrames(kept.id);
+            fresh.push_back(text_frame(kept.id, before_render(kept.id, values)));
+        }
+        replace_frames(tag, old, fresh);
+    }
+}
+
+/**
+ * The frames that TagLib writes for \a tag as ID3v2.3, each in the place of the one it
+ * is made from. Takes them out of \a tag.
+ */
+inline TagLib::ByteVector render_id3v23(TagLib::ID3v2::Tag* tag) {
+    using namespace id3v23_text_detail;
+    keep_id3v23_text(tag);
+    TagLib::ByteVector bytes;
+    while (!tag->frameList().isEmpty()) {
+        Frame* next = tag->frameList().front();
+        tag->removeFrame(next, false);
+        // TagLib makes one frame of all credits, which stands where the TIPL does.
+        if (next->frameID() == "TMCL" && !tag->frameList("TIPL").isEmpty()) {
+            tag->addFrame(next);
+            continue;
+        }
+        TagLib::ID3v2::Tag alone;
+        alone.addFrame(next);
+        if (next->frameID() == "TIPL" && !tag->frameList("TMCL").isEmpty()) {
+            Frame* musicians = tag->frameList("TMCL").front();
+            tag->removeFrame(musicians, false);
+            alone.addFrame(musicians);
+        }
+        if (const auto plain = id3v2_layout::plain_form(alone.render(TagLib::ID3v2::v3))) {
+            for (const TagLib::ByteVector& frame : plain->frames) bytes.append(frame);
         }
     }
+    return bytes;
 }
 
 /** Put the TXXX frames keep_id3v23_text wrote back in their own frames. */
@@ -331,8 +396,10 @@ inline void restore_id3v23_text(TagLib::File* file) {
         if (!has_text(left) && shown != values && shown != without_time_mark(values)) {
             continue;
         }
-        tag->removeFrame(users.front());
-        set_text_frame(tag, kept.id, values);
+        const TagLib::ID3v2::FrameList& standard = tag->frameList(kept.id);
+        std::set<const Frame*> old(standard.begin(), standard.end());
+        old.insert(users.front());
+        replace_frames(tag, old, {text_frame(kept.id, values)});
     }
 }
 

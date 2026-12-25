@@ -51,7 +51,9 @@
  * the empty fields count, and a last entry without a name gets an empty one.
  * TagLib also shows none of the musicians when one has no role. ID3v2.3 has one
  * list for all credits, so one from another list could hide them: those without a
- * role get a list of their own.
+ * role get a list of their own. TagLib puts the musicians from that list at the end of
+ * the tag; here they stay where the list is, as the order of the frames is that of
+ * the values they show (taglib-mfmy.67).
  *
  * THE DAY AND TIME (taglib-mfmy.65, .68). TagLib joins the TDAT and TIME of an
  * older tag to its year. One that states what the date then does is not written
@@ -91,6 +93,12 @@
 #include <vector>
 
 namespace taglib_wasm {
+
+/** The frames of \a tag, as a list that does not own them. */
+inline std::vector<TagLib::ID3v2::Frame*> frames_of(const TagLib::ID3v2::Tag* tag) {
+    const auto& list = tag->frameList();
+    return {list.begin(), list.end()};
+}
 
 /**
  * The genres a TCON's raw \a fields state; see the file comment. \a escapes
@@ -355,9 +363,15 @@ public:
     /** TagLib calls this after the last frame, and also when it read none. */
     void rebuildAggregateFrames(TagLib::ID3v2::Tag* tag) const override {
         note_place(tag->header());
+        const std::vector<TagLib::ID3v2::Frame*> before = frames_of(tag);
+        const auto credits = std::find_if(before.begin(), before.end(), [](auto* frame) {
+            return frame->frameID() == "TIPL";
+        });
+        const bool hadMusicians = !tag->frameList("TMCL").isEmpty();
         FrameFactory::rebuildAggregateFrames(tag);
         if (tag->header()->majorVersion() >= 4) return;
         set_roleless_apart(tag);
+        if (!hadMusicians) place_musicians(tag, credits - before.begin());
         // What the date states, of itself or because TagLib joined it, is not
         // written beside it. The rest stays.
         const auto& dates = tag->frameList("TDRC");
@@ -427,6 +441,20 @@ protected:
     }
 
 private:
+    /** Put the musicians of \a tag behind its list of credits, which is or was at \a at. */
+    static void place_musicians(TagLib::ID3v2::Tag* tag, std::ptrdiff_t at) {
+        if (tag->frameList("TMCL").isEmpty()) return;
+        std::vector<TagLib::ID3v2::Frame*> frames = frames_of(tag);
+        const auto musicians =
+            std::stable_partition(frames.begin(), frames.end(), [](auto* frame) {
+                return frame->frameID() != "TMCL";
+            });
+        const int own = tag->frameList("TIPL").isEmpty() ? 0 : 1;
+        std::rotate(frames.begin() + at + own, musicians, frames.end());
+        for (auto* frame : frames) tag->removeFrame(frame, false);
+        for (auto* frame : frames) tag->addFrame(frame);
+    }
+
     /** Give the musicians of \a tag without a role a list of their own. */
     static void set_roleless_apart(TagLib::ID3v2::Tag* tag) {
         using TagLib::ID3v2::TextIdentificationFrame;

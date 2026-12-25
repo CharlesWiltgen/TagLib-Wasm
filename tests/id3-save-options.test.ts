@@ -1352,3 +1352,104 @@ describe("a save in another ID3v2 version keeps odd values", () => {
     });
   }
 });
+
+/** One text frame of an ID3v2.4 tag; `\0` divides its values. */
+function textFrame(id: string, text: string): Buffer {
+  const content = Buffer.from(`\x03${text}`, "utf8");
+  return Buffer.concat([
+    Buffer.from(id, "latin1"),
+    Buffer.from([0, 0, 0, content.length, 0, 0]),
+    content,
+  ]);
+}
+
+const custom = (name: string, text: string) =>
+  textFrame("TXXX", `${name}\0${text}`);
+
+/** Frames that show one property, in an order that a save must keep. */
+const SHARED_PROPERTY: [string, Buffer[]][] = [
+  ["a date", [textFrame("TDRC", "1999"), custom("DATE", "2003-05")]],
+  ["a full date", [textFrame("TDRC", "2003-05-06"), custom("DATE", "1999")]],
+  [
+    "a date behind a custom one",
+    [custom("DATE", "2003-05"), textFrame("TDRC", "1999-01")],
+  ],
+  [
+    "a date in other letters",
+    [textFrame("TDRC", "1999-01"), custom("Date", "2003")],
+  ],
+  [
+    "an older year between",
+    [
+      textFrame("TDRC", "1999"),
+      custom("DATE", "2003"),
+      textFrame("TYER", "2001"),
+    ],
+  ],
+  [
+    "an original date",
+    [textFrame("TDOR", "1999"), custom("ORIGINALDATE", "2003")],
+  ],
+  ["a producer", [textFrame("TIPL", "producer\0A"), custom("PRODUCER", "B")]],
+  [
+    "a producer behind a musician and a custom one",
+    [
+      textFrame("TMCL", "guitar\0G"),
+      custom("PRODUCER", "B"),
+      textFrame("TIPL", "producer\0A"),
+    ],
+  ],
+  [
+    "a performer",
+    [textFrame("TMCL", "guitar\0A"), custom("PERFORMER:GUITAR", "B")],
+  ],
+  ["a genre", [textFrame("TCON", "Rock"), custom("GENRE", "Zz")]],
+  [
+    "genres in other letters",
+    [textFrame("TCON", "Rock\0Qx\0Zq"), custom("Genre", "Zz")],
+  ],
+  [
+    "genres behind a custom one",
+    [custom("GENRE", "Zz"), textFrame("TCON", "Zq\0Qx")],
+  ],
+  ["a mood", [textFrame("TMOO", "A"), custom("MOOD", "B")]],
+  ["a mood behind a custom one", [custom("mood", "B"), textFrame("TMOO", "A")]],
+];
+
+for (const backend of BACKENDS) {
+  // TagLib writes what it converts for ID3v2.3 behind all other frames.
+  describe(`[${backend}] an ID3v2.3 save keeps the order of the values of`, () => {
+    it.each(SHARED_PROPERTY)("%s", async (_, frames) => {
+      const tl = taglibs[backend];
+      const body = Buffer.concat([textFrame("TIT2", "Old"), ...frames]);
+      const tag = Buffer.concat([
+        Buffer.from("ID3\x04\0\0\0\0", "latin1"),
+        Buffer.from([body.length >> 7, body.length & 0x7f]),
+        body,
+      ]);
+      const audio = await readFile("lib/taglib/tests/data/xing.mp3");
+      const seen = (file: AudioFile) => {
+        const { title: _title, ...others } = file.properties();
+        return { ...others, year: file.tag().year };
+      };
+      using file = await tl.open(new Uint8Array(Buffer.concat([tag, audio])));
+      const before = seen(file);
+      file.save({ id3v2Version: 3 });
+      using saved = await tl.open(file.getFileBuffer().slice());
+      const afterSave = seen(saved);
+      // The tag now has the version of the save, which takes another way.
+      saved.setProperties({ ...saved.properties(), title: ["New"] });
+      saved.save({ id3v2Version: 3 });
+      using again = await tl.open(saved.getFileBuffer().slice());
+      expect([afterSave, seen(file), again.properties().title]).toStrictEqual([
+        before,
+        before,
+        ["New"],
+      ]);
+      const counts = Object.values(before).map((values) =>
+        Array.isArray(values) ? values.length : 0,
+      );
+      expect(Math.max(...counts)).toBeGreaterThan(1);
+    });
+  });
+}

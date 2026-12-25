@@ -221,10 +221,10 @@ inline std::string raw_field(const Id3v2FrameFactory& factory, const ByteVector&
     return frame == nullptr ? std::string() : stored_field(frame.get());
 }
 
-/** The frames that TagLib writes for \a tag in one of \a version. */
+/** The frames that TagLib writes for \a tag, one of its own, in one of \a version. */
 inline ByteVector render_tag(Tag* tag, TagLib::ID3v2::Version version) {
+    if (version == TagLib::ID3v2::v3) return render_id3v23(tag);
     ByteVector bytes;
-    if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag);
     if (const auto plain = plain_form(tag->render(version))) {
         for (const ByteVector& frame : plain->frames) bytes.append(frame);
     }
@@ -864,7 +864,7 @@ inline constexpr const char* kHeldFrame = "ZZZZ";
 /**
  * Right before TagLib writes \a file as ID3v2.\a version: make the frames of its
  * first tag one frame of their size. Returns their bytes, for
- * settle_id3v2_frames; nothing when TagLib writes the tag anew, or removes it.
+ * settle_id3v2_frames; nothing when TagLib writes an ID3v2.4 tag anew, or removes a tag.
  */
 inline std::optional<TagLib::ByteVector> hold_id3v2_frames(
     TagLib::File* file, TagLib::ID3v2::Version version) {
@@ -877,8 +877,8 @@ inline std::optional<TagLib::ByteVector> hold_id3v2_frames(
             ParsedId3v2Tag stored(raw);
             keep_own_contents(tag, *plain, edited_fields(stored.tag(), tag));
         }
-        if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag);
-        return std::nullopt;
+        if (version != TagLib::ID3v2::v3) return std::nullopt;
+        frames = render_id3v23(tag);
     }
     for (auto* frame : frames_of(tag)) tag->removeFrame(frame);
     if (frames->isEmpty()) return std::nullopt;

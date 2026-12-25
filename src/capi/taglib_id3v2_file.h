@@ -46,12 +46,6 @@ public:
           Format(stream, true, TagLib::AudioProperties::Average, &frameFactory) {}
 };
 
-/** The frames of \a tag, as a list that does not own them. */
-inline std::vector<TagLib::ID3v2::Frame*> frames_of(const TagLib::ID3v2::Tag* tag) {
-    const auto& list = tag->frameList();
-    return {list.begin(), list.end()};
-}
-
 inline TagLib::ByteVector read_at(TagLib::File* file, TagLib::offset_t at,
                                   unsigned int size) {
     file->seek(at);
