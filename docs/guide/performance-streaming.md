@@ -10,7 +10,7 @@ When you initialize TagLib-Wasm with a URL:
 const taglib = await TagLib.initialize({
   // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.1/dist/taglib-web.wasm",
 });
 ```
 
@@ -56,7 +56,7 @@ import { TagLib } from "taglib-wasm";
 const taglib = await TagLib.initialize({
   // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.1/dist/taglib-web.wasm",
 });
 
 // Also good: Use your own CDN
@@ -88,7 +88,7 @@ console.time("TagLib initialization");
 const taglib = await TagLib.initialize({
   // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.1/dist/taglib-web.wasm",
 });
 console.timeEnd("TagLib initialization");
 // The first call includes the Wasm download; the second is served from cache.

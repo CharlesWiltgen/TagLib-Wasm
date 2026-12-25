@@ -1,6 +1,6 @@
 {
   "name": "taglib-wasm",
-  "version": "3.0.0",
+  "version": "3.0.1",
   "description": "TagLib-Wasm is the universal tagging library for TypeScript/JavaScript platforms: Node.js, Bun, Deno, Browsers, Cloudflare Workers, and Electron apps",
   "keywords": [
     "acoustid",

@@ -334,7 +334,7 @@ const taglib = await initializeForDenoCompile();
 const taglib = await TagLib.initialize({
   // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.0/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.1/dist/taglib-web.wasm",
 });
 ```
 
