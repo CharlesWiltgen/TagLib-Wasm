@@ -196,7 +196,7 @@ export function flacStreamInfoMd5(bytes: Uint8Array): string | undefined {
  */
 export function walkFlac(bytes: Uint8Array): RangeWalk {
   const start = flacAudioStart(bytes);
-  if (start === undefined) return fallback("no fLaC marker");
+  if (start === undefined) return fallback("no known start of the audio");
   const end = trailingTagStart(bytes);
   if (end <= start) return fallback("no audio bytes");
   return {

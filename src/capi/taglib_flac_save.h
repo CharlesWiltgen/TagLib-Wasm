@@ -29,6 +29,13 @@
  * picture is the last block. So a block with more than its picture ends with the picture, as
  * TagLib writes it, and one with less goes behind the padding.
  *
+ * ffmpeg and other programs wrote a picture of more than 16 MB as a block that states only the
+ * last 24 bits of its size. TagLib took what stands inside the image for the next blocks, or
+ * did not open the file. flac_chain() goes by the picture's own lengths there, as ffmpeg
+ * does, but only where the audio shows that they are right: one wrong bit in the length of an
+ * ordinary image looks the same. TagLib reads such a block as padding (flac_readings). A save
+ * keeps it as it is.
+ *
  * OggFlacFile reads the picture blocks of a FLAC in Ogg. They are a second place for its
  * pictures (picture_copies): each keeps its bytes until an edit concerns its pictures. The
  * comment takes these, as most programs look there, and the block becomes empty padding, so
@@ -36,6 +43,7 @@
  */
 #pragma once
 
+#include "core/live_stream.h"
 #include "taglib_id3v2_file.h"
 
 #include <flacfile.h>
@@ -47,6 +55,7 @@
 #include <xiphcomment.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <queue>
 #include <string>
@@ -56,9 +65,12 @@
 
 namespace taglib_wasm {
 
+/** The largest size that the 24 bits in the header of a FLAC metadata block can state. */
+inline constexpr unsigned int kMaxFlacBlock = 0xFFFFFF;
+
 /** What of \a saved a FLAC metadata block cannot hold, in words, or "". */
 inline std::string oversized_flac_block(TagLib::File* saved) {
-    constexpr unsigned int kMaxBlock = 0xFFFFFF;
+    constexpr unsigned int kMaxBlock = kMaxFlacBlock;
     if (const auto* ogg = dynamic_cast<TagLib::Ogg::FLAC::File*>(saved)) {
         return ogg->tag()->render(false).size() > kMaxBlock ? "text fields and pictures"
                                                             : "";
@@ -89,25 +101,173 @@ struct FlacBlock {
     unsigned int length = 0;
 };
 
-/** The metadata blocks of a FLAC \a file as it is stored. */
-inline std::vector<FlacBlock> flac_blocks(TagLib::File* file) {
+/**
+ * Where the picture in a block ends, by the lengths that it states. \a read gives a number of
+ * bytes from a place in the block.
+ */
+template <typename Read>
+unsigned long long end_of_flac_picture(Read&& read) {
+    // The MIME type stands behind the picture type, the image behind four numbers.
+    unsigned long long end = 4;
+    for (const unsigned int between : {0U, 0U, 16U}) {
+        end += between + 4;
+        const TagLib::ByteVector length = read(end - 4, 4U);
+        if (length.size() < 4) break;
+        end += length.toUInt();
+    }
+    return end;
+}
+
+/**
+ * Whether the header of a frame of the FLAC that \a info, its STREAMINFO block, describes
+ * stands at \a at in \a bytes. A checksum of 8 bits alone is often right by chance.
+ */
+inline bool is_flac_frame(const TagLib::ByteVector& bytes, unsigned int at, const TagLib::ByteVector& info) {
+    const auto byte = [&bytes, at](unsigned int i) -> unsigned int {
+        return at + i < bytes.size() ? static_cast<unsigned char>(bytes[static_cast<int>(at + i)])
+                                     : 0U;
+    };
+    if (byte(0) != 0xFF || (byte(1) & 0xFE) != 0xF8) return false;
+    const unsigned int blockSize = byte(2) >> 4;
+    const unsigned int sampleRate = byte(2) & 0x0F;
+    const unsigned int channels = byte(3) >> 4;
+    if (blockSize == 0 || sampleRate == 15 || channels > 10 || (byte(3) & 1) != 0) return false;
+    if (info.size() >= 14) {
+        // From bit 80: 20 bits of sample rate, 3 of channels less 1, 5 of sample size less 1.
+        const unsigned int stream = info.toUInt(10U);
+        const unsigned int rate = stream >> 12;
+        const unsigned int bits = (stream >> 4 & 0x1F) + 1;
+        constexpr std::array<unsigned int, 12> kRates = {0,     88200, 176400, 192000, 8000,  16000,
+                                                         22050, 24000, 32000,  44100,  48000, 96000};
+        constexpr std::array<unsigned int, 8> kBits = {0, 8, 12, 0, 16, 20, 24, 32};
+        const unsigned int statedBits = kBits[byte(3) >> 1 & 7];
+        if ((channels < 8 ? channels : 1) != (stream >> 9 & 7)) return false;
+        if (statedBits != 0 && statedBits != bits) return false;
+        if (sampleRate > 0 && sampleRate < 12 && kRates[sampleRate] != rate) return false;
+    }
+    // The number of the frame has as many bytes as its first byte starts with ones.
+    unsigned int length = 5;
+    for (unsigned int bit = 0x40; (byte(4) & 0x80) != 0 && (byte(4) & bit) != 0; bit >>= 1) {
+        ++length;
+    }
+    length += blockSize == 6 ? 1 : blockSize == 7 ? 2 : 0;
+    length += sampleRate == 12 ? 1 : sampleRate == 13 || sampleRate == 14 ? 2 : 0;
+    if (at + length >= bytes.size()) return false;
+    unsigned int sum = 0;
+    for (unsigned int i = 0; i < length; ++i) {
+        sum ^= byte(i);
+        for (int bit = 0; bit < 8; ++bit) sum = (sum << 1 ^ ((sum & 0x80) != 0 ? 0x07 : 0)) & 0xFF;
+    }
+    return sum == byte(length);
+}
+
+/** The longest header of a frame. */
+inline constexpr unsigned int kFlacFrameHeader = 16;
+
+/** What describes the audio in the STREAMINFO block, which is the first of \a blocks. */
+inline TagLib::ByteVector flac_stream_info(TagLib::File* file,
+                                           const std::vector<FlacBlock>& blocks) {
+    return blocks.empty() || blocks.front().type != TagLib::FLAC::MetadataBlock::StreamInfo
+               ? TagLib::ByteVector()
+               : read_at(file, blocks.front().at, 18);
+}
+
+/** Whether a frame stands behind the last of \a blocks. */
+inline bool flac_audio_follows(TagLib::File* file, const std::vector<FlacBlock>& blocks) {
+    return !blocks.empty() &&
+           is_flac_frame(read_at(file, blocks.back().at + blocks.back().length, kFlacFrameHeader),
+                         0, flac_stream_info(file, blocks));
+}
+
+/** The length of the picture block at \a at, if its header can have the last 24 bits of it. */
+inline unsigned int flac_picture_length(TagLib::File* file, TagLib::offset_t at,
+                                        unsigned int stated) {
+    const unsigned long long end =
+        end_of_flac_picture([file, at](unsigned long long from, unsigned int size) {
+            return read_at(file, at + static_cast<TagLib::offset_t>(from), size);
+        });
+    const bool isCut = end > stated && (end & kMaxFlacBlock) == stated &&
+                       at + static_cast<TagLib::offset_t>(end) <= file->length();
+    return isCut ? static_cast<unsigned int>(end) : stated;
+}
+
+/** The metadata blocks of a FLAC file. */
+struct FlacChain {
+    std::vector<FlacBlock> blocks;
+    /** Whether the lengths in a picture give another end of the blocks, and the audio does not
+     *  show which one is right. Then \a blocks goes by the headers. */
+    bool isUnclear = false;
+};
+
+inline FlacChain flac_chain(TagLib::File* file) {
     // As many as TagLib reads.
     constexpr unsigned int kMaxBlocks = 50000;
-    std::vector<FlacBlock> blocks;
-    TagLib::offset_t at = file->find(
+    TagLib::offset_t start = file->find(
         "fLaC", end_of_id3v2_tags([file](TagLib::offset_t from, unsigned int size) {
             return read_at(file, from, size);
         }));
-    if (at < 0) return blocks;
-    at += 4;
-    for (bool last = false; !last && blocks.size() < kMaxBlocks;) {
-        const TagLib::ByteVector header = read_at(file, at, 4);
-        if (header.size() < 4) break;
-        last = (header[0] & 0x80) != 0;
-        blocks.push_back({header[0] & 0x7f, at + 4, header.toUInt(1U, 3U)});
-        at = blocks.back().at + blocks.back().length;
+    if (start < 0) return {};
+    start += 4;
+    bool isOther = false;
+    const auto walk = [&](bool byPictures) {
+        std::vector<FlacBlock> blocks;
+        TagLib::offset_t at = start;
+        for (bool last = false; !last && blocks.size() < kMaxBlocks;) {
+            const TagLib::ByteVector header = read_at(file, at, 4);
+            if (header.size() < 4) break;
+            last = (header[0] & 0x80) != 0;
+            FlacBlock block{header[0] & 0x7f, at + 4, header.toUInt(1U, 3U)};
+            if (block.type == TagLib::FLAC::MetadataBlock::Picture) {
+                const unsigned int length = flac_picture_length(file, block.at, block.length);
+                isOther = isOther || length != block.length;
+                if (byPictures) block.length = length;
+            }
+            blocks.push_back(block);
+            at = block.at + block.length;
+        }
+        return blocks;
+    };
+    const std::vector<FlacBlock> byHeaders = walk(false);
+    if (!isOther) return {byHeaders};
+    const std::vector<FlacBlock> byPictures = walk(true);
+    if (!flac_audio_follows(file, byPictures)) {
+        return {byHeaders, !flac_audio_follows(file, byHeaders)};
     }
-    return blocks;
+    // Both can end at the same place, where a size in a header ends inside the picture's own
+    // lengths, and these read as a header take in the image.
+    const auto end = [](const FlacBlock& block) { return block.at + block.length; };
+    const bool isUnclear = end(byHeaders.back()) != end(byPictures.back()) &&
+                           flac_audio_follows(file, byHeaders);
+    return {isUnclear ? byHeaders : byPictures, isUnclear};
+}
+
+/** The metadata blocks of a FLAC \a file as it is stored. */
+inline std::vector<FlacBlock> flac_blocks(TagLib::File* file) {
+    return flac_chain(file).blocks;
+}
+
+/** Padding for each picture that is larger than its header can state, so that TagLib finds the
+ *  blocks and the audio behind it. */
+inline std::vector<LiveStream::Reading> flac_readings(TagLib::File* file) {
+    std::vector<LiveStream::Reading> readings;
+    if (dynamic_cast<TagLib::FLAC::File*>(file) == nullptr) return readings;
+    constexpr char kPadding = TagLib::FLAC::MetadataBlock::Padding;
+    constexpr char kLast = '\x80';
+    for (const auto& [type, at, length] : flac_blocks(file)) {
+        if (length <= kMaxFlacBlock) continue;
+        const bool isLast = (read_at(file, at - 4, 1)[0] & kLast) != 0;
+        readings.push_back({at - 4, TagLib::ByteVector(1, kPadding)});
+        const TagLib::offset_t end = at + length;
+        // What the header leaves out is a multiple of 16 MB: that much padding, header and all.
+        constexpr unsigned int kLeftOut = kMaxFlacBlock + 1;
+        for (TagLib::offset_t next = at + (length & kMaxFlacBlock); next < end; next += kLeftOut) {
+            auto header = TagLib::ByteVector::fromUInt(kLeftOut - 4);
+            header[0] = static_cast<char>(
+                kPadding | (isLast && next + kLeftOut == end ? kLast : 0));
+            readings.push_back({next, header});
+        }
+    }
+    return readings;
 }
 
 /** A FLAC file whose save keeps the bytes of every block that no edit concerns. */
@@ -169,19 +329,16 @@ private:
     }
 
     static bool is_readable_picture(const Block& block) {
-        return block.type == Type::Picture && TagLib::FLAC::Picture().parse(block.data);
+        return block.type == Type::Picture && block.data.size() <= kMaxFlacBlock &&
+               TagLib::FLAC::Picture().parse(block.data);
     }
 
     /** Where the picture in a block's \a data ends, by the lengths that it states. */
     static unsigned long long end_of_picture(const TagLib::ByteVector& data) {
-        // The MIME type stands behind the picture type, the image behind four numbers.
-        unsigned long long end = 4;
-        for (const unsigned int between : {0U, 0U, 16U}) {
-            end += between + 4;
-            if (end > data.size()) break;
-            end += data.toUInt(static_cast<unsigned int>(end - 4));
-        }
-        return end;
+        return end_of_flac_picture([&data](unsigned long long from, unsigned int size) {
+            return from + size <= data.size() ? data.mid(static_cast<unsigned int>(from), size)
+                                              : TagLib::ByteVector();
+        });
     }
 
     static bool is_cut_off_picture(const Block& block) {
@@ -292,6 +449,7 @@ private:
         blocks.insert(cutOff, {Type::Padding, TagLib::ByteVector(padding, '\0')});
         TagLib::ByteVector data;
         for (const Block& block : blocks) {
+            // Of a picture with more than 16 MB, the last 24 bits, as it had them.
             TagLib::ByteVector header = TagLib::ByteVector::fromUInt(block.data.size());
             header[0] = static_cast<char>(block.type | (&block == &blocks.back() ? 0x80 : 0));
             data.append(header);

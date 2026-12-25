@@ -194,61 +194,17 @@ inline bool id3v2_out_of_bounds(TagLib::File* file) {
 }
 
 /**
- * Whether the header of a frame of the FLAC that \a info, its STREAMINFO block, describes
- * stands at \a at in \a bytes. A checksum of 8 bits alone is often right by chance.
- */
-inline bool is_flac_frame(const ByteVector& bytes, unsigned int at, const ByteVector& info) {
-    const auto byte = [&bytes, at](unsigned int i) -> unsigned int {
-        return at + i < bytes.size() ? static_cast<unsigned char>(bytes[static_cast<int>(at + i)])
-                                     : 0U;
-    };
-    if (byte(0) != 0xFF || (byte(1) & 0xFE) != 0xF8) return false;
-    const unsigned int blockSize = byte(2) >> 4;
-    const unsigned int sampleRate = byte(2) & 0x0F;
-    const unsigned int channels = byte(3) >> 4;
-    if (blockSize == 0 || sampleRate == 15 || channels > 10 || (byte(3) & 1) != 0) return false;
-    if (info.size() >= 14) {
-        // From bit 80: 20 bits of sample rate, 3 of channels less 1, 5 of sample size less 1.
-        const unsigned int stream = info.toUInt(10U);
-        const unsigned int rate = stream >> 12;
-        const unsigned int bits = (stream >> 4 & 0x1F) + 1;
-        constexpr std::array<unsigned int, 12> kRates = {0,     88200, 176400, 192000, 8000,  16000,
-                                                         22050, 24000, 32000,  44100,  48000, 96000};
-        constexpr std::array<unsigned int, 8> kBits = {0, 8, 12, 0, 16, 20, 24, 32};
-        const unsigned int statedBits = kBits[byte(3) >> 1 & 7];
-        if ((channels < 8 ? channels : 1) != (stream >> 9 & 7)) return false;
-        if (statedBits != 0 && statedBits != bits) return false;
-        if (sampleRate > 0 && sampleRate < 12 && kRates[sampleRate] != rate) return false;
-    }
-    // The number of the frame has as many bytes as its first byte starts with ones.
-    unsigned int length = 5;
-    for (unsigned int bit = 0x40; (byte(4) & 0x80) != 0 && (byte(4) & bit) != 0; bit >>= 1) {
-        ++length;
-    }
-    length += blockSize == 6 ? 1 : blockSize == 7 ? 2 : 0;
-    length += sampleRate == 12 ? 1 : sampleRate == 13 || sampleRate == 14 ? 2 : 0;
-    if (at + length >= bytes.size()) return false;
-    unsigned int sum = 0;
-    for (unsigned int i = 0; i < length; ++i) {
-        sum ^= byte(i);
-        for (int bit = 0; bit < 8; ++bit) sum = (sum << 1 ^ ((sum & 0x80) != 0 ? 0x07 : 0)) & 0xFF;
-    }
-    return sum == byte(length);
-}
-
-/**
  * Whether the last metadata block of a FLAC states a size that takes in audio: no frame
- * stands behind it, and one stands in it. Players look for the first frame.
+ * stands behind it, and one stands in it. Players look for the first frame. Or whether the
+ * end of the blocks is unclear (flac_chain).
  */
 inline bool flac_block_takes_audio(TagLib::File* file) {
-    // The longest header of a frame.
-    constexpr unsigned int kHeader = 16;
-    const std::vector<FlacBlock> blocks = flac_blocks(file);
-    if (blocks.empty()) return false;
-    const FlacBlock& last = blocks.back();
-    const ByteVector bytes = read_at(file, last.at, last.length + kHeader);
-    const ByteVector info = blocks.front().type == 0 ? read_at(file, blocks.front().at, 18) : ByteVector();
-    if (is_flac_frame(bytes, last.length, info)) return false;
+    const FlacChain chain = flac_chain(file);
+    if (chain.isUnclear) return true;
+    if (chain.blocks.empty() || flac_audio_follows(file, chain.blocks)) return false;
+    const FlacBlock& last = chain.blocks.back();
+    const ByteVector bytes = read_at(file, last.at, last.length + kFlacFrameHeader);
+    const ByteVector info = flac_stream_info(file, chain.blocks);
     for (int at = bytes.find('\xFF'); at >= 0 && static_cast<unsigned int>(at) < last.length;
          at = bytes.find('\xFF', static_cast<unsigned int>(at) + 1)) {
         if (is_flac_frame(bytes, static_cast<unsigned int>(at), info)) return true;

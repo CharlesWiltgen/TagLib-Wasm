@@ -982,6 +982,22 @@ blocks of their own.
 
 **Tests.** `tests/flac-blocks.test.ts`.
 
+### FLAC: an edit makes a file with a very large cover unplayable
+
+**TagLib.** The header of a FLAC metadata block has 24 bits for its size, too few for a
+picture of more than 16 MB. ffmpeg and other programs wrote such files with only the last
+24 bits. TagLib then takes a part of the image for the next blocks. It did not open the
+file, or an edit of the title left one in which players found no audio.
+
+**TagLib-Wasm.** The picture's own length says where the next block is, a rule that ffmpeg
+has too. It counts only where the audio starts at the end that it gives, and not at the end
+that the headers give. Where that is unclear, a save throws, and changes nothing. The text
+behind the picture is read, and a save keeps the picture as it is. It is not shown, and goes
+with `removePictures()`. `flac` and `metaflac` cannot open such a file, before or after the
+edit; without the picture they can.
+
+**Tests.** `tests/flac-blocks.test.ts`.
+
 ### FLAC: the first edit loses a track number, or a block that is too large
 
 **TagLib.** `FLAC::File::save()` fills a new Vorbis comment from the other tags, as short
