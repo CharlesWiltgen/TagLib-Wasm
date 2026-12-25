@@ -108,6 +108,7 @@ function renderReplay(
           "Its new content could not be made",
           target,
           cause,
+          "content-not-made",
         )
       : error;
   } finally {

@@ -9,12 +9,13 @@ export function saveRefused(
   message: string,
   path?: string,
   cause?: unknown,
+  slug?: string,
 ): TagLibError {
   return taglibError(
     "SAVE_REFUSED",
     message,
     { reason },
-    { ...context(path), cause },
+    { ...context(path), cause, slug },
   );
 }
 

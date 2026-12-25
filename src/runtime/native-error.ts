@@ -69,9 +69,17 @@ export const NATIVE_ERRORS: Readonly<Record<number, Raise>> = {
   // TL_ERROR_AMBIGUOUS_FORMAT: the message names the formats.
   [-8]: (message, context) =>
     taglibError("AMBIGUOUS_FORMAT", message, {}, context),
-  // TL_ERROR_SAVE_REFUSED: the message names what a save would lose.
-  [-9]: (message, context) =>
-    taglibError("SAVE_REFUSED", message, { reason: "unsafe-content" }, context),
+  // TL_ERROR_SAVE_REFUSED: the message is a slug and what a save would lose.
+  [-9]: (message, context) => {
+    const [, slug, reason = message] =
+      /^([a-z0-9-]+): (.*)$/s.exec(message) ?? [];
+    return taglibError(
+      "SAVE_REFUSED",
+      reason,
+      { reason: "unsafe-content" },
+      { ...context, slug },
+    );
+  },
   [DEAD_HANDLE]: (_, context) =>
     taglibError(
       "HANDLE_INVALIDATED",

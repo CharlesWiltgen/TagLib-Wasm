@@ -677,8 +677,13 @@ Where the frame itself would have to be written anew, `save()` throws
 was. So it does where `save({ id3v1: "remove" })` would give ID3v2 a value only
 ID3v1 shows, a title say, in place of such a frame of that field. That is so
 when the tag changes version (ID3v2.2 or 2.3 to 2.4, or 2.4 to 2.3), when the tag is
-damaged, and when the edited chapter or credits frame itself is protected. Replace or
-remove the frame, then save.
+damaged, and when the edited chapter or credits frame itself is protected.
+
+The message names the frame, why it cannot be written, and what helps. In an MP3 or AAC
+file with an undamaged tag, that is a save in the version that the file has, which keeps the
+frame: `save({ id3v2Version: 3 })` for ID3v2.3, `save()` for ID3v2.4. Elsewhere it is
+`removeId3v2Frames()`, which removes every frame with that ID, also those that can
+be read.
 
 **Tests.** `tests/live-round10-fixes.test.ts` and
 `tests/live-round11-fixes.test.ts` ("encrypted ID3v2 frames"),

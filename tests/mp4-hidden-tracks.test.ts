@@ -180,7 +180,9 @@ describe("an MP4 with parts that TagLib cannot find", () => {
       const source = await compressedMoov();
       const file = await open(source);
       file.setProperty("title", "New".repeat(1000));
-      expect(() => file.save()).toThrow(/compressed/);
+      expect(() => file.save()).toThrow(
+        /^unreadable-mp4-parts: The save was refused: .*compressed/,
+      );
       expect(Buffer.from(file.getFileBuffer()).equals(source)).toBe(true);
       file.dispose();
     });

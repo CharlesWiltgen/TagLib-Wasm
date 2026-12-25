@@ -2037,8 +2037,9 @@ or unmodeled frames (`RGAD`, `NCON`, `SYTC`, custom `TXXX`, …) that have no
 dedicated `AudioFile` method. Available on every format with an ID3v2 tag:
 MP3, ADTS AAC, FLAC, WAV, AIFF, DSF, DSDIFF, TrueAudio; other formats throw `UNSUPPORTED_OPERATION`. An
 encrypted or grouped frame of an ID3v2.4 tag keeps its bytes. When it would have to be
-written anew, as when the tag changes version, `save()` throws `SAVE_REFUSED`;
-remove the frame with `removeId3v2Frames()` or replace it first.
+written anew, as when the tag changes version, `save()` throws `SAVE_REFUSED`. The
+message names the frame and says what helps. In an MP3 or AAC file, that is mostly a save
+in the version that the file has, such as `save({ id3v2Version: 3 })`, which keeps the frame.
 
 ##### getId3v2Frames()
 
@@ -2060,7 +2061,9 @@ setId3v2Frames(id: string, data: Uint8Array[]): void
 
 ##### removeId3v2Frames()
 
-Remove every frame with this ID. Equivalent to `setId3v2Frames(id, [])`.
+Remove every frame with this ID: `removeId3v2Frames("TXXX")` removes all custom text
+fields. A frame inside a chapter goes only with its `CHAP` frame. Equivalent to
+`setId3v2Frames(id, [])`.
 
 ```typescript
 removeId3v2Frames(id: string): void

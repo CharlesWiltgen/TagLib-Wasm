@@ -587,7 +587,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
       await expectRejects(
         () => applyTags(file, { title: "T" }),
         "SAVE_REFUSED",
-        "first chunk",
+        "unreadable-chunks: The save was refused: The first chunk",
       );
     });
   });
@@ -758,7 +758,7 @@ describe.skipIf(process.platform === "win32")(
           await expectRejects(
             () => applyTagsToFile(path, { title: "T" }),
             "SAVE_REFUSED",
-            "4 GB",
+            "audio-too-large: The save was refused: ",
           );
           expect((await stat(path)).size).toBe(size);
         }),

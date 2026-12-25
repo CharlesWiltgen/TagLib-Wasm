@@ -26,15 +26,15 @@ or a Worker.
 
 ## What an error carries
 
-| Field       | What it is                                                                        |
-| ----------- | --------------------------------------------------------------------------------- |
-| `code`      | What happened. A code keeps its meaning, so it is safe to compare.                |
-| `category`  | What to do about it, as a group of codes.                                         |
-| `message`   | A sentence for people: what happened, why, and what helps. Its words can change.  |
-| `path`      | The path of the file: as you wrote it from `open()`, else often the full path.    |
-| `operation` | What was being done, where that helps.                                            |
-| `details`   | What a code says beyond that, such as the property keys that could not be stored. |
-| `cause`     | The error behind it, such as the one of the file system with its own `code`.      |
+| Field       | What it is                                                                                                                                                                         |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `code`      | What happened. A code keeps its meaning, so it is safe to compare.                                                                                                                 |
+| `category`  | What to do about it, as a group of codes.                                                                                                                                          |
+| `message`   | A sentence for people: what happened, why, and what helps. Its words can change. Only that of a [refused save](#save-the-save-was-not-completed) can start with a slug that stays. |
+| `path`      | The path of the file: as you wrote it from `open()`, else often the full path.                                                                                                     |
+| `operation` | What was being done, where that helps.                                                                                                                                             |
+| `details`   | What a code says beyond that, such as the property keys that could not be stored.                                                                                                  |
+| `cause`     | The error behind it, such as the one of the file system with its own `code`.                                                                                                       |
 
 After `isTagLibError(error, "SAVE_REFUSED")`, TypeScript knows the `details` of that code.
 
@@ -68,12 +68,44 @@ After `isTagLibError(error, "SAVE_REFUSED")`, TypeScript knows the `details` of 
 
 The reasons of `SAVE_REFUSED`:
 
-| `details.reason`     | What helps                                                                             |
-| -------------------- | -------------------------------------------------------------------------------------- |
-| `"partial-load"`     | The file was opened in part. Use `saveToFile()`, or open it with `{ partial: false }`. |
-| `"no-path"`          | The file was opened from data. Give `saveToFile()` a path.                             |
-| `"save-in-progress"` | A `saveToFile()` of this file is not finished. Wait for it first.                      |
-| `"unsafe-content"`   | A save would lose or damage something, or the new content cannot be made.              |
+| `details.reason`     | What helps                                                                                                                            |
+| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| `"partial-load"`     | The file was opened in part. Use `saveToFile()`, or open it with `{ partial: false }`.                                                |
+| `"no-path"`          | The file was opened from data. Give `saveToFile()` a path.                                                                            |
+| `"save-in-progress"` | A `saveToFile()` of this file is not finished. Wait for it first.                                                                     |
+| `"unsafe-content"`   | A save would lose or damage something, or the new content cannot be made. The message says what, and what helps where something does. |
+
+The message of an error with `"unsafe-content"` starts with a slug for the exact cause and
+a colon, such as `encrypted-frame: The save was refused: …`. A slug keeps its meaning. New
+ones can come, so have an answer for one that you do not know:
+
+```typescript
+if (
+  isTagLibError(error, "SAVE_REFUSED") &&
+  error.details.reason === "unsafe-content"
+) {
+  const [slug] = error.message.split(":"); // "encrypted-frame"
+}
+```
+
+| Slug                       | What prevents the save                                                                              |
+| -------------------------- | --------------------------------------------------------------------------------------------------- |
+| `encrypted-frame`          | An encrypted ID3v2 frame would have to be written anew. The message says how to keep it, if at all. |
+| `grouped-frame`            | The same, for a frame that belongs to a group of frames.                                            |
+| `unreadable-frame`         | The same, for a frame whose content cannot be read.                                                 |
+| `frames-too-large`         | The same, where the compressed frames of the file unpack to more than 64 MB.                        |
+| `obsolete-frame`           | The same, for an ID3v2.2 frame without a newer name.                                                |
+| `id3v1-conflict`           | `id3v1: "remove"` would put a value of ID3v1 in the place of such a frame.                          |
+| `id3v2-tag-too-large`      | The ID3v2 tag would take more than 256 MB.                                                          |
+| `unclear-ape-tag`          | Where the APEv2 tag starts cannot be determined.                                                    |
+| `too-many-fields`          | The Vorbis comment has more than 50,000 fields and values.                                          |
+| `flac-block-too-large`     | A picture or the text of a FLAC file would take more than 16 MB.                                    |
+| `unreadable-speex-comment` | The comment of a Speex file cannot be found.                                                        |
+| `unreadable-mp4-parts`     | An MP4 file has tracks or tags that cannot be read.                                                 |
+| `unreadable-chunks`        | The first chunk of a WAV or AIFF file cannot be read.                                               |
+| `audio-too-large`          | A WAV or AIFF file has more than 4 GB of audio and does not state its size.                         |
+| `wrong-size`               | A damaged file states a size or position that takes in other parts of it, such as the audio.        |
+| `content-not-made`         | The new content of a file that was opened in part could not be made. `cause` has the error.         |
 
 ### `handle`: open the file again
 

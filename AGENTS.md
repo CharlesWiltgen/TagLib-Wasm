@@ -604,15 +604,15 @@ try {
 }
 ```
 
-| `category` | Codes                                                                                      | What to do                                                           |
-| ---------- | ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------- |
-| `input`    | `INVALID_FORMAT`, `AMBIGUOUS_FORMAT`, `PROPERTY_NOT_STORED`, `UNSUPPORTED_OPERATION`       | Skip or report the file                                              |
-| `file`     | `FILE_NOT_FOUND`, `PERMISSION_DENIED`, `PATH_OUTSIDE_SANDBOX`, `FILE_CHANGED`, `IO_FAILED` | Check the path or permissions; reopen after another program's change |
-| `save`     | `SAVE_REFUSED` (nothing written, handle usable), `SAVE_FAILED` (check the file, reopen)    | See `details.reason` of `SAVE_REFUSED`                               |
-| `handle`   | `HANDLE_DISPOSED`, `HANDLE_INVALIDATED`                                                    | Reopen the file                                                      |
-| `argument` | `INVALID_ARGUMENT` (`details.argument`)                                                    | Correct the call                                                     |
-| `runtime`  | `INITIALIZATION`, `ENVIRONMENT`, `OUT_OF_MEMORY`                                           | Change the environment                                               |
-| `internal` | `INTERNAL`                                                                                 | Report it                                                            |
+| `category` | Codes                                                                                      | What to do                                                                                                                |
+| ---------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
+| `input`    | `INVALID_FORMAT`, `AMBIGUOUS_FORMAT`, `PROPERTY_NOT_STORED`, `UNSUPPORTED_OPERATION`       | Skip or report the file                                                                                                   |
+| `file`     | `FILE_NOT_FOUND`, `PERMISSION_DENIED`, `PATH_OUTSIDE_SANDBOX`, `FILE_CHANGED`, `IO_FAILED` | Check the path or permissions; reopen after another program's change                                                      |
+| `save`     | `SAVE_REFUSED` (nothing written, handle usable), `SAVE_FAILED` (check the file, reopen)    | See `details.reason` of `SAVE_REFUSED`; for `"unsafe-content"`, the message starts with a slug such as `encrypted-frame:` |
+| `handle`   | `HANDLE_DISPOSED`, `HANDLE_INVALIDATED`                                                    | Reopen the file                                                                                                           |
+| `argument` | `INVALID_ARGUMENT` (`details.argument`)                                                    | Correct the call                                                                                                          |
+| `runtime`  | `INITIALIZATION`, `ENVIRONMENT`, `OUT_OF_MEMORY`                                           | Change the environment                                                                                                    |
+| `internal` | `INTERNAL`                                                                                 | Report it                                                                                                                 |
 
 A file without cover art is no error: `exportCoverArt()` and `exportPictureByType()`
 resolve `undefined`, `copyCoverArt()` resolves `0`. To post an error to another thread,

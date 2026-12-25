@@ -618,47 +618,122 @@ describe("a compressed frame that cannot be unpacked", () => {
 });
 
 describe("a save that a frame prevents", () => {
+  const START = "encrypted-frame: The save was refused: ";
+  const LOCKED = enc.encode("\u0001secret!");
+  const locked = (version: Version, id: string) =>
+    frame(version, id, LOCKED, { format: version === 4 ? 0x04 : 0x40 });
+  const packed = (megabytes: number) => {
+    const size = megabytes * 1024 * 1024;
+    const content = cat(syncsafe(size), deflateSync(new Uint8Array(size)));
+    return frame(4, "PRIV", content, { format: V24_COMPRESSED });
+  };
+  const chapter = (...inside: Uint8Array[]) =>
+    frame(4, "CHAP", cat(enc.encode("c1\0"), new Uint8Array(16), ...inside));
+  const custom = (name: string) =>
+    frame(4, "TXXX", enc.encode(`\u0003${name}\0value`));
+  // A size that leads past the tag's end: such a tag is always written anew.
+  const damage = frame(4, "TCOP", new Uint8Array(4), {
+    size: Uint8Array.of(0, 0, 0x7f, 0x7f),
+  });
+
   for (const backend of BACKENDS) {
-    it(`[${backend}] names the frame and the one reason`, async () => {
+    const open = async (container: keyof typeof FILES, source: Uint8Array) => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      const unread = (
-        id: string,
-        format: number,
-        body = enc.encode("abcdef"),
-      ) => frame(4, id, body, { format });
-      const packed = (megabytes: number) => {
-        const size = megabytes * 1024 * 1024;
-        const content = cat(syncsafe(size), deflateSync(new Uint8Array(size)));
-        return unread("PRIV", V24_COMPRESSED, content);
-      };
-      const reasonFor = async (version: Version, ...frames: Uint8Array[]) => {
-        const source = await FILES.mp3(tag(version, 0, ...frames, padding));
-        const file = await tl.open(source);
-        try {
-          file.setProperty("title", "New");
-          // Another version, so no frame can keep its bytes.
-          const save = () => file.save({ id3v2Version: version === 4 ? 3 : 4 });
-          const { message } = expectThrows(save, "SAVE_REFUSED");
-          return /ID3v2 frame .*?(?=\. )/.exec(message)?.[0];
-        } finally {
+      const file = await tl.open(await FILES[container](source));
+      file.setProperty("album", "New");
+      return file;
+    };
+    const refusal = (file: AudioFile, id3v2Version: 3 | 4) => {
+      const save = () => file.save({ id3v2Version });
+      const { message } = expectThrows(save, "SAVE_REFUSED");
+      return /^.*?(?=\. Nothing was written)/.exec(message)?.[0];
+    };
+
+    it(`[${backend}] names the frame and the one reason`, async () => {
+      const seen: unknown[] = [];
+      for (const [version, ...frames] of [
+        [4, locked(4, "TPE1")],
+        [4, frame(4, "TPE2", LOCKED, { format: V24_GROUPED })],
+        [4, damagedZlib()],
+        [4, packed(40), packed(40)],
+        [2, frame(2, "XYZ", enc.encode("abc"))],
+      ] as [Version, ...Uint8Array[]][]) {
+        const file = await open("mp3", tag(version, 0, ...frames, padding));
+        const message = refusal(file, version === 4 ? 3 : 4);
+        seen.push(
+          /^([a-z0-9-]+): .* (\w+) cannot be preserved: (.*?)\. /
+            .exec(message!)
+            ?.slice(1),
+        );
+        file.dispose();
+      }
+      expect(seen).toStrictEqual([
+        ["encrypted-frame", "TPE1", "it is encrypted"],
+        ["grouped-frame", "TPE2", "it belongs to a group of frames"],
+        ["unreadable-frame", "APIC", "its content cannot be read"],
+        [
+          "frames-too-large",
+          "PRIV",
+          "the compressed frames of the file unpack to more than 64 MB",
+        ],
+        ["obsolete-frame", "XYZ", "it is from ID3v2.2 and has no newer name"],
+      ]);
+    });
+
+    it(`[${backend}] advises the version that keeps the frame, and it does`, async () => {
+      const seen: unknown[] = [];
+      for (const [version, other] of [
+        [4, 3],
+        [3, 4],
+      ] as const) {
+        for (const inside of [false, true]) {
+          if (inside && version === 3) continue;
+          const kept = locked(version, "TPE1");
+          const file = await open(
+            "mp3",
+            tag(version, 0, inside ? chapter(kept) : kept, padding),
+          );
+          const message = refusal(file, other);
+          file.save({ id3v2Version: version });
+          const bytes = Buffer.from(file.getFileBuffer());
+          seen.push([message, bytes.includes(Buffer.from(kept))]);
           file.dispose();
         }
-      };
-      expect([
-        await reasonFor(4, unread("TPE1", 0x04)),
-        await reasonFor(
-          4,
-          unread("TPE2", 0x40, enc.encode("\u0001\u0003Name")),
-        ),
-        await reasonFor(4, damagedZlib()),
-        await reasonFor(4, packed(40), packed(40)),
-        await reasonFor(2, frame(2, "XYZ", enc.encode("abc"))),
-      ]).toStrictEqual([
-        "ID3v2 frame TPE1 cannot be preserved: it is encrypted",
-        "ID3v2 frame TPE2 cannot be preserved: it belongs to a group of frames",
-        "ID3v2 frame APIC cannot be preserved: its content cannot be read",
-        "ID3v2 frame PRIV cannot be preserved: the compressed frames of the file unpack to more than 64 MB",
-        "ID3v2 frame XYZ cannot be preserved: it is from ID3v2.2 and has no newer name",
+      }
+      const why = "cannot be preserved: it is encrypted. To keep it, save with";
+      expect(seen).toStrictEqual([
+        [`${START}ID3v2 frame TPE1 ${why} id3v2Version: 4`, true],
+        [
+          `${START}ID3v2 frame TPE1 in a CHAP frame ${why} id3v2Version: 4`,
+          true,
+        ],
+        [`${START}ID3v2 frame TPE1 ${why} id3v2Version: 3`, true],
+      ]);
+    });
+
+    it(`[${backend}] says what else goes where only a removal helps`, async () => {
+      const seen: unknown[] = [];
+      for (const [container, id, ...frames] of [
+        ["mp3", "TXXX", custom("a"), locked(4, "TXXX")],
+        ["mp3", "CHAP", title(4), chapter(locked(4, "TIT2"))],
+        ["flac", "TXXX", custom("a"), locked(4, "TXXX")],
+      ] as [keyof typeof FILES, string, ...Uint8Array[]][]) {
+        const file = await open(container, tag(4, 0, ...frames, damage));
+        const message = refusal(file, 4);
+        file.removeId3v2Frames(id);
+        seen.push([container, message, file.save()]);
+        file.dispose();
+      }
+      const removal = (id: string) =>
+        `cannot be preserved: it is encrypted. To save without it, call removeId3v2Frames("${id}"), which removes every ${id} frame`;
+      expect(seen).toStrictEqual([
+        ["mp3", `${START}ID3v2 frame TXXX ${removal("TXXX")}`, true],
+        [
+          "mp3",
+          `${START}ID3v2 frame TIT2 in a CHAP frame ${removal("CHAP")}`,
+          true,
+        ],
+        ["flac", `${START}ID3v2 frame TXXX ${removal("TXXX")}`, true],
       ]);
     });
   }
@@ -1306,7 +1381,8 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
         try {
           outcome = file.save({ id3v1: "remove", id3v2Version: version });
         } catch (error) {
-          outcome = /ID3v2 frame (\w+)/.exec(String(error))?.[1];
+          const { message } = error as Error;
+          outcome = /^([\w-]+): .*ID3v2 frame (\w+)/.exec(message)?.slice(1);
         }
         const out = file.getFileBuffer();
         outcomes.push([
@@ -1319,8 +1395,8 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       expect(outcomes).toStrictEqual([
         [true, true, ["V1Comment"]],
         [true, true, ["V1Comment"]],
-        ["TDAT", true, undefined],
-        ["TIME", true, undefined],
+        [["id3v1-conflict", "TDAT"], true, undefined],
+        [["id3v1-conflict", "TIME"], true, undefined],
       ]);
     });
 

@@ -337,7 +337,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expectThrows(
         () => audio.save(),
         "SAVE_REFUSED",
-        "wrong size or position",
+        "wrong-size: The save was refused: The file states a wrong size or position",
       );
       expect(Buffer.from(audio.getFileBuffer()).equals(file)).toBe(true);
     });
@@ -389,7 +389,11 @@ for (const backend of ["wasi", "emscripten"] as const) {
       using audio = await open(new Uint8Array(stray));
       expect(audio.audioProperties()?.sampleRate).toBeGreaterThan(0);
       audio.setProperties({ title: ["New"] });
-      expectThrows(() => audio.save(), "SAVE_REFUSED", "comment");
+      expectThrows(
+        () => audio.save(),
+        "SAVE_REFUSED",
+        "unreadable-speex-comment: The save was refused: ",
+      );
       expect(Buffer.from(audio.getFileBuffer()).equals(stray)).toBe(true);
     });
   });

@@ -311,7 +311,7 @@ describe("a Vorbis comment field that TagLib does not read", () => {
         try {
           file.save();
         } catch (error) {
-          return [(error as TagLibError).code, file.isValid()];
+          return [(error as TagLibError).message.split(":")[0], file.isValid()];
         }
         using again = await tl.open(file.getFileBuffer().slice());
         const { title, MANY } = again.properties();
@@ -327,10 +327,10 @@ describe("a Vorbis comment field that TagLib does not read", () => {
         await saves([`MANY=${numbered(50_001).join("\0")}`]),
       ]).toStrictEqual([
         [["New"], 49_999],
-        ["SAVE_REFUSED", true],
+        ["too-many-fields", true],
         [["New"], 49_999],
-        ["SAVE_REFUSED", true],
-        ["SAVE_REFUSED", true],
+        ["too-many-fields", true],
+        ["too-many-fields", true],
       ]);
     });
 

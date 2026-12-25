@@ -595,7 +595,9 @@ describe("an APEv2 tag with a wrong footer keeps all its items", () => {
                 name,
               ).toBe(true);
             } else {
-              expect(() => file.save(), name).toThrow(/APEv2 tag's start/);
+              expect(() => file.save(), name).toThrow(
+                /^unclear-ape-tag: The save was refused: The APEv2 tag's start/,
+              );
             }
           } finally {
             file.dispose();
@@ -738,7 +740,9 @@ describe("an APEv2 tag with a wrong footer keeps all its items", () => {
       const file = await tl.open(source);
       try {
         file.setProperty("title", "New");
-        expect(() => file.save()).toThrow(/APEv2 tag's start/);
+        expect(() => file.save()).toThrow(
+          /^unclear-ape-tag: The save was refused: The APEv2 tag's start/,
+        );
       } finally {
         file.dispose();
       }

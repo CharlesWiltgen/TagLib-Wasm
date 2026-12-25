@@ -84,7 +84,7 @@ enum class LiveSaveStatus {
 
 struct LiveSaveOutcome {
     LiveSaveStatus status = LiveSaveStatus::Failed;
-    /** Why a Refused save wrote nothing. */
+    /** Why a Refused save wrote nothing: a slug for programs, ": ", and a sentence. */
     std::string message;
 };
 
@@ -101,13 +101,20 @@ inline bool settle_kept(TagLib::File* file, const TagLib::ByteVector& kept) {
                           : taglib_wasm::settle_id3v2_frames(file, kept);
 }
 
+struct Refusal {
+    std::string slug;
+    std::string message;
+};
+
 /** Why a render would change the meaning of \a frame (opaque_id3v2_frame). */
-inline std::string opaque_reason(const TagLib::ID3v2::Frame* frame) {
+inline Refusal opaque_reason(const TagLib::ID3v2::Frame* frame) {
     const TagLib::ID3v2::Frame::Header* header = frame->header();
-    if (header->encryption()) return "it is encrypted";
-    if (header->groupingIdentity()) return "it belongs to a group of frames";
+    if (header->encryption()) return {"encrypted-frame", "it is encrypted"};
+    if (header->groupingIdentity()) {
+        return {"grouped-frame", "it belongs to a group of frames"};
+    }
     if (header->frameID().size() != 4) {
-        return "it is from ID3v2.2 and has no newer name";
+        return {"obsolete-frame", "it is from ID3v2.2 and has no newer name"};
     }
     // Behind the length of the content. Nothing is inflated from a damaged one.
     constexpr unsigned int kLengthField = 4;
@@ -117,21 +124,40 @@ inline std::string opaque_reason(const TagLib::ID3v2::Frame* frame) {
         !TagLib::zlib::decompress(packed->data().mid(kLengthField),
                                   taglib_wasm::kMaxInflated)
              .isEmpty();
-    return isWhole ? "the compressed frames of the file unpack to more than 64 MB"
-                   : "its content cannot be read";
+    if (!isWhole) return {"unreadable-frame", "its content cannot be read"};
+    return {"frames-too-large",
+            "the compressed frames of the file unpack to more than 64 MB"};
 }
 
-/** The first frame in \a tag that a save cannot preserve, and why, or "". */
-inline std::string unpreservable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
-    if (tag == nullptr) return {};
+/** The first frame in \a tag that cannot be written anew, or one that holds it; or null. */
+inline const TagLib::ID3v2::Frame* unwritable_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
+    if (tag == nullptr) return nullptr;
     for (const auto* frame : tag->frameList()) {
-        const auto* opaque = taglib_wasm::opaque_id3v2_frame(frame);
-        if (opaque == nullptr) continue;
-        const TagLib::ByteVector id = opaque->frameID();
-        return std::string(id.data(), id.size()) + " cannot be preserved: " +
-               opaque_reason(opaque);
+        if (taglib_wasm::opaque_id3v2_frame(frame) != nullptr) return frame;
     }
-    return {};
+    return nullptr;
+}
+
+/**
+ * Why a save cannot write \a frame, from unwritable_id3v2_frame, and what helps: a save
+ * as the ID3v2.\a keptBy that the file has, or a removal where there is none.
+ */
+inline Refusal unwritable_message(const TagLib::ID3v2::Frame* frame,
+                                  std::optional<TagLib::ID3v2::Version> keptBy) {
+    const auto id_of = [](const TagLib::ID3v2::Frame* each) {
+        const TagLib::ByteVector id = each->frameID();
+        return std::string(id.data(), id.size());
+    };
+    const auto* opaque = taglib_wasm::opaque_id3v2_frame(frame);
+    const std::string id = id_of(frame);
+    const Refusal why = opaque_reason(opaque);
+    return {why.slug, "ID3v2 frame " + id_of(opaque) +
+           (opaque == frame ? "" : " in a " + id + " frame") +
+           " cannot be preserved: " + why.message +
+           (keptBy ? ". To keep it, save with id3v2Version: " +
+                         std::to_string(static_cast<int>(*keptBy))
+                   : ". To save without it, call removeId3v2Frames(\"" + id +
+                         "\"), which removes every " + id + " frame")};
 }
 
 /**
@@ -199,6 +225,11 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     if (ref == nullptr) return outcome;
     TagLib::File* established = ref->file();
     if (established == nullptr) return outcome;
+    const auto refuse = [&outcome](const Refusal& why) {
+        outcome.status = LiveSaveStatus::Refused;
+        outcome.message = why.slug + ": " + why.message;
+        return outcome;
+    };
     const std::type_info& establishedClass = typeid(*established);
     const bool asV23 =
         options.id3v2Version == 3 &&
@@ -214,95 +245,92 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     if (const std::string over =
             mpeg != nullptr ? taglib_wasm::id3v1_only_conflict(mpeg, removal) : "";
         !over.empty()) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "Removing the ID3v1 tag gives ID3v2 a value it shows, "
-            "which would replace ID3v2 frame " + over +
-            " that cannot be preserved. Remove it with removeId3v2Frames() or "
-            "replace it before saving";
-        return outcome;
+        return refuse(
+            {"id3v1-conflict",
+             "Removing the ID3v1 tag gives ID3v2 a value it shows, "
+             "which would replace ID3v2 frame " + over +
+             " that cannot be preserved. Save without id3v1: \"remove\", or call "
+             "removeId3v2Frames(\"" + over + "\") first, which removes every " +
+             over + " frame"});
     }
-    const bool keeps = removal.fields.isEmpty() &&
-                       taglib_wasm::keeps_stacked_id3v2(established, version);
-    if (const std::string opaque =
-            unpreservable_id3v2_frame(
-                taglib_wasm::file_id3v2_tag(*established, false));
-        !opaque.empty() && !keeps &&
-        !taglib_wasm::first_id3v2_frames(established, version)) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "ID3v2 frame " + opaque +
-            ". Remove it with removeId3v2Frames() or replace it before saving";
-        return outcome;
+    const auto keeps_tags = [&](TagLib::ID3v2::Version as) {
+        return removal.fields.isEmpty() &&
+               taglib_wasm::keeps_stacked_id3v2(established, as);
+    };
+    const auto keeps_frames = [&](TagLib::ID3v2::Version as) {
+        return keeps_tags(as) ||
+               taglib_wasm::first_id3v2_frames(established, as).has_value();
+    };
+    if (const auto* frame = unwritable_id3v2_frame(
+            taglib_wasm::file_id3v2_tag(*established, false));
+        frame != nullptr && !keeps_frames(version)) {
+        // The version is a choice for MPEG files only.
+        const auto other = asV23 ? TagLib::ID3v2::v4 : TagLib::ID3v2::v3;
+        return refuse(unwritable_message(
+            frame, mpeg != nullptr && keeps_frames(other) ? std::optional(other)
+                                                          : std::nullopt));
     }
     if (taglib_wasm::hides_mp4_parts(established)) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "The MP4 file has tracks or tags that cannot be read, as "
-            "in a compressed moov. A save could damage the audio";
-        return outcome;
+        return refuse(
+            {"unreadable-mp4-parts",
+             "The MP4 file has tracks or tags that cannot be read, as "
+             "in a compressed moov. A save could damage the audio"});
     }
     if (taglib_wasm::has_unstatable_audio(established)) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "The file does not state the size of its audio, which is more than the 4 GB "
-            "that its format can state. A save would put the tag inside the audio";
-        return outcome;
+        return refuse(
+            {"audio-too-large",
+             "The file does not state the size of its audio, which is more than the 4 GB "
+             "that its format can state. A save would put the tag inside the audio"});
     }
     if (taglib_wasm::has_no_riff_chunk(established)) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "The first chunk of the WAV or AIFF file cannot be read, so there is no place to "
-            "put a tag";
-        return outcome;
+        return refuse(
+            {"unreadable-chunks",
+             "The first chunk of the WAV or AIFF file cannot be read, so there is no place to "
+             "put a tag"});
     }
     if (const std::string over = taglib_wasm::oversized_flac_block(established);
         !over.empty()) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message = "The " + over +
-                          " of this FLAC file would take more than the 16 MB "
-                          "that the format allows";
-        return outcome;
+        return refuse(
+            {"flac-block-too-large",
+             "The " + over +
+             " of this FLAC file would take more than the 16 MB "
+             "that the format allows"});
     }
     if (const std::string part = taglib_wasm::tag_out_of_bounds(established);
         !part.empty()) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message = "The file states a wrong size or position for its " + part +
-                          ", which takes in other parts of the file. A save could "
-                          "delete audio";
-        return outcome;
+        return refuse(
+            {"wrong-size",
+             "The file states a wrong size or position for its " + part +
+             ", which takes in other parts of the file. A save could "
+             "delete audio"});
     }
     const bool writesId3v2 = mpeg == nullptr || options.id3v2Version != 0;
-    if (writesId3v2 && !keeps &&
+    if (writesId3v2 && !keeps_tags(version) &&
         taglib_wasm::oversized_id3v2_tag(
             taglib_wasm::file_id3v2_tag(*established, false),
             static_cast<unsigned int>(version))) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "The ID3v2 tag would take more than the 256 MB that the format allows";
-        return outcome;
+        return refuse(
+            {"id3v2-tag-too-large",
+             "The ID3v2 tag would take more than the 256 MB that the format allows"});
     }
     if (taglib_wasm::hides_speex_comment(established)) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "The comment of the Speex file cannot be found, as there are other bytes between "
-            "its pages. A save would store nothing";
-        return outcome;
+        return refuse(
+            {"unreadable-speex-comment",
+             "The comment of the Speex file cannot be found, as there are other bytes between "
+             "its pages. A save would store nothing"});
     }
     if (taglib_wasm::exceeds_xiph_limits(established)) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "The Vorbis comment has more than 50,000 fields and values. A save "
-            "would lose the rest";
-        return outcome;
+        return refuse(
+            {"too-many-fields",
+             "The Vorbis comment has more than 50,000 fields and values. A save "
+             "would lose the rest"});
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);
     if (ape.refused) {
-        outcome.status = LiveSaveStatus::Refused;
-        outcome.message =
-            "The APEv2 tag's start cannot be determined from its "
-            "footer or its items, so rewriting the tag could delete audio";
-        return outcome;
+        return refuse(
+            {"unclear-ape-tag",
+             "The APEv2 tag's start cannot be determined from its "
+             "footer or its items, so rewriting the tag could delete audio"});
     }
     const taglib_wasm::Id3v1Capture id3v1 =
         taglib_wasm::capture_id3v1(established);

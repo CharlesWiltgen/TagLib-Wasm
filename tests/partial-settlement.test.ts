@@ -56,7 +56,7 @@ async function runPartialRender(save: () => void, inPlace: boolean) {
           createHandle: () => fresh.handle,
         }),
       "SAVE_REFUSED",
-      "could not be made",
+      "content-not-made: The save was refused: Its new content could not be made",
     );
     return {
       sourceBytes: new Uint8Array(await readFile(source)),

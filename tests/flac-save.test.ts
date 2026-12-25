@@ -137,7 +137,9 @@ for (const backend of ["wasi", "emscripten"] as const) {
       file.save();
       file.addPicture(picture("BackCover", 13_000_000));
       const sizes = () => file.getPictures().map(({ data }) => data.length);
-      expect(() => file.save()).toThrow("16 MB");
+      expect(() => file.save()).toThrow(
+        /^flac-block-too-large: The save was refused: .* 16 MB/,
+      );
       expect(sizes()).toStrictEqual([100, 13_000_000]);
 
       file.setPictures([picture("FrontCover", 100)]);
