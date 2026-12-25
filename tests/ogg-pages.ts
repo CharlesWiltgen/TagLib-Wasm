@@ -30,6 +30,13 @@ function checksum(page: Uint8Array): number {
   return sum >>> 0;
 }
 
+/** Set the flag that only the first page of a stream should have. */
+export function markAsFirst(page: Buffer): void {
+  page[5] |= 2;
+  page.writeUInt32LE(0, 22);
+  page.writeUInt32LE(checksum(page), 22);
+}
+
 /** Pages of one stream with these packets, a new page for each. */
 export function oggPages(packets: Uint8Array[], serial: number): Buffer[] {
   const pages: Buffer[] = [];

@@ -945,6 +945,8 @@ pages take turns. TagLib writes the text over all pages from its first to its la
 page of another stream between them is lost. When the text then takes more or fewer
 pages, it renumbers all pages behind it up to the end of any one stream. The other stream
 gets wrong numbers, and the pages of the audio behind that end keep their old ones.
+The same happens to a second Ogg file joined to one without an end page, such as a
+recording that was cut off, and players then skip that second file.
 
 **TagLib-Wasm.** Each page has its right number after a save, in Ogg Vorbis, Opus, Speex and
 FLAC in Ogg. A save that would delete a page of another stream throws `SAVE_REFUSED` with

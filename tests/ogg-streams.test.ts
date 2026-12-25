@@ -7,7 +7,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { isTagLibError } from "../src/errors.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import { TagLib } from "../src/taglib.ts";
-import { oggPackets, oggPageHeads, oggPages } from "./ogg-pages.ts";
+import {
+  markAsFirst,
+  oggPackets,
+  oggPageHeads,
+  oggPages,
+} from "./ogg-pages.ts";
 
 const EDITED = 7;
 const OTHER = 8;
@@ -143,6 +148,102 @@ for (const backend of ["wasi", "emscripten"] as const) {
       );
       const second = Buffer.concat(part);
       expect(result.subarray(-second.length).equals(second)).toBe(true);
+    });
+
+    // Without an end page, TagLib goes on to renumber into what is behind.
+    it.each([
+      ["another number", OTHER],
+      ["the same number", EDITED],
+    ])("leaves a joined file with %s behind a cut one", async (_, number) => {
+      const cut = oggPages(SOURCES.Opus, EDITED).slice(0, -1);
+      const second = oggPages(SOURCES.Opus, number);
+      const result = await saved([...cut, ...second], (file) =>
+        file.setProperty("title", LONG),
+      );
+      const front = oggPageHeads(result).slice(0, -second.length);
+      expect({
+        second: result.includes(Buffer.concat(second)),
+        numbers: front.map((head) => head.number),
+        areIntact: front.every((head) => head.isIntact),
+      }).toStrictEqual({
+        second: true,
+        numbers: front.map((_page, i) => i),
+        areIntact: true,
+      });
+    });
+
+    it.each([
+      ["another number", OTHER, "New"],
+      ["the same number", EDITED, LONG],
+    ])(
+      "leaves a cut file with %s behind one with two pages marked as first",
+      async (_, number, title) => {
+        const own = oggPages(SOURCES.Opus, EDITED).slice(0, 4);
+        markAsFirst(own[1]);
+        const second = Buffer.concat(oggPages(SOURCES.Opus, number)).subarray(
+          0,
+          -10,
+        );
+        const result = await saved([...own, second], (file) =>
+          file.setProperty("title", title),
+        );
+        const front = oggPageHeads(
+          result.subarray(0, result.length - second.length),
+        );
+        expect({
+          second: result.subarray(-second.length).equals(second),
+          numbers: front.map((head) => head.number),
+          areIntact: front.every((head) => head.isIntact),
+        }).toStrictEqual({
+          second: true,
+          numbers: front.map((_page, i) => i),
+          areIntact: true,
+        });
+      },
+    );
+
+    it("counts on past a page that is marked as a first one", async () => {
+      const own = oggPages(SOURCES.Opus, EDITED);
+      markAsFirst(own[3]);
+      const result = await saved([...own, ...OTHER_PAGES], (file) =>
+        file.setProperty("title", LONG),
+      );
+      const numbers = oggPageHeads(result)
+        .filter((head) => head.stream === EDITED)
+        .map((head) => head.number);
+      expect(numbers).toStrictEqual(numbers.map((_, i) => i));
+    });
+
+    // TagLib took the first page of the joined file for the rest of the text.
+    it("is not saved where the text is cut off in front of a joined file", async () => {
+      const [first, comment, ...audio] = SOURCES.Opus;
+      const cut = oggPages(
+        [first, Buffer.concat([comment, Buffer.alloc(100_000)]), ...audio],
+        EDITED,
+      ).slice(0, 2);
+      const slug = await saved(
+        [...cut, ...oggPages(SOURCES.Opus, EDITED)],
+        (file) => file.setProperty("title", "New"),
+      ).catch(
+        (error: unknown) =>
+          isTagLibError(error, "SAVE_REFUSED") && error.message.split(":")[0],
+      );
+      expect(slug).toBe("interleaved-streams");
+    });
+
+    it("is protected where the second stream begins late", async () => {
+      const own = oggPages(SOURCES.Opus, EDITED);
+      const result = await saved(
+        [...own.slice(0, 3), ...OTHER_PAGES, ...own.slice(3)],
+        (file) => file.setProperty("title", LONG),
+      );
+      const numbers = oggPageHeads(result)
+        .filter((head) => head.stream === EDITED)
+        .map((head) => head.number);
+      expect([
+        OTHER_PAGES.every((page) => result.includes(page)),
+        numbers,
+      ]).toStrictEqual([true, numbers.map((_, i) => i)]);
     });
 
     it("is protected behind an ID3v2 tag too", async () => {

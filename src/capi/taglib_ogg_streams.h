@@ -33,8 +33,8 @@ struct Page {
     unsigned int stream = 0;
     unsigned int number = 0;
     bool isFirst = false;
-    /** Which of the files it belongs to, where several are joined to one. */
-    unsigned int part = 0;
+    /** Its number and its checksum, as they are in the file. */
+    TagLib::ByteVector marks;
     /** The packets that end on it. */
     unsigned int ended = 0;
     /** Whether its last packet goes on in the next page of the stream. */
@@ -48,8 +48,6 @@ struct Page {
 template <typename Visit>
 void each_page(TagLib::File* file, Visit&& visit) {
     constexpr unsigned int kHeadSize = 27;
-    unsigned int part = 0;
-    bool wasFirst = true;
     for (TagLib::offset_t offset = file->find("OggS"); offset >= 0;) {
         file->seek(offset);
         const TagLib::ByteVector head = file->readBlock(kHeadSize);
@@ -64,9 +62,7 @@ void each_page(TagLib::File* file, Visit&& visit) {
         page.stream = head.toUInt(14U, false);
         page.number = head.toUInt(18U, false);
         page.isFirst = (head[5] & 2) != 0;
-        if (page.isFirst && !wasFirst) ++part;
-        wasFirst = page.isFirst;
-        page.part = part;
+        page.marks = head.mid(18, 8);
         for (const char size : sizes) {
             const auto bytes = static_cast<unsigned char>(size);
             page.size += bytes;
@@ -113,18 +109,18 @@ inline void renumber(TagLib::File* file, const Page& page, unsigned int number) 
 
 }  // namespace ogg_streams_detail
 
-/** What a save has to know of an Ogg file with several streams; empty for any other. */
+/** What a save has to know of an Ogg file with several streams. */
 struct OggStreams {
+    /** The number in each page of the stream that TagLib edits. */
     unsigned int edited = 0;
-    /** Joined files can use one number for a stream of each. */
-    [[nodiscard]] bool is_edited(const ogg_streams_detail::Page& page) const {
-        return page.stream == edited && page.part == 0;
-    }
     /** Whether a page of another stream stands inside a packet that a save writes. */
     bool isInterleaved = false;
-    /** The number of each page, in the order of the file. */
-    std::vector<unsigned int> editedNumbers;
-    std::vector<unsigned int> otherNumbers;
+    /** The page numbers of the edited stream, in the order of the file. */
+    std::vector<unsigned int> numbers;
+    /** Of the pages with another stream number, what a save must not change. */
+    std::vector<TagLib::ByteVector> others;
+    /** The same of a joined file that uses the number of the edited stream once more. */
+    std::vector<TagLib::ByteVector> joined;
 };
 
 /** To be called before a save of \a file. */
@@ -138,7 +134,7 @@ inline OggStreams ogg_streams(TagLib::File* file) {
         if (page.isFirst) begun.push_back(page);
         return page.isFirst;
     });
-    if (begun.size() < 2) return streams;
+    if (begun.empty()) return streams;
     // TagLib edits the first stream, or in a Vorbis file the first one of Vorbis.
     auto edited = begun.begin();
     if (dynamic_cast<TagLib::Vorbis::File*>(file) != nullptr) {
@@ -154,16 +150,19 @@ inline OggStreams ogg_streams(TagLib::File* file) {
         flac != nullptr ? flac->written_packets() : std::set<unsigned int>{1};
     unsigned int packet = 0;
     bool isOpen = false;
-    bool otherInside = false;
+    bool isJoined = false;
     each_page(file, [&](const Page& page) {
-        if (!streams.is_edited(page)) {
-            streams.otherNumbers.push_back(page.number);
-            otherInside = isOpen;
+        const bool isOther = page.stream != streams.edited;
+        if (!isOther && page.isFirst && !streams.numbers.empty()) {
+            // Not where a page of the stream only has the mark of a first one.
+            isJoined = isJoined || page.number != streams.numbers.back() + 1;
+        }
+        if (isOther || isJoined) {
+            (isOther ? streams.others : streams.joined).push_back(page.marks);
+            if (isOpen && written.contains(packet)) streams.isInterleaved = true;
             return true;
         }
-        streams.editedNumbers.push_back(page.number);
-        if (otherInside && written.contains(packet)) streams.isInterleaved = true;
-        otherInside = false;
+        streams.numbers.push_back(page.number);
         packet += page.ended;
         isOpen = page.isOpen;
         return true;
@@ -174,23 +173,30 @@ inline OggStreams ogg_streams(TagLib::File* file) {
 /** After the save: give each page of \a file its number. */
 inline void settle_ogg_streams(TagLib::File* file, const OggStreams& streams) {
     using namespace ogg_streams_detail;
-    if (streams.otherNumbers.empty()) return;
+    if (streams.others.empty() && streams.joined.empty()) return;
     std::vector<Page> edited;
     std::vector<Page> others;
     each_page(file, [&](const Page& page) {
-        (streams.is_edited(page) ? edited : others).push_back(page);
+        (page.stream == streams.edited ? edited : others).push_back(page);
         return true;
     });
-    for (size_t i = 0; i < others.size() && i < streams.otherNumbers.size(); ++i) {
-        const unsigned int number = streams.otherNumbers[i];
-        if (others[i].number != number) renumber(file, others[i], number);
+    const auto put_back = [file](const Page& page, const TagLib::ByteVector& marks) {
+        if (page.marks == marks) return;
+        file->seek(page.offset + 18);
+        file->writeBlock(marks);
+    };
+    for (size_t i = 0; i < others.size() && i < streams.others.size(); ++i) {
+        put_back(others[i], streams.others[i]);
     }
     // The pages behind the written ones are the same, counted from the end.
-    const auto more = static_cast<unsigned int>(edited.size() - streams.editedNumbers.size());
-    for (size_t i = 0; i < edited.size() && i < streams.editedNumbers.size(); ++i) {
+    for (size_t i = streams.joined.size(); i > 0 && !edited.empty(); --i) {
+        put_back(edited.back(), streams.joined[i - 1]);
+        edited.pop_back();
+    }
+    const auto more = static_cast<unsigned int>(edited.size() - streams.numbers.size());
+    for (size_t i = 0; i < edited.size() && i < streams.numbers.size(); ++i) {
         const Page& page = edited[edited.size() - 1 - i];
-        const unsigned int number =
-            streams.editedNumbers[streams.editedNumbers.size() - 1 - i] + more;
+        const unsigned int number = streams.numbers[streams.numbers.size() - 1 - i] + more;
         if (page.number != number) renumber(file, page, number);
     }
 }
