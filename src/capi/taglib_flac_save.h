@@ -9,7 +9,9 @@
  * (flacfile.cpp:331), so that a long text takes every other field with it.
  *
  * A FLAC in Ogg keeps its pictures in the comment, and save() leaves out all of them when
- * the comment is larger (oggflacfile.cpp:130).
+ * the comment is larger (oggflacfile.cpp:130). It can have picture blocks too, as the flac
+ * program writes them; TagLib passes over these (oggflacfile.cpp:321), so they were not
+ * shown, and removePictures() left them.
  *
  * save() also writes only the blocks that scan() took in, as it read them. A second Vorbis
  * comment, iXML or bext, and a picture whose lengths do not fit, are passed over
@@ -26,6 +28,11 @@
  * the two differ, they do not find the next block, and cannot open the file, unless the
  * picture is the last block. So a block with more than its picture ends with the picture, as
  * TagLib writes it, and one with less goes behind the padding.
+ *
+ * OggFlacFile reads the picture blocks of a FLAC in Ogg. They are a second place for its
+ * pictures (picture_copies): each keeps its bytes until an edit concerns its pictures. The
+ * comment takes these, as most programs look there, and the block becomes empty padding, so
+ * that the number of blocks, which the first packet states, stays right.
  */
 #pragma once
 
@@ -36,6 +43,7 @@
 #include <flacpicture.h>
 #include <oggflacfile.h>
 #include <tstring.h>
+#include <tvariant.h>
 #include <xiphcomment.h>
 
 #include <algorithm>
@@ -300,6 +308,93 @@ private:
     TagLib::ByteVector openedComment_;
 };
 
+/** Call \a visit with the number and the bytes of each metadata packet behind the first. */
+template <typename Visit>
+void each_ogg_flac_block(TagLib::Ogg::FLAC::File* file, Visit&& visit) {
+    // More than TagLib reads.
+    constexpr unsigned int kMaxBlocks = 50000;
+    for (unsigned int i = 1; i < kMaxBlocks; ++i) {
+        const TagLib::ByteVector packet = file->packet(i);
+        if (packet.size() < 4) break;
+        visit(i, packet);
+        if ((packet[0] & 0x80) != 0) break;
+    }
+}
+
+/** A FLAC file in Ogg that has its picture blocks too. */
+class OggFlacFile : public TagLib::Ogg::FLAC::File {
+public:
+    explicit OggFlacFile(TagLib::IOStream* stream) : TagLib::Ogg::FLAC::File(stream) {}
+
+    /** Once the file is read: the picture blocks it holds. */
+    void note_opened() {
+        blocks_.clear();
+        each_ogg_flac_block(this, [this](unsigned int packet, const TagLib::ByteVector& data) {
+            if ((data[0] & 0x7f) != TagLib::FLAC::MetadataBlock::Picture) return;
+            Block block{packet, (data[0] & 0x80) != 0, false, {}};
+            if (auto* picture = new TagLib::FLAC::Picture; picture->parse(data.mid(4))) {
+                // As TagLib describes a picture of the comment, which takes it over.
+                TagLib::Ogg::XiphComment comment;
+                comment.addPicture(picture);
+                block.picture = comment.complexProperties("PICTURE").front();
+            } else {
+                delete picture;
+            }
+            blocks_.push_back(std::move(block));
+        });
+    }
+
+    /** The pictures of the blocks, as TagLib's "PICTURE" property describes each. */
+    TagLib::List<TagLib::VariantMap> block_pictures() const {
+        TagLib::List<TagLib::VariantMap> pictures;
+        for (const Block& block : blocks_) {
+            if (!block.isRemoved && !block.picture.isEmpty()) pictures.append(block.picture);
+        }
+        return pictures;
+    }
+
+    /** Remove the blocks whose picture \a matches. */
+    template <typename Matches>
+    void remove_block_pictures(Matches&& matches) {
+        for (Block& block : blocks_) {
+            if (!block.picture.isEmpty() && matches(block.picture)) block.isRemoved = true;
+        }
+    }
+
+    /** Whether it has picture blocks that cannot be read. */
+    bool holds_unread_pictures() const {
+        return std::any_of(blocks_.begin(), blocks_.end(), [](const Block& block) {
+            return !block.isRemoved && block.picture.isEmpty();
+        });
+    }
+    void remove_unread_pictures() {
+        for (Block& block : blocks_) {
+            if (block.picture.isEmpty()) block.isRemoved = true;
+        }
+    }
+
+    bool save() override {
+        for (const Block& block : blocks_) {
+            if (!block.isRemoved) continue;
+            TagLib::ByteVector padding(4, '\0');
+            padding[0] = static_cast<char>(TagLib::FLAC::MetadataBlock::Padding |
+                                           (block.isLast ? 0x80 : 0));
+            setPacket(block.packet, padding);
+        }
+        return TagLib::Ogg::FLAC::File::save();
+    }
+
+private:
+    struct Block {
+        unsigned int packet = 0;
+        bool isLast = false;
+        bool isRemoved = false;
+        /** Empty when the block cannot be read. */
+        TagLib::VariantMap picture;
+    };
+    std::vector<Block> blocks_;
+};
+
 /** Remove the Vorbis comments of a FLAC \a file that are not read. */
 inline void remove_other_comments(TagLib::File* file) {
     if (auto* flac = dynamic_cast<FlacFile*>(file)) flac->remove_other_comments();
@@ -308,6 +403,7 @@ inline void remove_other_comments(TagLib::File* file) {
 /** Once a freshly opened \a file is read: note what a FLAC holds before any edit. */
 inline void note_opened_flac(TagLib::File* file) {
     if (auto* flac = dynamic_cast<FlacFile*>(file)) flac->note_opened();
+    if (auto* ogg = dynamic_cast<OggFlacFile*>(file)) ogg->note_opened();
 }
 
 }  // namespace taglib_wasm

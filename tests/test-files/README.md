@@ -40,6 +40,12 @@ the Ogg reader with Vorbis/Opus. They are consumed by `tests/adts-label.test.ts`
 and `tests/ogg-flavor-parity.test.ts`; regenerate with
 `bash tests/test-files/_gen/make-codec-identity-fixtures.sh --regen`.
 
+### Ogg FLAC picture blocks
+
+`oga/flac-picture-blocks.oga` is a 0.3 s tone with two small covers in picture blocks, for
+`tests/picture-formats.test.ts`. The flac program (1.5.0) wrote it, not TagLib:
+`flac --ogg --no-padding --no-seektable -T TITLE=Made --picture='3||Front||a.png' --picture='4||||b.jpg'`.
+
 ### AIFF picture fixture
 
 `aiff/kiss-snippet.aiff` is a 0.2 s self-generated tone carrying the 69-byte

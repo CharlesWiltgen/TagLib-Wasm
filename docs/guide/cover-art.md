@@ -151,7 +151,8 @@ Different audio formats have varying levels of picture support:
   description (matching the other formats' convention); BackCover/Media
   distinctions are unrepresentable, and only JPEG, PNG, GIF and BMP MIME types
   are representable
-- **OGG Vorbis, Opus, Ogg FLAC**: Full support via METADATA_BLOCK_PICTURE
+- **OGG Vorbis, Opus, Ogg FLAC**: Full support via METADATA_BLOCK_PICTURE. In an Ogg FLAC,
+  picture blocks such as `flac --ogg --picture` writes are shown and edited too
 - **WAV**: Pictures are stored in an ID3v2 `ID3 ` chunk (TagLib's convention;
   it also accepts `id3 ` on read; RIFF itself has no picture chunk)
 - **AIFF**: Pictures are stored in an ID3v2 APIC frame in the `ID3 ` chunk
@@ -160,7 +161,8 @@ Different audio formats have varying levels of picture support:
 - **TTA**: Pictures are stored in an ID3v2 tag, created on first write when the
   file carries only ID3v1
 - **WavPack**: APEv2 cover art. The tag has one front and one back slot and no
-  MIME field (reads back as `"application/octet-stream"`). FrontCover and every
+  MIME field: JPEG, PNG, GIF, BMP and WebP are recognized by their bytes, and anything
+  else reads back as `"application/octet-stream"`. FrontCover and every
   other type compete for the front slot: a FrontCover wins, otherwise the first
   non-back picture is kept, and extras are discarded; back covers are
   first-wins. `addPicture()` replaces the front slot only with a FrontCover — a

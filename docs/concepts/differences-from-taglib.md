@@ -205,16 +205,20 @@ APEv2. TagLib reads one of them. A FLAC file whose cover is only in its ID3v2
 tag or its Vorbis comment shows no cover, and `removePictures()` and
 `clearTags()` leave it in the file. A FLAC file's POPM rating in an ID3v2 tag
 is not read either, and in WAV, AIFF, TrueAudio, DSF and DSDIFF, whose tag is
-ID3v2, `setRating()` stored nothing at all.
+ID3v2, `setRating()` stored nothing at all. In an Ogg FLAC, the picture blocks that
+`flac --ogg --picture` writes are not read, and `removePictures()` leaves them.
 
 **TagLib-Wasm.** Pictures and ratings follow the rules text follows: those of every tag
 are read, and an edit or a removal reaches each tag that holds them. See
 [Files with multiple tags](./files-with-multiple-tags.md#pictures-and-ratings). Every format
-whose tag is ID3v2 stores ratings as POPM.
+whose tag is ID3v2 stores ratings as POPM. A picture block of an Ogg FLAC keeps its bytes
+until its picture is edited; the picture then goes to the Vorbis comment, where most programs
+look.
 
 **Tests.** `tests/secondary-tag-reads.test.ts` ("pictures and ratings that only
 a FLAC's ID3v2 tag holds", "a rating in a format whose tag is ID3v2") and
-`tests/picture-fidelity.test.ts` (an MP3's APEv2 cover).
+`tests/picture-fidelity.test.ts` (an MP3's APEv2 cover), and
+`tests/picture-formats.test.ts` ("picture blocks of an Ogg FLAC").
 
 ### Track and disc totals: a number edit drops the total
 

@@ -103,8 +103,8 @@ has the rules for a number and its total within one tag.
   weren't shown. Adding, changing or removing a picture of another type leaves
   it alone.
 - Of each type, you see the pictures of the first tag that holds it. In a FLAC file
-  the order is its picture blocks, its Vorbis comment, then ID3v2. In an MP3 it is
-  ID3v2, then APEv2.
+  the order is its picture blocks, its Vorbis comment, then ID3v2. In an Ogg FLAC it is
+  the Vorbis comment, then its picture blocks. In an MP3 it is ID3v2, then APEv2.
 - FLAC's own pictures are always listed first. A `setPictures()` that only puts
   another tag's picture in front of them is no edit.
 - Ratings are one field. A FLAC file's are in its Vorbis comment or, where that has

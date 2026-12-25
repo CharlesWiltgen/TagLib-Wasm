@@ -258,29 +258,35 @@ inline TagLib::List<TagLib::VariantMap> own_pictures(TagLib::File* file) {
 
 /**
  * Where beside \a file's own pictures copies of them can stand: its ID3v2 tags
- * (a FLAC's), or another tag, a FLAC's Vorbis comment or an MP3's APEv2 tag.
+ * (a FLAC's), another tag, a FLAC's Vorbis comment or an MP3's APEv2 tag, or the
+ * picture blocks of a FLAC in Ogg, whose own pictures are in its comment.
  */
 struct PictureCopy {
     bool id3v2 = false;
     TagLib::Tag* tag = nullptr;
+    OggFlacFile* blocks = nullptr;
 };
 
 /**
  * The places of \a file that can hold copies of its pictures, in TagLib's order
- * of reading its tags (TagUnion::tag(index)). Only a file that carries ID3v2 has
- * its own pictures apart from them: in its ID3v2 tags, or a FLAC's blocks.
+ * of reading its tags (TagUnion::tag(index)). Only a FLAC in Ogg and a file that
+ * carries ID3v2 have their own pictures apart from them: the latter in its ID3v2
+ * tags, or a FLAC's blocks.
  */
 inline std::vector<PictureCopy> picture_copies(TagLib::File* file) {
     const auto* tagUnion = dynamic_cast<const TagLib::TagUnion*>(file->tag());
     std::vector<PictureCopy> copies;
+    if (auto* ogg = dynamic_cast<OggFlacFile*>(file)) {
+        copies.push_back({false, nullptr, ogg});
+    }
     if (tagUnion == nullptr || !file_carries_id3v2(*file)) return copies;
     for (int index = 0; index < property_read_detail::kUnionSlots; ++index) {
         TagLib::Tag* tag = tagUnion->tag(index);
         if (tag == nullptr) continue;
         if (dynamic_cast<TagLib::ID3v2::Tag*>(tag) == nullptr) {
-            copies.push_back({false, tag});
+            copies.push_back({false, tag, nullptr});
         } else if (!id3v2_is_own_tag(*file)) {
-            copies.push_back({true, nullptr});
+            copies.push_back({true, nullptr, nullptr});
         }
     }
     return copies;
@@ -288,6 +294,7 @@ inline std::vector<PictureCopy> picture_copies(TagLib::File* file) {
 
 inline TagLib::List<TagLib::VariantMap> copy_pictures(TagLib::File* file,
                                                       const PictureCopy& copy) {
+    if (copy.blocks != nullptr) return copy.blocks->block_pictures();
     return copy.id3v2 ? id3v2_pictures(file) : copy.tag->complexProperties("PICTURE");
 }
 
@@ -313,14 +320,17 @@ inline int picture_type(const TagLib::VariantMap& picture) {
 inline ShownPicture shown_picture(const TagLib::VariantMap& picture,
                                   const TagLib::String& untyped) {
     ShownPicture entry;
-    entry.mimeType = picture.contains("mimeType")
-                         ? variant_string(picture, "mimeType")
-                         : TagLib::String("application/octet-stream");
+    entry.data = variant_data(picture);
+    // APEv2 has no field for it, so there the bytes tell.
+    entry.mimeType = picture.contains("mimeType") ? variant_string(picture, "mimeType")
+                                                  : image_mime_of(entry.data);
+    if (entry.mimeType.isEmpty() && !picture.contains("mimeType")) {
+        entry.mimeType = "application/octet-stream";
+    }
     entry.type = TagLib::Utils::pictureTypeFromString(
         picture.contains("pictureType") ? variant_string(picture, "pictureType")
                                         : untyped);
     entry.description = variant_string(picture, "description");
-    entry.data = variant_data(picture);
     // What the tag leaves out is stated when the picture goes to another.
     entry.stored = picture;
     entry.stored["mimeType"] = entry.mimeType;
@@ -462,7 +472,12 @@ inline void set_ape_copy_slot(TagLib::APE::Tag* tag, int type,
 inline void set_copy_pictures(TagLib::File* file, const PictureCopy& copy, int type,
                               const TagLib::List<TagLib::VariantMap>& fresh) {
     using namespace picture_append_detail;
-    if (copy.id3v2) {
+    if (copy.blocks != nullptr) {
+        // The comment has them now.
+        copy.blocks->remove_block_pictures([type](const auto& picture) {
+            return picture_type(picture) == type;
+        });
+    } else if (copy.id3v2) {
         TagLib::VariantMap ofType;
         ofType["pictureType"] = TagLib::Utils::pictureTypeToString(type);
         const std::unique_ptr<TagLib::ID3v2::Frame> probe(id3v2_picture_frame(ofType));
@@ -480,7 +495,9 @@ inline void set_copy_pictures(TagLib::File* file, const PictureCopy& copy, int t
 
 /** Remove every picture \a copy holds. */
 inline void clear_copy_pictures(TagLib::File* file, const PictureCopy& copy) {
-    if (copy.id3v2) {
+    if (copy.blocks != nullptr) {
+        copy.blocks->remove_block_pictures([](const auto&) { return true; });
+    } else if (copy.id3v2) {
         set_id3v2_frames(file, "APIC", {});
     } else {
         copy.tag->setComplexProperties("PICTURE", {});
@@ -514,6 +531,7 @@ inline bool set_own_pictures(TagLib::File* file,
 /** Whether set_pictures() with an empty list finds a picture to remove. */
 inline bool holds_pictures(TagLib::File* file) {
     const auto holds = [&](const PictureCopy& copy) {
+        if (copy.blocks != nullptr) return !copy.blocks->block_pictures().isEmpty();
         return copy.id3v2 ? !shown_id3v2_frames(file, "APIC").empty()
                           : copy.tag->complexPropertyKeys().contains("PICTURE");
     };

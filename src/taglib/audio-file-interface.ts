@@ -240,8 +240,8 @@ export interface AudioFile {
    * on-disk state (WASI projects the live object, Emscripten returns TagLib's
    * normalized view). Only values read after reopening the saved bytes are
    * contractual.
-   * Storage normalizes per format: APEv2 has no MIME field (reads back
-   * `application/octet-stream`) and keeps at most a front and a back picture;
+   * Storage normalizes per format: APEv2 has no MIME field (the image's bytes tell it,
+   * or else it is `application/octet-stream`) and keeps at most a front and a back picture;
    * Matroska attachments have no picture type (reads back `Other`); MP4 `covr`
    * carries no type or description (reads back `FrontCover`, no description)
    * and supports only JPEG, PNG, GIF and BMP MIME types.

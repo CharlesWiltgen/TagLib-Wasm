@@ -68,12 +68,9 @@ inline ByteVector flac_comment(TagLib::File* file) {
 /** The last comment packet of a FLAC stream in Ogg, the one that TagLib reads. */
 inline ByteVector ogg_flac_comment(TagLib::Ogg::FLAC::File* file) {
     ByteVector comment;
-    for (unsigned int i = 1; i < kMaxEntries; ++i) {
-        const ByteVector packet = file->packet(i);
-        if (packet.size() < 4) break;
+    each_ogg_flac_block(file, [&comment](unsigned int, const ByteVector& packet) {
         if ((packet[0] & 0x7f) == kCommentBlock) comment = packet.mid(4);
-        if ((packet[0] & 0x80) != 0) break;
-    }
+    });
     return comment;
 }
 
@@ -225,6 +222,8 @@ inline bool xiph_holds(const TagLib::String& key, const TagLib::StringList& valu
 inline bool holds_unread_pictures(TagLib::File* file) {
     const auto* flac = dynamic_cast<const FlacFile*>(file);
     if (flac != nullptr && flac->holds_unread_pictures()) return true;
+    const auto* ogg = dynamic_cast<const OggFlacFile*>(file);
+    if (ogg != nullptr && ogg->holds_unread_pictures()) return true;
     const auto* xiph = xiph_of(file);
     return xiph != nullptr && (xiph->contains("METADATA_BLOCK_PICTURE") ||
                                xiph->contains("COVERART"));
@@ -232,6 +231,7 @@ inline bool holds_unread_pictures(TagLib::File* file) {
 
 inline void remove_unread_pictures(TagLib::File* file) {
     if (auto* flac = dynamic_cast<FlacFile*>(file)) flac->remove_unread_pictures();
+    if (auto* ogg = dynamic_cast<OggFlacFile*>(file)) ogg->remove_unread_pictures();
     auto* xiph = xiph_of(file);
     if (xiph == nullptr) return;
     xiph->removeFields("METADATA_BLOCK_PICTURE");

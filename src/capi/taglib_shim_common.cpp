@@ -59,7 +59,7 @@ TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream)
             TagLib::DSF::File>(stream);
         case TL_FORMAT_TTA:      return new taglib_wasm::WithStackedId3v2Tags<
             TagLib::TrueAudio::File>(stream);
-        case TL_FORMAT_OGG_FLAC: return new TagLib::Ogg::FLAC::File(stream);
+        case TL_FORMAT_OGG_FLAC: return new taglib_wasm::OggFlacFile(stream);
         case TL_FORMAT_SPEEX:    return new TagLib::Ogg::Speex::File(stream);
         case TL_FORMAT_DSDIFF:   return new taglib_wasm::Id3v2File<
             TagLib::DSDIFF::File>(stream);

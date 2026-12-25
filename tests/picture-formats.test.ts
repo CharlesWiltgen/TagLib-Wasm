@@ -11,8 +11,9 @@
  */
 
 import { readFileSync } from "node:fs";
-import { expect, it } from "vite-plus/test";
+import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
+import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import type { PictureType } from "../src/types.ts";
 import { readFileData } from "../src/utils/file.ts";
 import { RED_PNG, TEST_PICTURES } from "./test-utils.ts";
@@ -184,4 +185,157 @@ for (const backend of ["wasi", "emscripten"] as const) {
       file.dispose();
     }
   });
+}
+
+/** The packets of an Ogg file with one stream. */
+function oggPackets(bytes: Uint8Array): Buffer[] {
+  const packets: Buffer[] = [];
+  let parts: Uint8Array[] = [];
+  for (let page = 0; page < bytes.length;) {
+    const sizes = bytes.subarray(page + 27, page + 27 + bytes[page + 26]);
+    let at = page + 27 + sizes.length;
+    for (const size of sizes) {
+      parts.push(bytes.subarray(at, at + size));
+      at += size;
+      if (size < 255) {
+        packets.push(Buffer.concat(parts));
+        parts = [];
+      }
+    }
+    page = at;
+  }
+  return packets;
+}
+
+// Made with `flac --ogg --no-padding --picture=... --picture=...` (flac 1.5.0): a front
+// cover (PNG) and a back cover (JPEG) in picture blocks, the last two before the audio.
+for (const backend of ["wasi", "emscripten"] as const) {
+  describe(`[${backend}] picture blocks of an Ogg FLAC`, () => {
+    const COMMENT = 1;
+    const FRONT = 2;
+    const BACK = 3;
+    const SOURCE = new Uint8Array(
+      readFileSync("tests/test-files/oga/flac-picture-blocks.oga"),
+    );
+    /** The image, which ends the block, of so many bytes. */
+    const imageOf = (packet: number, size: number) =>
+      new Uint8Array(oggPackets(SOURCE)[packet].subarray(-size));
+    const front = {
+      type: "FrontCover",
+      mimeType: "image/png",
+      description: "Front",
+      data: imageOf(FRONT, 120),
+    };
+    const back = {
+      type: "BackCover",
+      mimeType: "image/jpeg",
+      description: "",
+      data: imageOf(BACK, 248),
+    };
+    const added = { ...TEST_PICTURES.frontCover, data: RED_PNG };
+    /** What `edit` leaves: the pictures, and which packets are as they were. */
+    const after = async (edit: (file: AudioFile) => void) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using file = await tl.open(SOURCE.slice());
+      edit(file);
+      file.save();
+      const saved = file.getFileBuffer();
+      const before = oggPackets(SOURCE);
+      const now = oggPackets(saved);
+      using reopened = await tl.open(saved);
+      return {
+        title: reopened.tag().title,
+        pictures: reopened.getPictures(),
+        changed: before.flatMap((packet, i) =>
+          packet.equals(now[i]) ? [] : [i],
+        ),
+        more: now.length - before.length,
+        blocks: now.slice(FRONT, BACK + 1).map((packet) => packet[0]),
+        blockSizes: now.slice(FRONT, BACK + 1).map((packet) => packet.length),
+      };
+    };
+    const sizes = oggPackets(SOURCE)
+      .slice(FRONT, BACK + 1)
+      .map((packet) => packet.length);
+
+    it("are shown, and an edit of the title keeps their bytes", async () => {
+      expect(
+        await after((file) => file.setProperty("title", "New")),
+      ).toStrictEqual({
+        title: "New",
+        pictures: [front, back],
+        changed: [COMMENT],
+        more: 0,
+        blocks: [6, 0x86],
+        blockSizes: sizes,
+      });
+    });
+
+    it("stay as they are when what was read is written", async () => {
+      expect(
+        (await after((file) => file.setPictures(file.getPictures()))).changed,
+      ).toStrictEqual([]);
+    });
+
+    it("go with removePictures(), and the last block stays the last", async () => {
+      expect(await after((file) => file.removePictures())).toStrictEqual({
+        title: "Made",
+        pictures: [],
+        changed: [FRONT, BACK],
+        more: 0,
+        blocks: [1, 0x81],
+        blockSizes: [4, 4],
+      });
+    });
+
+    it("give way to a new picture of their type only", async () => {
+      const result = await after((file) =>
+        file.setPictures([added, file.getPictures()[1]]),
+      );
+      expect([result.pictures, result.changed, result.blocks]).toStrictEqual([
+        [added, back],
+        [COMMENT, FRONT],
+        [1, 0x86],
+      ]);
+    });
+
+    it("are not hidden by a picture that is added", async () => {
+      const result = await after((file) => file.addPicture(added));
+      expect([result.pictures, result.changed]).toStrictEqual([
+        [front, added, back],
+        [COMMENT, FRONT],
+      ]);
+    });
+  });
+
+  // APEv2 has no field for it.
+  it.each([
+    "tests/test-files/wv/kiss-snippet.wv",
+    "lib/taglib/tests/data/mac-399.ape",
+    "lib/taglib/tests/data/click.mpc",
+  ])(
+    `[${backend}] shows the type of a cover by its bytes: %s`,
+    async (path) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const types = async (data: Uint8Array) => {
+        using file = await tl.open({
+          name: path,
+          data: new Uint8Array(readFileSync(path)),
+        });
+        file.setPictures([{ ...TEST_PICTURES.frontCover, data }]);
+        file.save();
+        using saved = await tl.open({ name: path, data: file.getFileBuffer() });
+        return saved.getPictures().map((picture) => picture.mimeType);
+      };
+      expect([
+        await types(RED_PNG),
+        await types(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 1])),
+        await types(new TextEncoder().encode("no image")),
+      ]).toStrictEqual([
+        ["image/png"],
+        ["image/jpeg"],
+        ["application/octet-stream"],
+      ]);
+    },
+  );
 }
