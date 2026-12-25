@@ -230,6 +230,36 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect(left).toHaveLength(kept.length + 1);
       });
 
+      it("that removes or replaces pictures takes those in a second comment too", async () => {
+        const image = picture(3, latin1("front"), "front image");
+        const text = ["TITLE=Second", "ONLY=here"];
+        const second = comment(
+          text[0],
+          `metadata_block_picture=${image.toString("base64")}`,
+          "COVERART=QUJD",
+          "COVERARTMIME=image/png",
+          text[1],
+        );
+        const blocks: Block[] = [FIRST, [COMMENT, second], BACK];
+        expect([
+          await edited(blocks, (file) => file.tag().setTitle("Old")),
+          await edited(blocks, (file) =>
+            file.addPicture(newPicture("FrontCover")),
+          ),
+          await edited(blocks, (file) => file.removePictures()),
+          await edited(blocks.slice(0, 2), (file) => file.removePictures()),
+          await edited(blocks, (file) =>
+            file.setPictures([newPicture("FrontCover")]),
+          ),
+        ]).toStrictEqual([
+          listed(blocks),
+          listed([...blocks, NEW_FRONT]),
+          listed([FIRST, SECOND]),
+          listed([FIRST, SECOND]),
+          listed([FIRST, SECOND, NEW_FRONT]),
+        ]);
+      });
+
       // A damaged type or size can make padding of other blocks.
       it("keeps padding that is not all zeros", async () => {
         const text: Block = [PADDING, SECOND[1]];

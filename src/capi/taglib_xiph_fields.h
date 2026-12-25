@@ -42,11 +42,6 @@
 
 namespace taglib_wasm {
 
-/** Whether a Vorbis comment holds \a key as a picture. */
-inline bool is_xiph_picture_key(const TagLib::String& key) {
-    return key == "METADATA_BLOCK_PICTURE" || key == "COVERART";
-}
-
 namespace xiph_fields_detail {
 
 using TagLib::ByteVector;

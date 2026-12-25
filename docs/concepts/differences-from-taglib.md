@@ -970,12 +970,14 @@ Only padding of zeros changes. A picture that states more or less than its block
 the padding, as the last block: `metaflac` and mutagen cannot open a file that has another
 block behind such a picture. `flac -t` reports an error for such a file, before and after
 the edit. An edit of a text field concerns the first Vorbis comment. A second one stays in the
-file, but is not shown.
+file, but is not shown. ffmpeg shows the text of both: `New;Second` after an edit of the title.
 
 An edit or a removal of pictures concerns every picture block. So `removePictures()`,
 `setPictures()` with other pictures or an empty list, and `applyCoverArt()` also remove those
-that cannot be read. `addPicture()` keeps them. In the same way, setting or removing iXML or
-`bext` replaces or removes all blocks of that kind.
+that cannot be read, and those in a second Vorbis comment. `addPicture()` keeps them. Where a
+file has only such pictures, `getPictures()` gives an empty list, and writing that list back
+removes them. In the same way, setting or removing iXML or `bext` replaces or removes all blocks
+of that kind.
 
 `clearTags()` removes the text, pictures and broadcast data of a FLAC, also in blocks that
 are not shown, such as a second Vorbis comment. It leaves the fields that describe the audio

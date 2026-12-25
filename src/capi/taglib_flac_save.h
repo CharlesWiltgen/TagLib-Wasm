@@ -22,7 +22,8 @@
  * that does not fit. After TagLib's save, FlacFile puts back the bytes of every block that
  * no edit concerns. An edit of pictures, iXML or bext concerns all blocks of that kind,
  * also those that TagLib cannot read; an edit of a text field only the first comment. The
- * other comments go only with remove_other_comments(), when all text is cleared.
+ * other comments lose their pictures when pictures are removed or replaced, and go only
+ * with remove_other_comments(), when all text is cleared.
  *
  * libFLAC and mutagen read a picture by the lengths it states, not by its block's size. Where
  * the two differ, they do not find the next block, and cannot open the file, unless the
@@ -117,9 +118,18 @@ unsigned long long end_of_flac_picture(Read&& read) {
     return end;
 }
 
-/** Where the fields in the \a data of a Vorbis comment end, by the lengths that they state. A
- *  number of fields that is too large does no harm. */
-inline unsigned long long end_of_flac_comment(const TagLib::ByteVector& data) {
+/** Whether a Vorbis comment holds \a key as a picture. */
+inline bool is_xiph_picture_key(const TagLib::String& key) {
+    return key == "METADATA_BLOCK_PICTURE" || key == "COVERART";
+}
+
+/**
+ * Give \a each the name of every whole field in the \a data of a Vorbis comment, in capitals,
+ * and its bytes with its length. Returns where the fields end, by the lengths that they state.
+ * A number of fields that is too large does no harm.
+ */
+template <typename Each>
+unsigned long long each_flac_comment_field(const TagLib::ByteVector& data, Each&& each) {
     const auto number = [&data](unsigned long long at) -> unsigned long long {
         return at + 4 <= data.size() ? data.toUInt(static_cast<unsigned int>(at), false)
                                      : data.size() + 1ULL;
@@ -128,8 +138,38 @@ inline unsigned long long end_of_flac_comment(const TagLib::ByteVector& data) {
     unsigned long long end = 4 + number(0);
     const unsigned long long fields = number(end);
     end += 4;
-    for (unsigned long long i = 0; i < fields && end < data.size(); ++i) end += 4 + number(end);
+    for (unsigned long long i = 0; i < fields && end < data.size(); ++i) {
+        const unsigned long long start = end;
+        end += 4 + number(end);
+        if (end > data.size()) break;
+        const TagLib::ByteVector field = data.mid(static_cast<unsigned int>(start),
+                                                  static_cast<unsigned int>(end - start));
+        const int equals = field.find('=', 4);
+        const auto name = field.mid(4, equals < 0 ? 0U : static_cast<unsigned int>(equals) - 4U);
+        each(TagLib::String(name, TagLib::String::Latin1).upper(), field);
+    }
     return end;
+}
+
+inline unsigned long long end_of_flac_comment(const TagLib::ByteVector& data) {
+    return each_flac_comment_field(data, [](const TagLib::String&, const TagLib::ByteVector&) {});
+}
+
+/** The \a data of a Vorbis comment without its pictures. */
+inline TagLib::ByteVector flac_comment_without_pictures(const TagLib::ByteVector& data) {
+    TagLib::ByteVector fields;
+    unsigned int count = 0;
+    bool holdsPictures = false;
+    each_flac_comment_field(data, [&](const TagLib::String& name, const TagLib::ByteVector& field) {
+        holdsPictures = holdsPictures || is_xiph_picture_key(name);
+        // The type of the image in a COVERART.
+        if (is_xiph_picture_key(name) || name == "COVERARTMIME") return;
+        fields.append(field);
+        ++count;
+    });
+    if (!holdsPictures) return data;
+    return data.mid(0, 4 + data.toUInt(0U, false)) + TagLib::ByteVector::fromUInt(count, false) +
+           fields;
 }
 
 inline bool is_zeros(const TagLib::ByteVector& data, unsigned long long from) {
@@ -484,12 +524,14 @@ public:
                 std::count_if(stored.begin(), stored.end(),
                               [type](const FlacBlock& block) { return block.type == type; }));
         };
-        holdsUnreadPictures_ = count(Type::Picture) > pictureList().size();
         holdsOtherComments_ = count(Type::VorbisComment) > 1;
+        holdsUnreadPictures_ =
+            count(Type::Picture) > pictureList().size() ||
+            (holdsOtherComments_ && other_comments_hold_pictures(read_blocks(stored)));
         openedComment_ = xiphComment(true)->render(false);
     }
 
-    /** Whether it has picture blocks that TagLib cannot read. */
+    /** Whether it has pictures that TagLib does not read: in blocks, or in other comments. */
     bool holds_unread_pictures() const { return holdsUnreadPictures_; }
     void remove_unread_pictures() { holdsUnreadPictures_ = false; }
 
@@ -527,6 +569,15 @@ private:
         const bool isChunk = block.data.startsWith("riff") && block.data.size() >= 12;
         const TagLib::ByteVector id = block.data.mid(isChunk ? 4 : 0, 4);
         return id == "iXML" || id == "bext" ? id : TagLib::ByteVector();
+    }
+
+    /** Whether a Vorbis comment behind the first of \a blocks holds a picture. */
+    static bool other_comments_hold_pictures(const std::vector<Block>& blocks) {
+        bool isFirst = true;
+        return std::any_of(blocks.begin(), blocks.end(), [&isFirst](const Block& block) {
+            if (block.type != Type::VorbisComment || std::exchange(isFirst, false)) return false;
+            return flac_comment_without_pictures(block.data) != block.data;
+        });
     }
 
     static bool is_readable_picture(const Block& block) {
@@ -589,6 +640,12 @@ private:
                                               return block.type == Type::VorbisComment;
                                           }),
                            kept.end());
+            }
+            if (!holdsUnreadPictures_) {
+                std::for_each(first + 1, kept.end(), [](Block& block) {
+                    if (block.type != Type::VorbisComment) return;
+                    block.data = flac_comment_without_pictures(block.data);
+                });
             }
         }
         std::erase_if(kept, [this](const Block& block) {
