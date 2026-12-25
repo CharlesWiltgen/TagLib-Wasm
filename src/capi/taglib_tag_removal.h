@@ -176,8 +176,9 @@ inline std::string id3v1_only_conflict(TagLib::MPEG::File* mpeg, const Id3v1Only
     TagLib::ID3v2::Tag* v2 = mpeg->ID3v2Tag(false);
     if (v2 == nullptr || only.fields.isEmpty()) return {};
     const auto delta = tag_removal_detail::giving_delta(v2, only.fields, only.before);
-    for (const auto* frame : superseded_id3v2_frames(v2, delta)) {
-        if (!id3v2_tags_detail::is_opaque(frame)) continue;
+    const auto superseded = superseded_id3v2_frames(v2, delta);
+    for (auto* frame : v2->frameList()) {
+        if (!superseded.contains(frame) || !id3v2_tags_detail::is_opaque(frame)) continue;
         return id3v2_tags_detail::to_std_string(frame->frameID());
     }
     return {};

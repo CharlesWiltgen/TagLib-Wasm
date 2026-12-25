@@ -16,6 +16,7 @@ import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import type { PictureType } from "../src/types.ts";
 import { readFileData } from "../src/utils/file.ts";
+import { oggPackets, oggPages } from "./ogg-pages.ts";
 import { RED_PNG, TEST_PICTURES } from "./test-utils.ts";
 
 const AIFF_PATH = "tests/test-files/aiff/kiss-snippet.aiff";
@@ -187,26 +188,6 @@ for (const backend of ["wasi", "emscripten"] as const) {
   });
 }
 
-/** The packets of an Ogg file with one stream. */
-function oggPackets(bytes: Uint8Array): Buffer[] {
-  const packets: Buffer[] = [];
-  let parts: Uint8Array[] = [];
-  for (let page = 0; page < bytes.length;) {
-    const sizes = bytes.subarray(page + 27, page + 27 + bytes[page + 26]);
-    let at = page + 27 + sizes.length;
-    for (const size of sizes) {
-      parts.push(bytes.subarray(at, at + size));
-      at += size;
-      if (size < 255) {
-        packets.push(Buffer.concat(parts));
-        parts = [];
-      }
-    }
-    page = at;
-  }
-  return packets;
-}
-
 // Made with `flac --ogg --no-padding --picture=... --picture=...` (flac 1.5.0): a front
 // cover (PNG) and a back cover (JPEG) in picture blocks, the last two before the audio.
 for (const backend of ["wasi", "emscripten"] as const) {
@@ -297,6 +278,18 @@ for (const backend of ["wasi", "emscripten"] as const) {
         [COMMENT, FRONT],
         [1, 0x86],
       ]);
+    });
+
+    it("go from a file without a Vorbis comment", async () => {
+      const [first, , ...others] = oggPackets(SOURCE);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using file = await tl.open(
+        new Uint8Array(Buffer.concat(oggPages([first, ...others], 7))),
+      );
+      const shown = file.getPictures();
+      file.removePictures();
+      file.save();
+      expect([shown, file.getPictures()]).toStrictEqual([[front, back], []]);
     });
 
     it("are not hidden by a picture that is added", async () => {

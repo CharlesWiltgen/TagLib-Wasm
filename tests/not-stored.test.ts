@@ -693,5 +693,25 @@ for (const backend of ["wasi", "emscripten"] as const) {
       );
       expect(strict.properties()).toStrictEqual(original.properties());
     });
+
+    it.each(NAMES)("%s, also when it is given a second time", async (name) => {
+      const source = new Uint8Array(await readFile(taglibData(name)));
+      const long = "T".repeat(40);
+      using file = await open(source);
+      const again = [
+        file.setProperties({ title: [long] }).notStored,
+        file.setProperties({ title: [long] }).notStored,
+      ];
+      expect(again).toStrictEqual([["title"], ["title"]]);
+      expectThrows(
+        () => file.setProperties({ title: [long] }, { strict: true }),
+        "PROPERTY_NOT_STORED",
+        "title",
+      );
+      using plain = await open(source);
+      expect(
+        plain.setProperties(plain.properties(), { strict: true }).notStored,
+      ).toStrictEqual([]);
+    });
   });
 }

@@ -757,20 +757,38 @@ Fit module_fit(TagLib::File* file, const TagLib::String& key,
     return text.isEmpty() || isUnchanged ? Fit::None : Fit::Part;
 }
 
-/** module_fit() of a \a file with a Mod::Tag, by its class. */
-inline Fit module_fit_of(TagLib::File* file, const TagLib::String& key,
-                         const TagLib::StringList& values,
-                         const TagLib::StringList& shown) {
-    if (dynamic_cast<TagLib::S3M::File*>(file) != nullptr) {
-        return module_fit<TagLib::S3M::File>(file, key, values, shown);
+/** Call \a use with the class of a \a file that has a Mod::Tag. */
+template <typename Use>
+auto with_module_class(const TagLib::File* file, Use&& use) {
+    if (dynamic_cast<const TagLib::S3M::File*>(file) != nullptr) {
+        return use.template operator()<TagLib::S3M::File>();
     }
-    if (dynamic_cast<TagLib::IT::File*>(file) != nullptr) {
-        return module_fit<TagLib::IT::File>(file, key, values, shown);
+    if (dynamic_cast<const TagLib::IT::File*>(file) != nullptr) {
+        return use.template operator()<TagLib::IT::File>();
     }
-    if (dynamic_cast<TagLib::XM::File*>(file) != nullptr) {
-        return module_fit<TagLib::XM::File>(file, key, values, shown);
+    if (dynamic_cast<const TagLib::XM::File*>(file) != nullptr) {
+        return use.template operator()<TagLib::XM::File>();
     }
-    return module_fit<TagLib::Mod::File>(file, key, values, shown);
+    return use.template operator()<TagLib::Mod::File>();
+}
+
+/**
+ * Count as changed what a tracker module shows from an edit that is not saved. Its tag
+ * keeps such a text whole, and only the save cuts it (module_fit).
+ */
+inline void change_unsaved(TagLib::File* file, PartedEdit& edit) {
+    if (dynamic_cast<const TagLib::Mod::Tag*>(file->tag()) == nullptr) return;
+    file->seek(0);
+    TagLib::ByteVectorStream copy(
+        file->readBlock(static_cast<size_t>(file->length())));
+    const TagLib::PropertyMap saved = with_module_class(
+        file, [&copy]<typename T>() { return T(&copy, false).properties(); });
+    const TagLib::PropertyMap asShown = edit.asShown;
+    for (const auto& [key, values] : asShown) {
+        if (values == saved.value(key)) continue;
+        edit.changed[key] = values;
+        edit.asShown.erase(key);
+    }
 }
 
 /**
@@ -818,7 +836,10 @@ inline Fit fit_of(TagLib::File* file, const TagLib::Tag* tag, const TagLib::Stri
         if (!is_latin1(values)) return Fit::None;
         const Fit fit = scratch_fit<TagLib::Mod::Tag>(key, values);
         return fit == Fit::None ? fit
-                                : module_fit_of(file, key, values, current.value(key));
+                                : with_module_class(file, [&]<typename T>() {
+                                      return module_fit<T>(file, key, values,
+                                                           current.value(key));
+                                  });
     }
     if (dynamic_cast<const TagLib::Shorten::Tag*>(tag) != nullptr) {
         return scratch_fit<TagLib::Shorten::Tag>(key, values);
@@ -965,7 +986,8 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
         }
     }
     TagLib::StringList notStored = resolve_pair_conflicts(delta, current, spellings);
-    const PartedEdit edit = part_edit(delta, current);
+    PartedEdit edit = part_edit(delta, current);
+    change_unsaved(file, edit);
     if (edit.changed.isEmpty()) return {};
     const PropertyTargets targets = property_targets(file);
     const TagLib::PropertyMap missing = missing_totals(file, edit, current, targets);

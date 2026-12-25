@@ -22,6 +22,8 @@
  *     the tag, and what is behind the last chunk stays as it is (taglib_riff_sizes.h);
  *   - an MP4 atom around the tags that states 0, "up to the end of the file", states its
  *     size (taglib_tag_bounds.h);
+ *   - in an Ogg file with several streams, each page keeps its number
+ *     (taglib_ogg_streams.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags, and a block
  *     that no edit concerns keeps its bytes (taglib_flac_save.h).
  *
@@ -29,7 +31,8 @@
  * start cannot be proven (taglib_ape_tag.h), when a FLAC block would be too large
  * (taglib_flac_save.h) or an ID3v2 tag (oversized_id3v2_tag in taglib_id3v2_tags.h),
  * when a Vorbis comment has more fields than are read, or that of a Speex file cannot be
- * found (taglib_xiph_fields.h), when
+ * found (taglib_xiph_fields.h), when it would write over another stream of an Ogg file
+ * (taglib_ogg_streams.h), when
  * TagLib does not find all parts of an
  * MP4 file (taglib_mp4_fragments.h), when a WAV or AIFF has more audio than it can state,
  * or no chunk (taglib_riff_sizes.h), when the size or position that the file states for
@@ -50,6 +53,7 @@
 #include "taglib_later_id3v2.h"
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
+#include "taglib_ogg_streams.h"
 #include "taglib_riff_sizes.h"
 #include "taglib_tag_bounds.h"
 #include "taglib_tag_removal.h"
@@ -154,8 +158,8 @@ inline Refusal unwritable_message(const TagLib::ID3v2::Frame* frame,
     return {why.slug, "ID3v2 frame " + id_of(opaque) +
            (opaque == frame ? "" : " in a " + id + " frame") +
            " cannot be preserved: " + why.message +
-           (keptBy ? ". To keep it, save with id3v2Version: " +
-                         std::to_string(static_cast<int>(*keptBy))
+           (keptBy ? ". To keep it, open the file and call save({ id3v2Version: " +
+                         std::to_string(static_cast<int>(*keptBy)) + " })"
                    : ". To save without it, call removeId3v2Frames(\"" + id +
                          "\"), which removes every " + id + " frame")};
 }
@@ -325,6 +329,13 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
              "The Vorbis comment has more than 50,000 fields and values. A save "
              "would lose the rest"});
     }
+    const taglib_wasm::OggStreams streams = taglib_wasm::ogg_streams(established);
+    if (streams.isInterleaved) {
+        return refuse(
+            {"interleaved-streams",
+             "The Ogg file has a part of another stream, such as a video, inside its text or "
+             "pictures. A save would delete that part"});
+    }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);
     if (ape.refused) {
         return refuse(
@@ -349,6 +360,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         return outcome;
     }
     taglib_wasm::settle_stacked_id3v2(established, stacked);
+    taglib_wasm::settle_ogg_streams(established, streams);
     taglib_wasm::settle_ape_tag(established, ape);
     taglib_wasm::settle_id3v1(established, id3v1);
     taglib_wasm::settle_asf_values(established, asfStandIn);

@@ -51,6 +51,7 @@
 #include <queue>
 #include <string>
 #include <utility>
+#include <set>
 #include <vector>
 
 namespace taglib_wasm {
@@ -329,8 +330,12 @@ public:
     /** Once the file is read: the picture blocks it holds. */
     void note_opened() {
         blocks_.clear();
+        commentPacket_ = 0;
         each_ogg_flac_block(this, [this](unsigned int packet, const TagLib::ByteVector& data) {
-            if ((data[0] & 0x7f) != TagLib::FLAC::MetadataBlock::Picture) return;
+            const int type = data[0] & 0x7f;
+            // Of several, TagLib takes the last.
+            if (type == TagLib::FLAC::MetadataBlock::VorbisComment) commentPacket_ = packet;
+            if (type != TagLib::FLAC::MetadataBlock::Picture) return;
             Block block{packet, (data[0] & 0x80) != 0, false, {}};
             if (auto* picture = new TagLib::FLAC::Picture; picture->parse(data.mid(4))) {
                 // As TagLib describes a picture of the comment, which takes it over.
@@ -373,6 +378,15 @@ public:
         }
     }
 
+    /** The packets that save() writes. */
+    std::set<unsigned int> written_packets() const {
+        std::set<unsigned int> packets{commentPacket_};
+        for (const Block& block : blocks_) {
+            if (block.isRemoved) packets.insert(block.packet);
+        }
+        return packets;
+    }
+
     bool save() override {
         for (const Block& block : blocks_) {
             if (!block.isRemoved) continue;
@@ -381,7 +395,10 @@ public:
                                            (block.isLast ? 0x80 : 0));
             setPacket(block.packet, padding);
         }
-        return TagLib::Ogg::FLAC::File::save();
+        // TagLib saves no file without a Vorbis comment, nor can it add one.
+        const bool hasNoText = tag()->fieldCount() == 0 && tag()->pictureList().isEmpty();
+        return commentPacket_ == 0 && hasNoText ? TagLib::Ogg::File::save()
+                                                : TagLib::Ogg::FLAC::File::save();
     }
 
 private:
@@ -393,6 +410,8 @@ private:
         TagLib::VariantMap picture;
     };
     std::vector<Block> blocks_;
+    /** 0 when there is none. */
+    unsigned int commentPacket_ = 0;
 };
 
 /** Remove the Vorbis comments of a FLAC \a file that are not read. */

@@ -526,16 +526,24 @@ SelectedFile named_candidate(TagLib::IOStream* stream, tl_format by_ext) {
  * Drop the candidates that are better explained as a module's title, when the
  * file is a module by its own evidence: a valid S3M or IT, a recognized MOD, or
  * a tracker's filename. Returns the module when no candidate is left. Without
- * such evidence the candidates stand, as does one the filename names.
+ * such evidence the candidates stand, as does one the filename names. A recognized
+ * MOD is no XM, which can start with the zeros of a MOD without a title.
  */
 SelectedFile settle_module_titles(TagLib::IOStream* stream, tl_format by_ext,
                                   std::vector<SelectedFile>& candidates) {
-    const auto doubtful = [stream, by_ext](const SelectedFile& found) {
-        return found.format != by_ext && may_be_module_title(stream, found);
+    bool isMod = false;
+    const auto doubtful = [&](const SelectedFile& found) {
+        return found.format != by_ext && ((isMod && found.format == TL_FORMAT_XM) ||
+                                          may_be_module_title(stream, found));
     };
-    if (std::none_of(candidates.begin(), candidates.end(), doubtful)) return {};
+    if (std::none_of(candidates.begin(), candidates.end(), [&](const SelectedFile& found) {
+            return found.format == TL_FORMAT_XM || doubtful(found);
+        })) {
+        return {};
+    }
     SelectedFile module = try_format_selected(stream, TL_FORMAT_MOD);
-    if (!mod_recognized(stream, module)) {
+    isMod = mod_recognized(stream, module);
+    if (!isMod) {
         module = is_tracker_format(by_ext)
                      ? named_candidate(stream, by_ext)
                      : SelectedFile{};
@@ -545,7 +553,7 @@ SelectedFile settle_module_titles(TagLib::IOStream* stream, tl_format by_ext,
             return is_tracker_format(found.format) && !doubtful(found);
         });
     if (module.ref == nullptr && !otherTracker) return {};
-    std::erase_if(candidates, doubtful);
+    if (std::erase_if(candidates, doubtful) == 0) return {};
     return candidates.empty() ? std::move(module) : SelectedFile{};
 }
 

@@ -222,29 +222,39 @@ inline StringList values_from(const StringList& values, unsigned int first) {
 
 /**
  * Where in \a values, those of a TXXX, the values begin that \a standard, the text of
- * the standard frame, is made from. Nothing when it is not made from them. \a whole is
- * what a save leaves in the standard frame for all \a values.
+ * the standard frame, is made from. Nothing when it is not made from them, or when those
+ * behind the first would read otherwise there. \a whole is what a save leaves in the
+ * standard frame for all \a values.
  */
 inline std::optional<unsigned int> standard_begins(const KeptFrame& kept,
                                                    const StringList& values,
                                                    const StringList& whole,
                                                    const StringList& standard) {
     if (whole == standard) return 0;
-    if (!has_text(standard)) return std::nullopt;
+    // A TCON holds a genre as a number or as text.
+    const StringList texts = projected(kept.id, standard);
+    const std::set<TagLib::String> shown(texts.begin(), texts.end());
+    if (!has_text(texts)) return std::nullopt;
+    // Each try takes as long as the list.
+    int tries = 10;
     unsigned int at = 0;
     for (const auto& value : values) {
         const unsigned int here = at++;
         if (here == 0) continue;
-        const StringList alone = kept_in_frame(kept, StringList(value));
-        const bool isShown =
-            has_text(alone) &&
-            std::any_of(standard.begin(), standard.end(), [&](const auto& text) {
-                return !text.isEmpty() && alone.front().startsWith(text);
-            });
+        const StringList alone = projected(kept.id, kept_in_frame(kept, StringList(value)));
+        if (!has_text(alone)) continue;
+        // Beside others, a date leaves its year only.
+        const bool isShown = kept.yearOnly ? alone.front().startsWith(texts.front())
+                                           : alone.front() == value &&
+                                                 shown.contains(value);
         if (!isShown) continue;
-        // One try, for a list of any length: keep_id3v23_text asks this too.
-        if (kept_in_frame(kept, values_from(values, here)) != standard) break;
-        return here;
+        const StringList rest = values_from(values, here);
+        const StringList read = projected(kept.id, rest);
+        if ((read == rest || read == without_time_mark(rest)) &&
+            kept_in_frame(kept, rest) == standard) {
+            return here;
+        }
+        if (--tries == 0) break;
     }
     return std::nullopt;
 }
@@ -386,8 +396,7 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
         const unsigned int first = own.value_or(0);
         const StringList standard = values_from(values, first);
         const StringList left = first == 0 ? whole : kept_in_frame(kept, standard);
-        const bool showsOwn =
-            has_text(left) && standard_begins(kept, values, whole, left).has_value();
+        const bool showsOwn = has_text(left);
         if (showsOwn || has_text(whole)) {
             fresh.push_back(text_frame(
                 kept.id, before_render(kept.id, showsOwn ? standard : values)));

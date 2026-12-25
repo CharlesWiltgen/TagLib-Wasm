@@ -668,6 +668,23 @@ describe("a tracker title that spells another format's magic", () => {
       expect(formats).toStrictEqual(["MOD", "MOD", "MOD", "XM", "XM"]);
     });
 
+    // A stripped XM starts with zeros too, and has numbers where a MOD has a sample name.
+    it(`[${backend}] a MOD without a title whose sample name has control characters is no XM`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = new Uint8Array(await readFile(SOURCES.MOD[0]));
+      using file = await tl.open({ name: "a.mod", data: source });
+      const comment = ["one\r\ntwo two two\r\nthree"];
+      file.setProperties({ title: [], comment });
+      file.save();
+      const saved = file.getFileBuffer();
+      const formats: string[] = [];
+      for (const input of [saved, { name: "a.mod", data: saved }]) {
+        using reopened = await tl.open(input);
+        formats.push(reopened.getFormat());
+      }
+      expect(formats).toStrictEqual(["MOD", "MOD"]);
+    });
+
     it(`[${backend}] a FLAC of unknown length keeps its class when its name says so`, async () => {
       // Streaming encoders write 0 total samples, which reads as no duration.
       const tl = await TagLib.initialize({ forceWasmType: backend });

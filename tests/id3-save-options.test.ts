@@ -1243,6 +1243,42 @@ describe("a save in another ID3v2 version keeps odd values", () => {
       expect(lost).toStrictEqual([]);
     });
 
+    // TagLib leaves them out, so it has fewer frames than the file.
+    it.each([
+      ["COMM", ["\0eng\0One", "\0deu\0Two"]],
+      ["USLT", ["\0eng\0One", "\0deu\0Two"]],
+      ["WOAR", ["http://x.y/1", "http://x.y/2"]],
+      ["TIT2", ["\0One", "\0Two"]],
+      ["TPE1", ["\0One", "\0Two"]],
+    ])(`[${backend}] an empty %s frame changes no other`, async (id, texts) => {
+      const [one, two] = texts.map((text) => Buffer.from(text, "latin1"));
+      const changed: unknown[] = [];
+      for (const major of [3, 4] as const) {
+        const source = tagged(major, [
+          [id, new Uint8Array()],
+          [id, one],
+          ["PRIV", Buffer.from("a\0b")],
+          [id, two],
+        ]);
+        using original = await taglibs[backend].open(source.slice());
+        const before = original.properties();
+        for (const id3v2Version of [3, 4] as const) {
+          const saved = await saveAs(
+            backend,
+            source,
+            { id3v2Version },
+            (file) => file.setProperty("composer", "New"),
+          );
+          using file = await taglibs[backend].open(saved);
+          const { composer: _composer, ...after } = file.properties();
+          if (JSON.stringify(after) !== JSON.stringify(before)) {
+            changed.push({ major, id3v2Version, before, after });
+          }
+        }
+      }
+      expect(changed).toStrictEqual([]);
+    });
+
     // Each of these is shorter as TagLib writes it.
     const SHORTENED: [string, Uint8Array][] = [
       ["COMM", new Uint8Array(Buffer.from("\0engOne\0Two\0Three", "latin1"))],
@@ -1508,6 +1544,9 @@ for (const backend of BACKENDS) {
       ["DATE", "2003-05", "TDRC", "TBA", "TYER", "2003"],
       ["ORIGINALDATE", "unknown", "TDOR", "1999-01", "TORY", "1999"],
       ["GENRE", "Zz", "TCON", "Zq\0Qx", "TCON", "Zq"],
+      ["GENRE", "Zz", "TCON", "Rock\0Zq\0Qx", "TCON", "(17)Zq"],
+      ["GENRE", "Zz\0Zqa", "TCON", "Zq\0Qx", "TCON", "Zq"],
+      ["DATE", "TBA\x001999-05-02", "TDRC", "1999-01", "TYER", "1999"],
     ])(
       "%s=%s keeps the value of %s=%s in %s",
       async (name, value, id, text, saved, kept) => {
@@ -1517,6 +1556,36 @@ for (const backend of BACKENDS) {
         expect([after, standard]).toStrictEqual([before, [[saved, kept]]]);
       },
     );
+
+    it.each<[string, Buffer[], Record<string, string[]>]>([
+      [
+        "a genre that is no number",
+        [custom("GENRE", "Zz\x00255"), textFrame("TCON", "(255)")],
+        { genre: ["Zz", "255"] },
+      ],
+      [
+        "a genre in parentheses",
+        [custom("GENRE", "Zz\0Zq\0(17)"), textFrame("TCON", "(17)")],
+        { genre: ["Zz", "Zq", "(17)", "Rock"] },
+      ],
+      [
+        "a date that is no year",
+        [custom("DATE", "2001\x001999-05\0TBA"), textFrame("TYER", "1999")],
+        { date: ["2001", "1999-05", "TBA", "1999"] },
+      ],
+    ])("shows %s of another program as it is", async (_, frames, expected) => {
+      const source = await tagged(...frames);
+      source[3] = 3;
+      using file = await taglibs[backend].open(source);
+      const read = () => {
+        const { title: _title, artist: _artist, ...others } = file.properties();
+        return others;
+      };
+      const before = read();
+      file.setProperty("title", "New");
+      file.save();
+      expect([before, read()]).toStrictEqual([expected, expected]);
+    });
 
     it("writes the same bytes the next time", async () => {
       const first = await save(

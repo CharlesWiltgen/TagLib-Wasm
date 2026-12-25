@@ -215,11 +215,15 @@ inline std::string stored_field(Frame* frame) {
     return field == "TMCL" ? "TIPL" : field;
 }
 
-/** The field of the frame with these \a bytes in the tag with this \a header. */
+/**
+ * The field of the frame with these \a bytes in the tag with this \a header. Nothing when
+ * TagLib leaves it out of the tag that it reads, as it does with an empty frame.
+ */
 inline std::string raw_field(const Id3v2FrameFactory& factory, const ByteVector& bytes,
                              const TagLib::ID3v2::Header* header) {
     const std::unique_ptr<Frame> frame(factory.createFrame(bytes, header));
-    return frame == nullptr ? std::string() : stored_field(frame.get());
+    return frame == nullptr || frame->size() == 0 ? std::string()
+                                                  : stored_field(frame.get());
 }
 
 /** The frames that TagLib writes for \a tag, one of its own, in one of \a version. */

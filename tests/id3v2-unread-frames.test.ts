@@ -700,14 +700,15 @@ describe("a save that a frame prevents", () => {
           file.dispose();
         }
       }
-      const why = "cannot be preserved: it is encrypted. To keep it, save with";
+      const why =
+        "cannot be preserved: it is encrypted. To keep it, open the file and call";
       expect(seen).toStrictEqual([
-        [`${START}ID3v2 frame TPE1 ${why} id3v2Version: 4`, true],
+        [`${START}ID3v2 frame TPE1 ${why} save({ id3v2Version: 4 })`, true],
         [
-          `${START}ID3v2 frame TPE1 in a CHAP frame ${why} id3v2Version: 4`,
+          `${START}ID3v2 frame TPE1 in a CHAP frame ${why} save({ id3v2Version: 4 })`,
           true,
         ],
-        [`${START}ID3v2 frame TPE1 ${why} id3v2Version: 3`, true],
+        [`${START}ID3v2 frame TPE1 ${why} save({ id3v2Version: 3 })`, true],
       ]);
     });
 

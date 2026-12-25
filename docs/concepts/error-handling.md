@@ -103,6 +103,7 @@ if (
 | `unreadable-speex-comment` | The comment of a Speex file cannot be found.                                                        |
 | `unreadable-mp4-parts`     | An MP4 file has tracks or tags that cannot be read.                                                 |
 | `unreadable-chunks`        | The first chunk of a WAV or AIFF file cannot be read.                                               |
+| `interleaved-streams`      | A part of another stream of an Ogg file, such as a video, stands inside the text or a picture.      |
 | `audio-too-large`          | A WAV or AIFF file has more than 4 GB of audio and does not state its size.                         |
 | `wrong-size`               | A damaged file states a size or position that takes in other parts of it, such as the audio.        |
 | `content-not-made`         | The new content of a file that was opened in part could not be made. `cause` has the error.         |

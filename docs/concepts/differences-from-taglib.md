@@ -61,6 +61,8 @@ of them match by accident:
 - The file name decides when no check matches, and a MOD can be read from any
   bytes. An MP3 named `.mod` with `M.K.` at byte 1080 opened as MOD, and a new
   title went over its first audio frame.
+- An XM can start with zeros, as does a MOD without a title. One with a line break in the
+  name of a sample opened as XM, and an edit changed the volume of a sample.
 
 **TagLib-Wasm.** A file whose start proves a format opens as that format or not at
 all, whatever its name or what stands further in. A marker made of text is proof
@@ -935,6 +937,20 @@ An Opus file can have other data behind its fields, which TagLib drops. It stays
 first bit is 1. Otherwise it is padding (RFC 7845, section 5.2).
 
 **Tests.** `tests/vorbis-comment-unread.test.ts`.
+
+### Ogg: an edit damages a second stream
+
+**TagLib.** An Ogg file can have several streams, such as a video beside its sound, whose
+pages take turns. TagLib writes the text over all pages from its first to its last, so a
+page of another stream between them is lost. When the text then takes more or fewer
+pages, it renumbers all pages behind it up to the end of any one stream. The other stream
+gets wrong numbers, and the pages of the audio behind that end keep their old ones.
+
+**TagLib-Wasm.** Each page has its right number after a save, in Ogg Vorbis, Opus, Speex and
+FLAC in Ogg. A save that would delete a page of another stream throws `SAVE_REFUSED` with
+the slug `interleaved-streams`, and writes nothing.
+
+**Tests.** `tests/ogg-streams.test.ts`.
 
 ### FLAC: an edit deletes the metadata blocks that TagLib does not read
 
