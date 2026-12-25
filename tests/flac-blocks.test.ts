@@ -108,6 +108,11 @@ const FRONT: Block = [PICTURE, picture(3, latin1("front"), "front image")];
 const BACK: Block = [PICTURE, picture(4, latin1("R\xfcckseite"), "back")];
 /** States one byte more than it holds, as some taggers write. */
 const TOO_LONG: Block = [PICTURE, picture(3, latin1("cover"), "cover", 6)];
+/** States an image of `length` bytes, and holds more. */
+const tooShort = (length: number): Block => [
+  PICTURE,
+  picture(4, latin1("R\xfcckseite"), "back and more", length),
+];
 const NONSENSE: Block = [PICTURE, Buffer.alloc(40, 0xff)];
 const IXML: Block = [
   APPLICATION,
@@ -225,28 +230,24 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect(left).toHaveLength(kept.length + 1);
       });
 
-      // Other programs read a picture by its stated length, and so find the next block.
-      it("ends a picture block with its picture, or leaves it as the last", async () => {
-        const after = (last: Block) =>
-          blocksAfter([FIRST, last, FRONT], (file) =>
+      // Other programs read a picture by its stated length, and find no next block behind it.
+      it.each([
+        ["more", TOO_LONG],
+        ["less", tooShort(4)],
+        ["nothing", tooShort(0)],
+      ])(
+        "keeps a picture that states %s and does not fit its block, as the last",
+        async (_, misfit) => {
+          const left = await blocksAfter([FIRST, misfit, FRONT], (file) =>
             file.tag().setTitle("New"),
-          ).then((blocks) => blocks.slice(2));
-        const longer = picture(4, latin1("R\xfcckseite"), "back and more", 4);
-        const [cutOff, ended] = [
-          await after(TOO_LONG),
-          await after([PICTURE, longer]),
-        ];
-        expect(cutOff).toStrictEqual([
-          FRONT,
-          [PADDING, expect.anything()],
-          TOO_LONG,
-        ]);
-        expect(ended).toStrictEqual([
-          BACK,
-          FRONT,
-          [PADDING, expect.anything()],
-        ]);
-      });
+          );
+          expect(left.slice(2)).toStrictEqual([
+            FRONT,
+            [PADDING, expect.anything()],
+            misfit,
+          ]);
+        },
+      );
 
       it("that adds a picture keeps all blocks", async () => {
         const kept = [FIRST, SECOND, FRONT, NONSENSE, BACK, IXML];

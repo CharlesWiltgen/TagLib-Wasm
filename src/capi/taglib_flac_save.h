@@ -26,8 +26,7 @@
  *
  * libFLAC and mutagen read a picture by the lengths it states, not by its block's size. Where
  * the two differ, they do not find the next block, and cannot open the file, unless the
- * picture is the last block. So a block with more than its picture ends with the picture, as
- * TagLib writes it, and one with less goes behind the padding.
+ * picture is the last block. So such a block goes behind the padding, with all its bytes.
  *
  * ffmpeg and other programs wrote a picture of more than 16 MB as a block that states only the
  * last 24 bits of its size. TagLib took what stands inside the image for the next blocks, or
@@ -475,8 +474,9 @@ private:
         });
     }
 
-    static bool is_cut_off_picture(const Block& block) {
-        return block.type == Type::Picture && end_of_picture(block.data) > block.data.size();
+    /** Whether the lengths that a picture states do not fit its block. */
+    static bool is_misfit_picture(const Block& block) {
+        return block.type == Type::Picture && end_of_picture(block.data) != block.data.size();
     }
 
     /** What is the same in a stored \a block and in the one TagLib writes for it. */
@@ -490,16 +490,12 @@ private:
         return {block.type, id.isEmpty() ? block.data : id};
     }
 
-    /** The blocks of the file as it is stored, but for padding and what follows a picture. */
+    /** The blocks of the file as it is stored, but for padding. */
     std::vector<Block> read_blocks(const std::vector<FlacBlock>& places) {
         std::vector<Block> blocks;
         for (const auto& [type, at, length] : places) {
             if (type == Type::Padding) continue;
-            TagLib::ByteVector data = read_at(this, at, length);
-            if (type == Type::Picture && end_of_picture(data) < data.size()) {
-                data.resize(static_cast<unsigned int>(end_of_picture(data)));
-            }
-            blocks.push_back({type, data});
+            blocks.push_back({type, read_at(this, at, length)});
         }
         return blocks;
     }
@@ -577,10 +573,11 @@ private:
         TagLib::offset_t left = room - 4;
         for (const Block& block : blocks) left -= 4 + block.data.size();
         const auto padding = static_cast<unsigned int>(left >= 0 ? left : kNewPadding);
-        const auto cutOff = std::stable_partition(
+        // Other programs read a picture by its lengths, and find no next block behind such a one.
+        const auto misfit = std::stable_partition(
             blocks.begin(), blocks.end(),
-            [](const Block& block) { return !is_cut_off_picture(block); });
-        blocks.insert(cutOff, {Type::Padding, TagLib::ByteVector(padding, '\0')});
+            [](const Block& block) { return !is_misfit_picture(block); });
+        blocks.insert(misfit, {Type::Padding, TagLib::ByteVector(padding, '\0')});
         TagLib::ByteVector data;
         for (const Block& block : blocks) {
             // Of a picture with more than 16 MB, the last 24 bits, as it had them.
