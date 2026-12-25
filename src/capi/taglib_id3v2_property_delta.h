@@ -206,7 +206,7 @@ inline TagLib::String unread_id3v2_field(const TagLib::ID3v2::Frame* frame) {
         if (const auto parts = described_content(id, content); parts && id != "APIC") {
             constexpr auto kUtf8 = TagLib::String::UTF8;
             body = TagLib::ByteVector(1, static_cast<char>(kUtf8));
-            if (id != "TXXX") body.append(content.mid(1, 3));
+            if (id == "COMM" || id == "USLT") body.append(content.mid(1, 3));
             body.append(likely_text(parts->description, parts->encoding).data(kUtf8));
             body.append(TagLib::ByteVector("\0x", 2));
         }
@@ -217,6 +217,7 @@ inline TagLib::String unread_id3v2_field(const TagLib::ID3v2::Frame* frame) {
         &tagHeader));
     if (dynamic_cast<TextIdentificationFrame*>(read.get()) == nullptr &&
         dynamic_cast<CommentsFrame*>(read.get()) == nullptr &&
+        dynamic_cast<UserUrlLinkFrame*>(read.get()) == nullptr &&
         dynamic_cast<UnsynchronizedLyricsFrame*>(read.get()) == nullptr) {
         return {};
     }

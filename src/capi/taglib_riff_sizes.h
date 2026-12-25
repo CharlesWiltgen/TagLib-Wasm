@@ -92,16 +92,18 @@ struct RiffChunks : TagLib::RIFF::File {
     }
 
     /**
-     * Add a chunk at the end. TagLib adds a second one of a name only for "LIST", so it is
-     * written as that and gets its name in the file. TagLib's list has it as a LIST until
-     * the file is read again.
+     * Add a chunk at the end. TagLib adds none of a name that the file has, so this one is
+     * written with a name that is free, and gets its own in the file. TagLib does not find
+     * it by that until the file is read again.
      */
     static void add_chunk(TagLib::RIFF::File& file, const TagLib::ByteVector& name,
                           const TagLib::ByteVector& data) {
         constexpr void (TagLib::RIFF::File::*add)(const TagLib::ByteVector&,
                                                   const TagLib::ByteVector&, bool) =
             &RiffChunks::setChunkData;
-        (file.*add)("LIST", data, true);
+        unsigned int number = count_of(file);
+        while (has_name(file, TagLib::ByteVector::fromUInt(number))) ++number;
+        (file.*add)(TagLib::ByteVector::fromUInt(number), data, false);
         file.insert(name, offset_of(file, count_of(file) - 1) - 8, 4);
     }
 
@@ -217,17 +219,34 @@ private:
             &RiffChunks::setChunkData;
         constexpr void (TagLib::RIFF::File::*remove)(unsigned int) = &RiffChunks::removeChunk;
         pad_up_to(file, audio, audio);
-        std::vector<std::pair<TagLib::ByteVector, TagLib::ByteVector>> behind;
+        Chunks behind;
         for (unsigned int i = audio + 1; i < count_of(file); i++) {
-            const TagLib::ByteVector name = (file.*&RiffChunks::chunkName)(i);
-            // TagLib adds no second chunk of a name, but for "LIST".
-            for (unsigned int other = 0; other < i && name != "LIST"; other++) {
-                if ((file.*&RiffChunks::chunkName)(other) == name) return;
-            }
-            behind.emplace_back(name, data_of(file, i));
+            behind.emplace_back((file.*&RiffChunks::chunkName)(i), data_of(file, i));
         }
         while (count_of(file) > audio + 1) (file.*remove)(count_of(file) - 1);
-        for (const auto& [name, data] : behind) (file.*add)(name, data, name == "LIST");
+        for (const auto& [name, data] : behind) {
+            if (name == "LIST" || !has_name(file, name)) {
+                (file.*add)(name, data, name == "LIST");
+            } else if (!is_put_back(file, name)) {
+                add_chunk(file, name, data);
+            }
+        }
+    }
+
+    static bool has_name(const TagLib::RIFF::File& file, const TagLib::ByteVector& name) {
+        for (unsigned int i = 0; i < count_of(file); i++) {
+            if ((file.*&RiffChunks::chunkName)(i) == name) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Whether all chunks \a name are written after TagLib's save, from what was noted when
+     * the file was opened (taglib_wav_file.h, taglib_later_id3v2.h).
+     */
+    static bool is_put_back(const TagLib::RIFF::File& file, const TagLib::ByteVector& name) {
+        return name == "ID3 " || name == "id3 " ||
+               (!is_big(file) && (name == "bext" || name == "iXML"));
     }
 
     static TagLib::ByteVector data_of(TagLib::RIFF::File& file, unsigned int i) {

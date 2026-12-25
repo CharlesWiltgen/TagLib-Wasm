@@ -245,17 +245,21 @@ describe.each(BACKENDS)("[%s] the INFO list of a WAV", (backend) => {
     expect(performance.now() - start).toBeLessThan(5000);
   });
 
-  it("is gone when the tags are cleared", async () => {
+  // As in an ID3v2 tag, a field that the library has no name for stays.
+  it("is gone when the tags are cleared, but for fields of other programs", async () => {
     setBufferMode(backend === "emscripten");
     try {
+      const others = [field("I\x01AB", "Thing"), field("IKEY", "A keyword")];
       const source = wav([
         field("IART", "Bj\xf6rk"),
         field("IART", "Two"),
-        field("I\x01AB", "Thing"),
-        field("IKEY", "A keyword"),
+        field("ICOP", "\0hidden"),
+        ...others,
         field("ICMT", "Comment", 0x7fffff),
       ]);
-      expect(listsOf(await clearTags(source))).toStrictEqual([]);
+      expect(listsOf(await clearTags(source))).toStrictEqual([
+        Buffer.concat(others),
+      ]);
     } finally {
       setBufferMode(false);
     }

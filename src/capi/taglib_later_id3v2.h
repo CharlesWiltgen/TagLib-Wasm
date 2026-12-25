@@ -19,8 +19,9 @@
  * tags past the limits) stay behind it. Appended ID3v2 tags are not read.
  *
  * A WAV or AIFF can have its tags in several chunks, as "id3 " and "ID3 ". TagLib reads the
- * first and deletes all at a save (taglib-mfmy.164). They fold by the same rules. A chunk
- * that the fold did not read whole stays, behind the one with the folded tag.
+ * first and deletes all at a save (taglib-mfmy.164). They fold by the same rules, also
+ * several tags in one chunk. What the fold did not read stays behind the folded tag, in its
+ * chunk, and a chunk that it did not read at all stays behind that.
  *
  * A save compares the first tag with its stored form: its own bytes, or the
  * fold's. Only the frames of a field that differs are replaced; everything else,
@@ -113,6 +114,27 @@ inline ByteVector read_part(const ByteVector& raw, unsigned int extent) {
 struct LaterTags {
     std::vector<std::unique_ptr<ParsedId3v2Tag>> parsed;
     std::vector<PlainTag> plain;
+
+    /**
+     * Read \a raw, the next whole tag. Returns how many of its bytes that covers; nothing
+     * if it stays as it is: it cannot be read, or not \a partly, or is past the limits.
+     */
+    std::optional<unsigned int> read(const ByteVector& raw, bool partly) {
+        const auto extent = isFull_ ? std::nullopt : read_size(raw);
+        if (!extent || (*extent < raw.size() && !partly)) return std::nullopt;
+        const ByteVector part = read_part(raw, *extent);
+        frames_ += count_frames(part);
+        // Past the limits, every tag stays as it is.
+        isFull_ = parsed.size() >= kMaxTags || frames_ > kMaxFrames;
+        if (isFull_) return std::nullopt;
+        parsed.push_back(std::make_unique<ParsedId3v2Tag>(part));
+        if (const auto form = plain_form(part)) plain.push_back(*form);
+        return extent;
+    }
+
+private:
+    unsigned int frames_ = 0;
+    bool isFull_ = false;
 };
 
 /**
@@ -145,23 +167,15 @@ inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
     stack.readSize = own.completeTagSize();
     const bool partly = dynamic_cast<TagLib::TrueAudio::File*>(file) == nullptr;
     TagLib::offset_t at = location + own.completeTagSize();
-    unsigned int frames = 0;
-    bool rest = false;
     while (at < stack.end) {
         const ByteVector head = read_at(file, at, Header::size());
         if (!is_tag_header(head)) break;
         const unsigned int size = Header(head).completeTagSize();
         const unsigned int footer = Header(head).footerPresent() ? Header::size() : 0;
         const ByteVector raw = read_at(file, at, size);
-        auto extent = rest ? std::nullopt : read_size(raw);
         // Bytes left behind the one tag would stand between a TrueAudio file's
         // tags and its audio.
-        if (extent && *extent < raw.size() && !partly) extent.reset();
-        const ByteVector part = extent ? read_part(raw, *extent) : ByteVector();
-        if (extent) frames += count_frames(part);
-        if (extent && later.parsed.size() < kMaxTags && frames <= kMaxFrames) {
-            later.parsed.push_back(std::make_unique<ParsedId3v2Tag>(part));
-            if (const auto plain = plain_form(part)) later.plain.push_back(*plain);
+        if (const auto extent = later.read(raw, partly)) {
             stack.readSize += *extent;
             // The footer goes with the header: a damaged one can be a copy of it,
             // which would read as a tag that takes in the audio.
@@ -173,8 +187,6 @@ inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
                 stack.unread.emplace_back(at + from, at + size - footer);
             }
         } else {
-            // Past the limits, every tag stays as it is.
-            rest = rest || extent.has_value();
             stack.unread.emplace_back(at, at + size);
         }
         at += size;
@@ -200,6 +212,16 @@ inline std::string raw_field(const Id3v2FrameFactory& factory, const ByteVector&
     return frame == nullptr ? std::string() : stored_field(frame.get());
 }
 
+/** The frames that TagLib writes for \a tag in one of \a version. */
+inline ByteVector render_tag(Tag* tag, TagLib::ID3v2::Version version) {
+    ByteVector bytes;
+    if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag);
+    if (const auto plain = plain_form(tag->render(version))) {
+        for (const ByteVector& frame : plain->frames) bytes.append(frame);
+    }
+    return bytes;
+}
+
 /** \a frames as bytes of an ID3v2.\a version tag. */
 inline ByteVector render_frames(const std::vector<Frame*>& frames,
                                 TagLib::ID3v2::Version version) {
@@ -220,12 +242,7 @@ inline ByteVector render_frames(const std::vector<Frame*>& frames,
             fresh.addFrame(clone);
         }
     }
-    if (fresh.isEmpty()) return bytes;
-    if (version == TagLib::ID3v2::v3) keep_id3v23_text(&fresh);
-    if (const auto plain = plain_form(fresh.render(version))) {
-        for (const ByteVector& frame : plain->frames) bytes.append(frame);
-    }
-    return bytes;
+    return fresh.isEmpty() ? bytes : bytes + render_tag(&fresh, version);
 }
 
 /** The frames of \a tag, by the field each is replaced with. */
@@ -403,13 +420,14 @@ inline std::optional<ByteVector> plain_content(const ByteVector& bytes, unsigned
 }
 
 /**
- * Whether TagLib would write other content for \a frame, which was read from \a content,
- * and that content can stand in a tag of every version. Zeros at the end say nothing.
+ * Whether TagLib would write less for \a frame than \a content, which it was read from, and
+ * that content can stand in a tag of every version. Zeros at the end say nothing.
  */
 inline bool loses_content(Frame* frame, const ByteVector& content) {
-    static const std::set<ByteVector> same{"COMM", "USLT", "WXXX", "GEOB", "SYLT", "OWNE"};
-    if (!same.contains(frame->frameID()) ||
-        dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame) != nullptr) {
+    static const std::set<ByteVector> same{"COMM", "USLT", "GEOB", "SYLT", "OWNE", "POPM"};
+    const ByteVector id = frame->frameID();
+    if (dynamic_cast<const TagLib::ID3v2::UnknownFrame*>(frame) != nullptr ||
+        (!same.contains(id) && !id.startsWith("W"))) {
         return false;
     }
     const auto without_zeros = [](const ByteVector& bytes) {
@@ -421,47 +439,42 @@ inline bool loses_content(Frame* frame, const ByteVector& content) {
            without_zeros(content);
 }
 
-/** A frame \a id of an ID3v2.\a version tag with \a content. */
-inline ByteVector frame_with(const ByteVector& id, const ByteVector& content,
-                             unsigned int version) {
-    return id +
-           (version == 4 ? TagLib::ID3v2::SynchData::fromUInt(content.size())
-                         : ByteVector::fromUInt(content.size())) +
-           ByteVector(2, '\0') + content;
-}
-
 /**
  * Before TagLib writes \a tag anew: give each frame that no edit concerns, and that would
- * lose content, the content that it has in \a raw, the tag's stored form.
+ * lose content, the content that it has in \a plain, the tag's stored form. Returns whether
+ * there was any.
  */
-inline void keep_own_contents(Tag* tag, const ByteVector& raw) {
-    const auto plain = plain_form(raw);
-    if (!plain) return;
-    ParsedId3v2Tag stored(raw);
-    const std::set<std::string> edited = edited_fields(stored.tag(), tag);
+inline bool keep_own_contents(Tag* tag, const PlainTag& plain,
+                              const std::set<std::string>& edited) {
+    using namespace TagLib::ID3v2;
     const Id3v2FrameFactory factory;
     TagLib::ID3v2::Header header;
-    header.setMajorVersion(plain->version);
+    header.setMajorVersion(plain.version);
     std::map<std::string, std::queue<const ByteVector*>> own;
-    for (const ByteVector& bytes : plain->frames) {
+    for (const ByteVector& bytes : plain.frames) {
         own[raw_field(factory, bytes, &header)].push(&bytes);
     }
+    bool isAny = false;
     // All are taken out and put back, to keep their order.
     for (Frame* frame : frames_of(tag)) {
+        const std::string field = stored_field(frame);
         tag->removeFrame(frame, false);
-        auto& candidates = own[stored_field(frame)];
+        auto& candidates = own[field];
         std::optional<ByteVector> content;
-        if (!edited.contains(stored_field(frame)) && !candidates.empty()) {
-            content = plain_content(*candidates.front(), plain->version);
+        if (!edited.contains(field) && !candidates.empty()) {
+            content = plain_content(*candidates.front(), plain.version);
             candidates.pop();
         }
         if (content && loses_content(frame, *content)) {
-            const ByteVector kept = frame_with(frame->frameID(), *content, 4);
+            const ByteVector kept = frame->frameID() + SynchData::fromUInt(content->size()) +
+                                    ByteVector(2, '\0') + *content;
             delete frame;
-            frame = new TagLib::ID3v2::UnknownFrame(kept);
+            frame = new UnknownFrame(kept);
+            isAny = true;
         }
         tag->addFrame(frame);
     }
+    return isAny;
 }
 
 /**
@@ -485,10 +498,14 @@ inline ByteVector stored_frames(const Tag* tag, unsigned int version,
                 stored.emplace(frame_bytes(frame.get()), bytes);
                 continue;
             }
-            const auto content = plain_content(bytes, plain.version);
-            if (content && loses_content(frame.get(), *content)) {
+            // As TagLib writes it, but for what that would lose.
+            Tag alone;
+            alone.addFrame(factory.createFrame(bytes, &header));
+            const PlainTag own{plain.version, plain.flags, {bytes}};
+            if (keep_own_contents(&alone, own, {})) {
                 stored.emplace(frame_bytes(frame.get()),
-                               frame_with(frame->frameID(), *content, version));
+                               render_tag(&alone, version == 3 ? TagLib::ID3v2::v3
+                                                               : TagLib::ID3v2::v4));
             }
         }
     }
@@ -692,53 +709,92 @@ inline void fold(Tag* first, const LaterTags& later) {
     if (!lost.isEmpty()) give_fields(first, lost, before);
 }
 
-/** The tags in the chunks behind the first one of a WAV or AIFF. */
+/** \a raw, the start of a tag that states more than there is, as a whole one. */
+inline ByteVector cut_off_tag(const ByteVector& raw) {
+    ByteVector tag = raw;
+    tag[5] = static_cast<char>(tag[5] & ~kFooter);
+    return tag.mid(0, 6) +
+           TagLib::ID3v2::SynchData::fromUInt(tag.size() - TagLib::ID3v2::Header::size()) +
+           tag.mid(TagLib::ID3v2::Header::size());
+}
+
+/**
+ * Read the tags in \a data, that of a chunk, from \a at on into \a later. Returns what was
+ * not read of them; nothing if no tag was.
+ */
+inline std::optional<ByteVector> read_chunk(const ByteVector& data, unsigned int at,
+                                            LaterTags& later) {
+    using TagLib::ID3v2::Header;
+    ByteVector unread;
+    bool isRead = false;
+    while (at < data.size() && is_tag_header(data.mid(at, Header::size()))) {
+        const Header header(data.mid(at, Header::size()));
+        const ByteVector own = data.mid(at, header.completeTagSize());
+        const bool isWhole = own.size() == header.completeTagSize();
+        const ByteVector raw = isWhole ? own : cut_off_tag(own);
+        if (const auto extent = later.read(raw, true)) {
+            isRead = true;
+            const unsigned int footer = isWhole && header.footerPresent() ? Header::size() : 0;
+            const unsigned int from = tag_bounds_detail::skip_zeros(raw, *extent);
+            if (from + footer < raw.size()) unread.append(raw.mid(from, raw.size() - footer - from));
+        } else {
+            unread.append(own);
+        }
+        at += own.size();
+    }
+    unread.append(data.mid(tag_bounds_detail::skip_zeros(data, at)));
+    return isRead ? std::optional(unread) : std::nullopt;
+}
+
+/** The tags in the chunks of a WAV or AIFF behind the first one. */
 inline LaterTags read_later_chunks(TagLib::RIFF::File& file, StackedId3v2Tags& stack) {
     using TagLib::ID3v2::Header;
     LaterTags later;
     RiffChunks::Chunks chunks = RiffChunks::id3v2_chunks(file);
-    if (chunks.size() < 2) return later;
-    stack.stacked = true;
-    unsigned int frames = 0;
-    for (size_t i = 0; i < chunks.size(); ++i) {
-        const ByteVector& data = chunks[i].second;
-        const bool isTag = is_tag_header(data.mid(0, Header::size()));
-        const ByteVector raw =
-            isTag ? data.mid(0, Header(data.mid(0, Header::size())).completeTagSize()) : data;
-        if (i == 0) {
-            stack.version = isTag ? Header(raw).majorVersion() : 4;
-            if (!isTag) stack.unreadChunks.push_back(chunks[i]);
-            continue;
-        }
-        const auto extent = isTag ? read_size(raw) : std::nullopt;
-        const ByteVector part = extent ? read_part(raw, *extent) : ByteVector();
-        if (extent) frames += count_frames(part);
-        const bool isRead = extent && later.parsed.size() < kMaxTags && frames <= kMaxFrames;
-        if (isRead) {
-            later.parsed.push_back(std::make_unique<ParsedId3v2Tag>(part));
-            if (const auto plain = plain_form(part)) later.plain.push_back(*plain);
-        }
-        if (!isRead || tag_bounds_detail::skip_zeros(data, *extent) < data.size()) {
+    if (chunks.empty()) return later;
+    const ByteVector& first = chunks.front().second;
+    const bool isTag = is_tag_header(first.mid(0, Header::size()));
+    stack.version = isTag ? Header(first.mid(0, Header::size())).majorVersion() : 4;
+    // TagLib has read that one.
+    const unsigned int size =
+        isTag ? std::min(Header(first.mid(0, Header::size())).completeTagSize(), first.size()) : 0;
+    if (isTag) {
+        const auto unread = read_chunk(first, size, later);
+        stack.unreadBytes = unread ? *unread
+                                   : first.mid(tag_bounds_detail::skip_zeros(first, size));
+    } else {
+        stack.unreadChunks.push_back(chunks.front());
+    }
+    for (size_t i = 1; i < chunks.size(); ++i) {
+        if (const auto unread = read_chunk(chunks[i].second, 0, later)) {
+            stack.unreadBytes.append(*unread);
+        } else {
             stack.unreadChunks.push_back(chunks[i]);
         }
     }
-    stack.chunks = std::move(chunks);
+    stack.stacked = chunks.size() > 1 || !later.parsed.empty() || !stack.unreadBytes.isEmpty();
+    if (stack.stacked) stack.chunks = std::move(chunks);
     return later;
 }
 
-/** Note in \a stack the form the folded \a first is stored in, and what it holds. */
-inline void note_folded(TagLib::File* file, const Tag* first, LaterTags& later,
-                        StackedId3v2Tags& stack) {
+/**
+ * Note in \a stack the form the folded \a first is stored in, and what it holds.
+ * \a wasEmpty says that it had no frame itself.
+ */
+inline void note_folded(TagLib::File* file, const Tag* first, bool wasEmpty,
+                        LaterTags& later, StackedId3v2Tags& stack) {
     stack.content = content_of(first);
     const auto place = id3v2_tag_place(file, first);
     const auto own = place ? plain_form(read_at(file, place->location,
                                                 TagLib::ID3v2::Header::size() +
                                                     place->size))
                            : std::nullopt;
-    if (!own || (own->version != 3 && own->version != 4)) return;
-    later.plain.insert(later.plain.begin(), *own);
-    stack.stored = write_tag(own->version, own->flags,
-                             stored_frames(first, own->version, later.plain), 0);
+    if (!own && !wasEmpty) return;
+    if (own) later.plain.insert(later.plain.begin(), *own);
+    // TagLib writes no ID3v2.2.
+    const unsigned int version = stack.version == 3 ? 3 : 4;
+    stack.stored = write_tag(version, own && own->version == version ? own->flags : '\0',
+                             stored_frames(first, version, later.plain), 0);
 }
 
 }  // namespace later_id3v2_detail
@@ -753,8 +809,9 @@ inline void fold_later_id3v2_tags(TagLib::File* file) {
     LaterTags later = riff != nullptr ? read_later_chunks(*riff, *stack)
                                       : read_later_tags(file, first, *stack);
     if (!stack->stacked) return;
+    const bool wasEmpty = first->isEmpty();
     fold(first, later);
-    note_folded(file, first, later, *stack);
+    note_folded(file, first, wasEmpty, later, *stack);
 }
 
 /** \a file's record of its stacked tags, or nullptr when it has one tag. */
@@ -766,9 +823,9 @@ inline StackedId3v2Tags* stacked_id3v2_tags(TagLib::File* file) {
 
 /** The stored form of \a file's first ID3v2 tag: its own bytes, or the fold's. */
 inline TagLib::ByteVector stored_id3v2_tag(TagLib::File* file) {
+    if (const StackedId3v2Tags* stack = stacked_id3v2_tags(file)) return stack->stored;
     const auto place = id3v2_tag_place(file, file_id3v2_tag(*file, false));
     if (!place) return {};
-    if (const StackedId3v2Tags* stack = stacked_id3v2_tags(file)) return stack->stored;
     return read_at(file, place->location, TagLib::ID3v2::Header::size() + place->size);
 }
 
@@ -805,7 +862,11 @@ inline std::optional<TagLib::ByteVector> hold_id3v2_frames(
     auto frames = first_id3v2_frames(file, version);
     if (!frames) {
         const TagLib::ByteVector raw = stored_id3v2_tag(file);
-        if (!raw.isEmpty()) later_id3v2_detail::keep_own_contents(tag, raw);
+        if (const auto plain = id3v2_layout::plain_form(raw)) {
+            using namespace later_id3v2_detail;
+            ParsedId3v2Tag stored(raw);
+            keep_own_contents(tag, *plain, edited_fields(stored.tag(), tag));
+        }
         if (version == TagLib::ID3v2::v3) keep_id3v23_text(tag);
         return std::nullopt;
     }
@@ -892,6 +953,10 @@ inline void settle_stacked_id3v2(TagLib::File* file, const StackedId3v2Save& sav
         RiffChunks::Chunks chunks = stack->chunks;
         if (!save.whole) {
             chunks = first->isEmpty() ? RiffChunks::Chunks() : RiffChunks::id3v2_chunks(*riff);
+            if (!stack->unreadBytes.isEmpty()) {
+                if (chunks.empty()) chunks.emplace_back("ID3 ", TagLib::ByteVector());
+                chunks.front().second.append(stack->unreadBytes);
+            }
             chunks.insert(chunks.end(), stack->unreadChunks.begin(), stack->unreadChunks.end());
         }
         RiffChunks::write_id3v2_chunks(*riff, chunks);

@@ -78,9 +78,13 @@ public:
     /** How many bytes of the tags the fold read, and where TagLib counts them to end. */
     TagLib::offset_t readSize = 0;
     TagLib::offset_t end = 0;
-    /** In a WAV or AIFF: the chunks with the tags, and those that the fold did not read whole. */
+    /**
+     * In a WAV or AIFF: the chunks with the tags, those that the fold did not read, and what
+     * it did not read of the others.
+     */
     RiffChunks::Chunks chunks;
     RiffChunks::Chunks unreadChunks;
+    TagLib::ByteVector unreadBytes;
     /** The parts of the tags the fold did not read, from and to, in the file's order. */
     std::vector<std::pair<TagLib::offset_t, TagLib::offset_t>> unread;
     /** The folded tag in the form its bytes are kept in; empty when none can be. */
@@ -166,7 +170,7 @@ inline std::string frame_field(Frame* frame) {
     const std::string id = to_std_string(frame->frameID());
     if (is_opaque(frame)) return "opaque:" + id + to_std_string(frame_bytes(frame));
     // Of these a tag can hold several, by a description.
-    const bool isDescribed = id == "COMM" || id == "USLT" || id == "TXXX";
+    const bool isDescribed = id == "COMM" || id == "USLT" || id == "TXXX" || id == "WXXX";
     if (isDescribed && !unread_id3v2_field(frame).isEmpty()) {
         return "unread:" + id + to_std_string(frame_bytes(frame));
     }

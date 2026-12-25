@@ -1217,6 +1217,12 @@ describe("a save in another ID3v2 version keeps odd values", () => {
           "OWNE",
           bytes([1], "USD1.00\x0020200101", raw("Seller")),
         ],
+        [
+          "a long count of plays",
+          "POPM",
+          bytes("a@b.c\0", [200, 1, 2, 3, 4, 5, 6, 7, 8]),
+        ],
+        ["an address with text behind it", "WOAR", bytes("http://x.y\0More")],
       ];
       const lost: string[] = [];
       for (const [name, id, content] of FRAMES) {
@@ -1230,6 +1236,63 @@ describe("a save in another ID3v2 version keeps odd values", () => {
             }
             if (!holds(saved, content)) {
               lost.push(`${name} (${id}) of v2.${major} as ${path.join()}`);
+            }
+          }
+        }
+      }
+      expect(lost).toStrictEqual([]);
+    });
+
+    // Each of these is shorter as TagLib writes it.
+    const SHORTENED: [string, Uint8Array][] = [
+      ["COMM", new Uint8Array(Buffer.from("\0engOne\0Two\0Three", "latin1"))],
+      ["WXXX", new Uint8Array(Buffer.from("\0http://x.y/z", "latin1"))],
+      [
+        "OWNE",
+        new Uint8Array(
+          Buffer.concat([
+            Buffer.from("\x01USD1.00\x0020200101", "latin1"),
+            wide("Seller", false),
+          ]),
+        ),
+      ],
+    ];
+
+    it(`[${backend}] a frame in one of two tags keeps its content in every version`, async () => {
+      const OLDER: Record<string, string> = { COMM: "COM", WXXX: "WXX" };
+      const versions = [2, 3, 4] as const;
+      const lost: string[] = [];
+      for (const [id, content] of SHORTENED) {
+        for (const one of versions) {
+          for (const two of versions) {
+            for (const isFirst of [true, false]) {
+              for (const id3v2Version of [3, 4] as const) {
+                const name = (major: number) => (major === 2 ? OLDER[id] : id);
+                if (name(isFirst ? one : two) === undefined) continue;
+                const tagOf = (major: 2 | 3 | 4, has: boolean) => {
+                  const tag = tagged(
+                    major,
+                    has ? [[name(major), content]] : [],
+                  );
+                  return Buffer.from(tag).subarray(0, 10 + tag[9]);
+                };
+                const first = tagOf(one, isFirst);
+                const second = tagged(
+                  two,
+                  isFirst ? [] : [[name(two), content]],
+                );
+                const saved = await saveAs(
+                  backend,
+                  new Uint8Array(Buffer.concat([first, second])),
+                  { id3v2Version },
+                  (file) => file.tag().setTitle("New"),
+                );
+                if (!holds(saved, content)) {
+                  lost.push(
+                    `${id} of ${isFirst ? "the first" : "the second"} of v2.${one} and v2.${two} as ${id3v2Version}`,
+                  );
+                }
+              }
             }
           }
         }

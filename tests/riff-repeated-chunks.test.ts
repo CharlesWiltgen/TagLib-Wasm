@@ -64,7 +64,7 @@ const file = (format: (typeof FORMATS)[number], ...chunks: Chunk[]) =>
   riff(format === "aiff", [...START[format], ...chunks]);
 
 /** An ID3v2.4 tag of text frames. */
-function id3v2(fields: Record<string, string>): Buffer {
+function id3v2(fields: Record<string, string>, rest = ""): Buffer {
   const frames = Object.entries(fields).map(([id, value]) =>
     Buffer.concat([
       latin1(id),
@@ -72,7 +72,7 @@ function id3v2(fields: Record<string, string>): Buffer {
       Buffer.from(value),
     ]),
   );
-  const body = Buffer.concat(frames);
+  const body = Buffer.concat([...frames, latin1(rest)]);
   return Buffer.concat([
     latin1("ID3\x04\0\0"),
     Buffer.from([0, 0, body.length >> 7, body.length & 0x7f]),
@@ -159,6 +159,52 @@ describe.each(BACKENDS)("[%s] several chunks of one kind", (backend) => {
       expect(bodiesOf(saved, "ID3 ")[1]).toStrictEqual(other);
     });
 
+    // What was not read of a chunk stays, but not what was: a removed field came back.
+    it.each([
+      ["a byte behind it", Buffer.concat([SECOND, Buffer.from([1])]), "\x01"],
+      [
+        "old bytes in its padding",
+        id3v2({ TIT2: "Second", TALB: "Album" }, "\0\0\0\0\0old rest"),
+        "old rest",
+      ],
+      [
+        "a damaged last frame",
+        id3v2(
+          { TIT2: "Second", TALB: "Album" },
+          "TCOM\x7f\x7f\x7f\x7f\0\0\x03lost",
+        ),
+        "lost",
+      ],
+      ["another tag behind it", Buffer.concat([SECOND, id3v2({ TCOM: "C" })])],
+      [
+        "a size that is more than it has",
+        Buffer.concat([
+          SECOND.subarray(0, 9),
+          Buffer.from([SECOND[9] + 20]),
+          SECOND.subarray(10),
+        ]),
+      ],
+    ])(
+      "removes a field of a second tag with %s",
+      async (_, second, rest = "") => {
+        const source = file(format, ["ID3 ", FIRST], ["id3 ", second]);
+        expect(await shown(source)).toMatchObject({ album: ["Album"] });
+        const removed = await edited(source, (f) => f.removeProperty("album"));
+        expect(await shown(removed)).not.toHaveProperty("album");
+        expect(Buffer.from(removed).includes(latin1(rest))).toBe(true);
+        expect(Buffer.from(removed).includes(latin1("Album"))).toBe(false);
+        expect(await shown(await cleared(source))).toStrictEqual({});
+      },
+    );
+
+    it("joins two tags in one chunk", async () => {
+      const source = file(format, ["ID3 ", Buffer.concat([FIRST, SECOND])]);
+      const both = { title: ["First"], album: ["Album"] };
+      expect(await shown(source)).toStrictEqual(both);
+      const saved = await edited(source, setArtist);
+      expect(await shown(saved)).toStrictEqual({ ...both, artist: ["New"] });
+    });
+
     it("clears both tags", async () => {
       const source = file(format, ["id3 ", FIRST], ["ID3 ", SECOND]);
       const saved = await cleared(source);
@@ -187,6 +233,72 @@ describe.each(BACKENDS)("[%s] several chunks of one kind", (backend) => {
     const saved = await edited(source, setArtist);
     expect(bodiesOf(saved, name)).toStrictEqual(bodies);
     expect(bodiesOf(await cleared(source), name)).toStrictEqual([]);
+  });
+
+  // They were taken for lists of text, and deleted.
+  it("keeps bext chunks whose text starts with INFO", async () => {
+    const bodies = [bext("INFO a"), bext("INFO b")];
+    const list = Buffer.concat([latin1("INFOINAM\x02\0\0\0T\0")]);
+    const source = file("wav", ...bodies.map((body): Chunk => ["bext", body]), [
+      "LIST",
+      list,
+    ]);
+    for (const edit of [
+      setArtist,
+      (open: AudioFile) => open.setIxml("<BWFXML/>"),
+    ]) {
+      expect(bodiesOf(await edited(source, edit), "bext")).toStrictEqual(
+        bodies,
+      );
+    }
+  });
+
+  it("finds every chunk behind audio of odd size without padding", async () => {
+    // All of even size: behind the audio, no program finds what follows an odd one.
+    const kinds: Record<string, (i: number) => Buffer> = {
+      "ID3 ": (i) => id3v2({ [["TALB", "TCOM", "TPE2"][i]]: `Texts ${i}` }),
+      bext: (i) => bext(`Text ${i}`),
+      iXML: (i) => xml(`Text ${i}`),
+      "cue ": (i) => Buffer.alloc(28, i + 1),
+    };
+    const names = Object.keys(kinds);
+    const orders = names.flatMap((a) => [
+      [a],
+      ...names.flatMap((b) => [[a, b], ...names.map((c) => [a, b, c])]),
+    ]);
+    const wrong: string[] = [];
+    for (const order of orders) {
+      const chunks = order.map((name, i): Chunk => [name, kinds[name](i)]);
+      const odd: Chunk = ["data", AUDIO.subarray(1)];
+      const padded = Buffer.from(riff(false, [START.wav[0], odd, ...chunks]));
+      const end = 12 + 8 + 16 + 8 + odd[1].length;
+      const source = Buffer.concat([
+        padded.subarray(0, end),
+        padded.subarray(end + 1),
+      ]);
+      source.writeUInt32LE(source.length - 8, 4);
+      const saved = await edited(source, setArtist);
+      const kept = names
+        .filter((name) => name !== "ID3 ")
+        .every((name) => {
+          const own = chunks.filter(([n]) => n === name).map(([, b]) => b);
+          const now = bodiesOf(saved, name);
+          return (
+            now.length === own.length && own.every((b, i) => b.equals(now[i]))
+          );
+        });
+      const [tag] = bodiesOf(saved, "ID3 ");
+      const texts = order.flatMap((n, i) =>
+        n === "ID3 " ? [`Texts ${i}`] : [],
+      );
+      const isRight =
+        kept &&
+        bodiesOf(saved, "data")[0].equals(odd[1]) &&
+        bodiesOf(saved, "ID3 ").length === 1 &&
+        ["New", ...texts].every((text) => tag.includes(text));
+      if (!isRight) wrong.push(order.join("+"));
+    }
+    expect(wrong).toStrictEqual([]);
   });
 
   it("replaces and removes all broadcast chunks of a kind", async () => {

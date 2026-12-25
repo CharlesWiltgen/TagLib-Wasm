@@ -595,6 +595,8 @@ private:
             isHidden = hides(values);
             describe(field);
         } else if (auto* link = dynamic_cast<UserUrlLinkFrame*>(frame.get())) {
+            // Without an end of the description, TagLib reads neither.
+            isHidden = link->url().isEmpty() && hides({});
             describe(link);
         } else if (auto* picture = dynamic_cast<AttachedPictureFrame*>(frame.get())) {
             describe(picture);

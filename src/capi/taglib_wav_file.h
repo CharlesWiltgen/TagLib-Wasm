@@ -12,9 +12,10 @@
  * TagLib-Wasm reads the lists itself and gives TagLib's tag what they show: text that is not
  * UTF-8 as Latin-1, as in a Vorbis comment (taglib_xiph_fields.h), and of two values the one
  * that TagLib picks. After TagLib's save, a field that no edit concerns has its own bytes.
- * An edited one is written once, by TagLib's rules. What cannot be read (a name that is no
- * text, an older value, all from a field with a wrong size on) goes only when its field is
- * edited or, by remove_unread_wav_info(), when all text is cleared.
+ * An edited one is written once, by TagLib's rules. What cannot be read (an older value, all
+ * from a field with a wrong size on) goes only when its field is edited or, by
+ * remove_unread_wav_info(), when all text is cleared. That leaves the fields of other
+ * programs, which TagLib has no property for.
  *
  * Of several bext or iXML chunks TagLib reads the last, and a save deletes the others. It
  * deletes iXML that is not UTF-8 too, which it reads as empty. Here all chunks of a kind keep
@@ -29,7 +30,6 @@
 
 #include <riff/riffutils.h>
 #include <tbytevector.h>
-#include <tmap.h>
 #include <tstring.h>
 #include <wavfile.h>
 
@@ -65,26 +65,13 @@ public:
         TagLib::RIFF::WAV::File::setiXMLData(data);
     }
 
-    /** Whether it has INFO text that properties() does not show. */
+    /** Whether it has INFO text that cannot be read, of a field that TagLib has a property for. */
     bool holds_unread_info() const {
-        TagLib::Map<TagLib::ByteVector, int> count;
-        const auto shown = InfoTag()->fieldListMap();
-        return !rests_.empty() ||
-               std::any_of(shown.begin(), shown.end(),
-                           [](const auto& field) { return !is_property(field.first); }) ||
-               std::any_of(fields_.begin(), fields_.end(), [&count](const Field& field) {
-                   return !field.isText || ++count[field.name] > 1;
-               });
+        return !rests_.empty() || std::any_of(fields_.begin(), fields_.end(), is_unread);
     }
     void remove_unread_info() {
-        auto* tag = InfoTag();
-        for (const auto& [name, text] : tag->fieldListMap()) {
-            if (!is_property(name)) tag->removeField(name);
-        }
         rests_.clear();
-        fields_.erase(std::remove_if(fields_.begin(), fields_.end(),
-                                     [](const Field& field) { return !field.isText; }),
-                      fields_.end());
+        fields_.erase(std::remove_if(fields_.begin(), fields_.end(), is_unread), fields_.end());
     }
 
     bool save() override {
@@ -126,6 +113,8 @@ private:
         /** Whether it can be read. */
         bool isText = false;
     };
+
+    static bool is_unread(const Field& field) { return !field.isText && is_property(field.name); }
 
     void write_info(const Contents& lists) {
         if (info_lists() == lists) return;

@@ -502,10 +502,12 @@ or web address is then shown under its description, as `COMMENT:My note`, `LYRIC
 or `URL:My shop`, like one whose description needs no guess.
 
 TagLib also shortens some frames that it can read, when it writes the tag anew, as for a save in
-another ID3v2 version. It drops the text behind a NUL in a comment, a web address (`WXXX`) in
-UTF-16 or without a description, and names or text without a byte order mark in an attached file
-(`GEOB`), synchronized lyrics (`SYLT`) or an ownership frame (`OWNE`). TagLib-Wasm writes such a
-frame with the content that it had, unless you edit it.
+another ID3v2 version. It drops the text behind a NUL in a comment or a web address, a web address
+(`WXXX`) in UTF-16 or without a description, names or text without a byte order mark in an attached
+file (`GEOB`), synchronized lyrics (`SYLT`) or an ownership frame (`OWNE`), and part of a play count
+(`POPM`) of more than 4 bytes. TagLib-Wasm writes such a
+frame with the content that it had, unless you edit it. A frame inside a chapter is written as
+TagLib writes it.
 
 A save that writes the frame anew still drops one of several values in a text frame, when it
 alone cannot be decoded. The frame shows the others.
@@ -1087,7 +1089,9 @@ an edit of the title deleted everything else.
 **TagLib-Wasm.** Text that is not UTF-8 is read as Latin-1. Of two values for one name, the last
 is shown, as with TagLib, and a second list fills in what the first lacks. A field that an edit
 does not concern keeps its bytes, also one that cannot be read. An edited field is written once,
-as UTF-8. All fields end up in one list. `clearTags()` removes them all.
+as UTF-8. All fields end up in one list, except those behind a field with a wrong size: each such
+rest gets a list of its own from the second one on. `clearTags()` removes the fields that TagLib
+has a property for, and what cannot be read. Fields of other programs, such as `IKEY`, stay.
 
 **Tests.** `tests/wav-info.test.ts`.
 
@@ -1099,9 +1103,12 @@ last of several `bext` or iXML chunks and deletes the others. It also reads iXML
 as empty, and then deletes it.
 
 **TagLib-Wasm.** Several tags are read as one, by the rules for several ID3v2 tags at the start of
-a file. An edit of the text writes one tag with all that was shown. Without one, the chunks stay as
-they were, and so does a second chunk that is no ID3v2 tag. All `bext` and iXML chunks keep their
-bytes, until `setBextData()` or `setIxml()` replaces or removes all of that kind.
+a file, whether they stand in one chunk or in more. An edit of the text writes one tag with all
+that was shown. Bytes that could not be read stay behind it, and so does a second chunk that is no
+ID3v2 tag. A save that edits only the `bext` or iXML data leaves ID3v2.4 tags as they were. Older
+ones become one ID3v2.4 tag, as in any save, which throws `SAVE_REFUSED` for a frame that cannot be
+converted, such as an encrypted one. All `bext` and iXML chunks keep their bytes, until
+`setBextData()` or `setIxml()` replaces or removes all of that kind.
 
 **Tests.** `tests/riff-repeated-chunks.test.ts`.
 
