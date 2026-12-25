@@ -56,12 +56,12 @@ function nativeResult(
 /** The handle that an open gives; 0 is its failure. */
 const openedHandle = (
   wasi: WasiModule,
-  bufferSize: number | undefined,
+  input: Pick<NativeCall, "bufferSize" | "isUnnamed">,
   run: () => number,
 ): number =>
   nativeResult(
     wasi,
-    { operation: "open", bufferSize },
+    { operation: "open", ...input },
     run,
     (handle) => handle === 0,
     (handle) => wasi.tl_live_dispose(handle),
@@ -113,7 +113,8 @@ export function openLiveBuffer(
   using arena = new WasmArena(wasi);
   const name = filenameHint ? arena.allocString(filenameHint) : undefined;
   const input = giveInput(wasi, buffer);
-  return openedHandle(wasi, buffer.length, () =>
+  const isUnnamed = name === undefined;
+  return openedHandle(wasi, { bufferSize: buffer.length, isUnnamed }, () =>
     wasi.tl_live_open_buffer(input, buffer.length, name?.ptr ?? 0),
   );
 }
@@ -128,7 +129,7 @@ export function openLiveBufferLike(
   like: number,
 ): number {
   const input = giveInput(wasi, buffer);
-  return openedHandle(wasi, buffer.length, () =>
+  return openedHandle(wasi, { bufferSize: buffer.length }, () =>
     wasi.tl_live_open_buffer_like(input, buffer.length, like),
   );
 }
@@ -144,7 +145,7 @@ export function openLiveWindowLike(
   using arena = new WasmArena(wasi);
   const headAlloc = arena.allocBuffer(head);
   const tailAlloc = arena.allocBuffer(tail);
-  return openedHandle(wasi, totalSize, () =>
+  return openedHandle(wasi, { bufferSize: totalSize }, () =>
     wasi.tl_live_open_window_like(
       headAlloc.ptr,
       headAlloc.size,
@@ -168,7 +169,8 @@ export function openLiveWindow(
   const headAlloc = arena.allocBuffer(head);
   const tailAlloc = arena.allocBuffer(tail);
   const name = filenameHint ? arena.allocString(filenameHint) : undefined;
-  return openedHandle(wasi, totalSize, () =>
+  const isUnnamed = name === undefined;
+  return openedHandle(wasi, { bufferSize: totalSize, isUnnamed }, () =>
     wasi.tl_live_open_window(
       headAlloc.ptr,
       headAlloc.size,
@@ -187,7 +189,7 @@ export function openLivePath(
 ): number {
   using arena = new WasmArena(wasi);
   const pathAlloc = arena.allocString(path);
-  return openedHandle(wasi, bufferSize, () =>
+  return openedHandle(wasi, { bufferSize }, () =>
     wasi.tl_live_open_path(pathAlloc.ptr),
   );
 }

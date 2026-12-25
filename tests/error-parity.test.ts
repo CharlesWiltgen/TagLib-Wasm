@@ -69,6 +69,40 @@ describe("opening a file", () => {
       ]);
     });
 
+    // TagLib looks for the first frame of an MP3 further on when a name says MP3.
+    it(`[${backend}] advises a file name only where one was not given and may help`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const mp3 = new Uint8Array([
+        ...new Uint8Array(1100).fill(0x55),
+        ...(await readFile("lib/taglib/tests/data/xing.mp3")),
+      ]);
+      const junk = new Uint8Array(3000).fill(0x55);
+      const outcome = async (input: Parameters<TagLib["open"]>[0]) => {
+        try {
+          using file = await tl.open(input);
+          return file.getFormat();
+        } catch (error) {
+          const { message } = error as Error;
+          return message.includes("{ name, data }") ? "advice" : "no advice";
+        }
+      };
+      expect({
+        bytes: await outcome(mp3),
+        named: await outcome({ name: "a.mp3", data: mp3 }),
+        file: await outcome(new File([mp3], "a.mp3")),
+        namedJunk: await outcome({ name: "a.mp3", data: junk }),
+        junkFile: await outcome(new File([junk], "a.mp3")),
+        empty: await outcome(new Uint8Array(0)),
+      }).toStrictEqual({
+        bytes: "advice",
+        named: "MP3",
+        file: "MP3",
+        namedJunk: "no advice",
+        junkFile: "no advice",
+        empty: "no advice",
+      });
+    });
+
     it(`[${backend}] tells a file that is no audio from one it cannot read`, async () => {
       const noAudio = join(dir, `noise-${backend}.mp3`);
       const locked = join(dir, `locked-${backend}.mp3`);

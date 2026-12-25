@@ -12,6 +12,8 @@ import {
 export interface NativeCall extends Pick<ErrorContext, "operation" | "cause"> {
   /** The size of the audio that was given. */
   readonly bufferSize?: number | undefined;
+  /** Whether the audio came without a file name, which can help to tell its format. */
+  readonly isUnnamed?: boolean;
   /** The argument whose value the C++ code may refuse. */
   readonly argument?: string;
 }
@@ -25,14 +27,14 @@ export const DEAD_HANDLE = -10;
 /** By tl_error_code (src/capi/core/taglib_core.h); tests/native-error.test.ts compares. */
 export const NATIVE_ERRORS: Readonly<Record<number, Raise>> = {
   // TL_ERROR_NOT_AUDIO
-  [-2]: (_, { bufferSize, ...context }) =>
+  [-2]: (_, { bufferSize, isUnnamed = false, ...context }) =>
     taglibError(
       "INVALID_FORMAT",
       bufferSize === 0
         ? "It is empty"
         : bufferSize === undefined
           ? "Its content fits no format, or is damaged"
-          : `Its ${bufferSize} bytes fit no format, or are damaged`,
+          : `Its ${bufferSize} bytes fit no format, or are damaged${isUnnamed ? ". Some damaged files open with their file name: pass { name, data }" : ""}`,
       bufferSize === undefined ? {} : { bufferSize },
       context,
     ),
