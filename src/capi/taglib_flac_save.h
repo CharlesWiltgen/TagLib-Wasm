@@ -117,6 +117,74 @@ unsigned long long end_of_flac_picture(Read&& read) {
     return end;
 }
 
+/** Where the fields in the \a data of a Vorbis comment end, by the lengths that they state. A
+ *  number of fields that is too large does no harm. */
+inline unsigned long long end_of_flac_comment(const TagLib::ByteVector& data) {
+    const auto number = [&data](unsigned long long at) -> unsigned long long {
+        return at + 4 <= data.size() ? data.toUInt(static_cast<unsigned int>(at), false)
+                                     : data.size() + 1ULL;
+    };
+    // The name of the program, the number of fields, and the fields.
+    unsigned long long end = 4 + number(0);
+    const unsigned long long fields = number(end);
+    end += 4;
+    for (unsigned long long i = 0; i < fields && end < data.size(); ++i) end += 4 + number(end);
+    return end;
+}
+
+inline bool is_zeros(const TagLib::ByteVector& data, unsigned long long from) {
+    return from >= data.size() ||
+           std::all_of(data.begin() + static_cast<std::ptrdiff_t>(from), data.end(),
+                       [](char byte) { return byte == 0; });
+}
+
+/** Where the content of a block ends, by the lengths in its \a data, if its type has these. */
+inline std::optional<unsigned long long> end_of_flac_content(int type,
+                                                             const TagLib::ByteVector& data) {
+    using Type = TagLib::FLAC::MetadataBlock;
+    if (type == Type::VorbisComment) return end_of_flac_comment(data);
+    if (type == Type::Picture) {
+        return end_of_flac_picture([&data](unsigned long long from, unsigned int count) {
+            return from + count <= data.size() ? data.mid(static_cast<unsigned int>(from), count)
+                                               : TagLib::ByteVector();
+        });
+    }
+    if (type == Type::Application && data.size() >= 12 && data.startsWith("riff")) {
+        return 12ULL + data.toUInt(8U, false);
+    }
+    return std::nullopt;
+}
+
+/**
+ * Whether an edit would drop what a wrong type or size in the header of \a block hides:
+ * something else than text in a comment, text in a picture block, or whole blocks behind the
+ * content of a picture or a RIFF chunk. A save keeps the bytes of all other blocks, but for
+ * iXML or bext without a RIFF chunk, which states no length, when that is edited.
+ */
+inline bool hides_flac_blocks(TagLib::File* file, const FlacBlock& block) {
+    using Type = TagLib::FLAC::MetadataBlock;
+    constexpr unsigned int kHeader = 4;
+    if (block.length > kMaxFlacBlock) return false;
+    const TagLib::ByteVector data = read_at(file, block.at, block.length);
+    const auto content = end_of_flac_content(block.type, data);
+    const unsigned long long size = data.size();
+    if (!content || *content == size) return false;
+    if (block.type == Type::VorbisComment) {
+        return *content > size || (size - *content >= kHeader && !is_zeros(data, *content));
+    }
+    // More than the size of a comment without a program or fields.
+    if (block.type == Type::Picture && size > 8 && end_of_flac_comment(data) == size) return true;
+    if (*content > size) return false;
+    unsigned long long end = *content;
+    while (end + kHeader <= size) {
+        const auto at = static_cast<unsigned int>(end);
+        const int type = static_cast<unsigned char>(data[static_cast<int>(at)]) & 0x7F;
+        if (type == Type::StreamInfo || type > Type::Picture) return false;
+        end += kHeader + data.toUInt(at + 1, 3U);
+    }
+    return end == size;
+}
+
 /**
  * Whether the header of a frame of the FLAC that \a info, its STREAMINFO block, describes
  * stands at \a at in \a bytes. A checksum of 8 bits alone is often right by chance.
@@ -490,12 +558,14 @@ private:
         return {block.type, id.isEmpty() ? block.data : id};
     }
 
-    /** The blocks of the file as it is stored, but for padding. */
+    /** The blocks of the file as it is stored, but for padding. Of that, what is not zeros is
+     *  kept: a damaged type or size can make padding of other blocks. */
     std::vector<Block> read_blocks(const std::vector<FlacBlock>& places) {
         std::vector<Block> blocks;
         for (const auto& [type, at, length] : places) {
-            if (type == Type::Padding) continue;
-            blocks.push_back({type, read_at(this, at, length)});
+            const TagLib::ByteVector data = read_at(this, at, length);
+            if (type == Type::Padding && is_zeros(data, 0)) continue;
+            blocks.push_back({type, data});
         }
         return blocks;
     }

@@ -230,6 +230,18 @@ for (const backend of ["wasi", "emscripten"] as const) {
         expect(left).toHaveLength(kept.length + 1);
       });
 
+      // A damaged type or size can make padding of other blocks.
+      it("keeps padding that is not all zeros", async () => {
+        const text: Block = [PADDING, SECOND[1]];
+        const left = await blocksAfter([text, FIRST, FRONT], (file) =>
+          file.tag().setTitle("New"),
+        );
+        expect(left.filter(([type]) => type === PADDING)).toStrictEqual([
+          text,
+          [PADDING, expect.anything()],
+        ]);
+      });
+
       // Other programs read a picture by its stated length, and find no next block behind it.
       it.each([
         ["more", TOO_LONG],

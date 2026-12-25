@@ -221,6 +221,74 @@ function flacEndingWith(last: FlacBlock, more: number, audio = flacAudio) {
 }
 const PADDING = { type: 1, data: Buffer.alloc(8192) };
 const APPLICATION = { type: 2, data: Buffer.from("abcdSome data") };
+/** Where the second frame stands in the audio. */
+const SECOND_FRAME = 4876;
+const number = (value: number, little = false) => {
+  const bytes = Buffer.alloc(4);
+  if (little) bytes.writeUInt32LE(value);
+  else bytes.writeUInt32BE(value);
+  return bytes;
+};
+const COMMENT = {
+  type: 4,
+  data: Buffer.concat([
+    number(1, true),
+    text("x"),
+    number(1, true),
+    number(9, true),
+    text("TITLE=Old"),
+  ]),
+};
+/** Without a catalog number, and with one track. */
+const CUE = {
+  type: 5,
+  data: Buffer.concat([
+    Buffer.alloc(395),
+    Buffer.from([1]),
+    Buffer.alloc(36, 1),
+  ]),
+};
+const chunk = Buffer.concat([
+  text("riffiXML"),
+  number(8, true),
+  text("<x></x> "),
+]);
+/** An ID3v1 tag, or an APE tag without fields. */
+const endTag = (name: string) =>
+  name === "TAG"
+    ? Buffer.concat([text(name), Buffer.alloc(125)])
+    : Buffer.concat([
+        text(name),
+        ...[2000, 32, 0, 0].map((value) => number(value, true)),
+        Buffer.alloc(8),
+      ]);
+/** A picture that states `size` of its 500 bytes. */
+const picture = (size: number) => ({
+  type: 6,
+  data: Buffer.concat([
+    number(3),
+    number(9),
+    text("image/png"),
+    ...[0, 1, 1, 24, 0, size].map((value) => number(value)),
+    Buffer.alloc(500, 0x55),
+  ]),
+});
+/** The FLAC with `first`, which takes in `second`, and padding. */
+function flacSwallowing(first: FlacBlock, second: FlacBlock) {
+  const header = number(second.data.length);
+  header[0] = second.type;
+  const data = Buffer.concat([first.data, header, second.data]);
+  return flacStarting({ type: first.type, data });
+}
+function flacStarting(...blocks: FlacBlock[]) {
+  const parts = [flacBlocks[0], ...blocks].map(({ type, data }) => {
+    const header = number(data.length);
+    header[0] = type;
+    return Buffer.concat([header, data]);
+  });
+  const last = Buffer.concat([number(0x81000064), Buffer.alloc(100)]);
+  return Buffer.concat([text("fLaC"), ...parts, last, flacAudio]);
+}
 /** Looks like the header of a frame, of a mono FLAC with 8 bits and 8 kHz. */
 const OTHER_FRAME = Buffer.from([0xff, 0xf8, 0xc4, 0x02, 0x00, 0x86]);
 DAMAGED.push(
@@ -234,6 +302,38 @@ DAMAGED.push(
     "flac",
     flacEndingWith(APPLICATION, 10),
   ],
+  ...(
+    [
+      ["padding up to the second frame", flacEndingWith(PADDING, SECOND_FRAME)],
+      [
+        "a picture that takes in the text",
+        flacSwallowing(picture(500), COMMENT),
+      ],
+      ["text that takes in a picture", flacSwallowing(COMMENT, picture(500))],
+      [
+        "stray bytes in front of the audio",
+        flacEndingWith(
+          PADDING,
+          0,
+          Buffer.concat([Buffer.alloc(10), flacAudio]),
+        ),
+      ],
+      ["text marked as a picture", flacStarting({ ...COMMENT, type: 6 })],
+      ["a picture marked as text", flacStarting({ ...picture(500), type: 4 })],
+      [
+        "a cue sheet marked as text",
+        flacStarting({ ...CUE, type: 4 }, COMMENT),
+      ],
+      [
+        "a RIFF chunk that takes in the text",
+        flacSwallowing({ type: 2, data: chunk }, COMMENT),
+      ],
+    ] as [string, Buffer][]
+  ).map(([name, file]): [string, string, Buffer] => [
+    `a FLAC with ${name}`,
+    "flac",
+    file,
+  ]),
 );
 
 /** Unusual files that are right, or where nothing shows that they are not. */
@@ -268,6 +368,44 @@ const INTACT: [string, string, Buffer, Buffer][] = [
       [
         "a FLAC with other bytes in its padding",
         flacEndingWith({ type: 1, data: Buffer.alloc(500, 0xff) }, 0),
+        flacAudio,
+      ],
+      [
+        "a FLAC cut out of another, which starts with a later frame",
+        flacEndingWith(PADDING, 0, flacAudio.subarray(SECOND_FRAME)),
+        flacAudio.subarray(SECOND_FRAME),
+      ],
+      [
+        "a FLAC with a picture that states less than it holds",
+        flacStarting(COMMENT, picture(400)),
+        flacAudio,
+      ],
+      [
+        "a FLAC cut out of another, with a cover that holds what looks like a frame",
+        flacEndingWith(
+          {
+            type: 6,
+            data: Buffer.concat([
+              picture(500).data.subarray(0, -100),
+              flacAudio.subarray(0, 100),
+            ]),
+          },
+          0,
+          flacAudio.subarray(SECOND_FRAME),
+        ),
+        flacAudio.subarray(SECOND_FRAME),
+      ],
+      ...["TAG", "APETAGEX"].map((tag): [string, Buffer, Buffer] => [
+        `a FLAC without audio that ends with ${tag}`,
+        flacEndingWith(PADDING, 0, endTag(tag)),
+        endTag(tag),
+      ]),
+      [
+        "a FLAC with zeros behind its text",
+        flacStarting({
+          type: 4,
+          data: Buffer.concat([COMMENT.data, Buffer.alloc(100)]),
+        }),
         flacAudio,
       ],
       [

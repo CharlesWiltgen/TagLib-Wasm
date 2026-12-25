@@ -194,18 +194,34 @@ inline bool id3v2_out_of_bounds(TagLib::File* file) {
 }
 
 /**
- * Whether the last metadata block of a FLAC states a size that takes in audio: no frame
- * stands behind it, and one stands in it. Players look for the first frame. Or whether the
- * end of the blocks is unclear (flac_chain).
+ * Whether the last metadata block of a FLAC states a size that takes in audio: the first
+ * frame does not stand behind it, and one stands in it. Players look for the first frame. Or
+ * whether something else than audio is behind it, a block hides others, or the end of the
+ * blocks is unclear (flac_chain).
  */
 inline bool flac_block_takes_audio(TagLib::File* file) {
     const auto [blocks, isUnclear] = flac_chain(file);
     if (isUnclear) return true;
     if (blocks.empty()) return false;
+    if (std::any_of(blocks.begin(), blocks.end(), [file](const FlacBlock& block) {
+            return hides_flac_blocks(file, block);
+        })) {
+        return true;
+    }
     const FlacBlock& last = blocks.back();
     const ByteVector bytes = read_at(file, last.at, last.length + kFlacFrameHeader);
+    // The audio starts elsewhere where no frame starts, not even a damaged one. A FLAC without
+    // audio can have a tag there.
+    const ByteVector behind = bytes.mid(last.length);
+    if (behind.size() >= 2 && !behind.startsWith("TAG") && !behind.startsWith("APETAGEX") &&
+        (behind[0] != '\xFF' || (behind[1] & 0xFE) != 0xF8)) {
+        return true;
+    }
+    // Bytes of an image can look like a frame.
+    if (end_of_flac_content(last.type, bytes.mid(0, last.length)) == last.length) return false;
     const ByteVector info = flac_stream_info(file, blocks);
-    if (is_flac_frame(bytes, last.length, info)) return false;
+    // A later frame, with a number other than 0, can stand behind a size that takes in others.
+    if (is_flac_frame(bytes, last.length, info) && bytes[last.length + 4] == 0) return false;
     for (int at = bytes.find('\xFF'); at >= 0 && static_cast<unsigned int>(at) < last.length;
          at = bytes.find('\xFF', static_cast<unsigned int>(at) + 1)) {
         if (is_flac_frame(bytes, static_cast<unsigned int>(at), info)) return true;

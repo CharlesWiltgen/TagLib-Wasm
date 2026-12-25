@@ -92,8 +92,10 @@ other parts of the file, the save throws `SAVE_REFUSED` and leaves the file as i
 - ID3v2 in front of the audio (MP3, FLAC, TTA): behind the tag's own frames and padding, but
   inside its stated size, MPEG or AAC frames, the start of another audio file or the first
   part of another ID3v2 tag are found.
-- FLAC: a FLAC frame with a correct checksum is inside the last metadata block, and none is
-  behind it.
+- FLAC: a FLAC frame with a correct checksum is inside the last metadata block, and the first
+  one is not behind it. Or neither a frame nor a tag is behind it. Or a comment block holds
+  something else than text, or a picture block or RIFF chunk holds text or other blocks. A
+  save would delete what is hidden that way. Padding that is not all zeros is kept.
 - WMA: the header does not end where the audio begins.
 - MP4: the tags or a free part beside them end behind the part around them, or the `moov`
   takes in audio.
@@ -964,7 +966,7 @@ edit of the title deleted all of these. It also emptied a picture description th
 UTF-8, and cut an image to the length that it states.
 
 **TagLib-Wasm.** A block that the edit does not concern keeps its bytes, whatever its type.
-Only padding changes. A picture that states more or less than its block holds goes behind
+Only padding of zeros changes. A picture that states more or less than its block holds goes behind
 the padding, as the last block: `metaflac` and mutagen cannot open a file that has another
 block behind such a picture. `flac -t` reports an error for such a file, before and after
 the edit. An edit of a text field concerns the first Vorbis comment. A second one stays in the
@@ -978,7 +980,7 @@ that cannot be read. `addPicture()` keeps them. In the same way, setting or remo
 `clearTags()` removes the text, pictures and broadcast data of a FLAC, also in blocks that
 are not shown, such as a second Vorbis comment. It leaves the fields that describe the audio
 and the blocks of other kinds: the seek table, the cue sheet and what other programs keep in
-blocks of their own.
+blocks of their own, or in padding.
 
 **Tests.** `tests/flac-blocks.test.ts`.
 
