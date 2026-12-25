@@ -19,6 +19,21 @@ const TEST_FILES_DIR = join(process.cwd(), "tests/test-files");
 
 afterAll(cleanupTempFiles);
 
+// The MPEG frames between the ID3v2 tag and any ID3v1 trailer. Duration is
+// no proxy for them: the fixture's Xing header fixes it whatever the length.
+function audioPayload(bytes: Uint8Array): { length: number; sha256: string } {
+  const tagEnd =
+    10 + ((bytes[6] << 21) | (bytes[7] << 14) | (bytes[8] << 7) | bytes[9]);
+  const v1 = bytes.length - 128;
+  const hasV1 =
+    bytes[v1] === 0x54 && bytes[v1 + 1] === 0x41 && bytes[v1 + 2] === 0x47;
+  const payload = bytes.subarray(tagEnd, hasV1 ? v1 : bytes.length);
+  return {
+    length: payload.length,
+    sha256: createHash("sha256").update(payload).digest("hex"),
+  };
+}
+
 /**
  * The fixture's audio carrying an ID3v2.3 tag of `frameCount` TXXX frames, each
  * `payloadSize` bytes, so the tag overruns any header window smaller than their
@@ -162,22 +177,25 @@ describe("Partial Loading", () => {
     const filePath = join(TEST_FILES_DIR, "mp3/kiss-snippet.mp3");
     const outputPath = await createTempFile(".mp3");
 
-    const originalData = new Uint8Array(await readFile(filePath));
-    const originalSize = originalData.byteLength;
-
-    const file = await taglib.open(filePath, { partial: true });
+    // Windows smaller than the file: with the defaults it is loaded whole.
+    const file = await taglib.open(filePath, {
+      partial: true,
+      maxHeaderSize: 10 * 1024,
+      maxFooterSize: 5 * 1024,
+    });
+    expectThrows(() => file.save(), "SAVE_REFUSED");
     file.tag().setTitle("Size Test");
     await file.saveToFile(outputPath);
     file.dispose();
 
-    const savedData = new Uint8Array(await readFile(outputPath));
-    const savedSize = savedData.byteLength;
-
-    const sizeDiff = Math.abs(savedSize - originalSize);
-    expect(
-      sizeDiff < 10240,
-      `File size changed too much: ${sizeDiff} bytes`,
-    ).toBeTruthy();
+    const saved = new Uint8Array(await readFile(outputPath));
+    const reopened = await taglib.open(saved, { partial: false });
+    const title = reopened.tag().title;
+    reopened.dispose();
+    expect({ title, audio: audioPayload(saved) }).toStrictEqual({
+      title: "Size Test",
+      audio: audioPayload(new Uint8Array(await readFile(filePath))),
+    });
 
     await rm(outputPath);
   });
@@ -479,21 +497,6 @@ describe("a spliced partial image never escapes as the file", () => {
     out.set(mp3.subarray(0, tagEnd), 0);
     for (let i = 0; i < copies; i++) out.set(audio, tagEnd + i * audio.length);
     return out;
-  }
-
-  // The MPEG frames between the ID3v2 tag and any ID3v1 trailer. Duration is
-  // no proxy for them: the fixture's Xing header fixes it whatever the length.
-  function audioPayload(bytes: Uint8Array): { length: number; sha256: string } {
-    const tagEnd =
-      10 + ((bytes[6] << 21) | (bytes[7] << 14) | (bytes[8] << 7) | bytes[9]);
-    const v1 = bytes.length - 128;
-    const hasV1 =
-      bytes[v1] === 0x54 && bytes[v1 + 1] === 0x41 && bytes[v1 + 2] === 0x47;
-    const payload = bytes.subarray(tagEnd, hasV1 ? v1 : bytes.length);
-    return {
-      length: payload.length,
-      sha256: createHash("sha256").update(payload).digest("hex"),
-    };
   }
 
   for (const backend of BACKENDS) {

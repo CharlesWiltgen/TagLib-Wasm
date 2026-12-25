@@ -8,7 +8,7 @@
 
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { readFile, rm, writeFile } from "node:fs/promises";
-import { cpuTime, expectDefined } from "./_assert-helpers.ts";
+import { cpuTime, expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { cleanupTempFiles, createTempFile } from "./test-utils.ts";
 import { TagLib } from "../src/taglib.ts";
 import type { AudioFile } from "../src/taglib.ts";
@@ -264,23 +264,25 @@ describe("Simple API", () => {
   });
 
   it("Tag Writing", async () => {
-    const modifiedBuffer = (
-      await applyTags(TEST_FILES.mp3, {
-        title: "Simple API Test",
-        artist: "Test Suite",
-        album: "Test Album",
-        year: 2024,
-        track: 5,
-        genre: "Electronic",
-        comment: "Modified by Simple API",
-      })
-    ).bytes;
+    const tags = {
+      title: "Simple API Test",
+      artist: "Test Suite",
+      album: "Test Album",
+      year: 2024,
+      track: 5,
+      genre: "Electronic",
+      comment: "Modified by Simple API",
+    };
+    const { bytes } = await applyTags(TEST_FILES.mp3, tags);
 
-    expect(
-      modifiedBuffer.length > 0,
-      "Modified buffer should have content",
-    ).toBeTruthy();
-    expect(modifiedBuffer.length > 0, "Should return a buffer").toBeTruthy();
+    expect(await readTags(bytes)).toMatchObject({
+      ...tags,
+      title: [tags.title],
+      artist: [tags.artist],
+      album: [tags.album],
+      genre: [tags.genre],
+      comment: [tags.comment],
+    });
   });
 
   it("Audio Properties", async () => {
@@ -327,42 +329,22 @@ describe("Error Handling", () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const invalidData = new Uint8Array([0, 1, 2, 3, 4, 5]);
 
-    try {
-      const file = await taglib.open(invalidData.buffer);
-      expect(file.isValid(), "Invalid data should not be valid").toStrictEqual(
-        false,
-      );
-      file.dispose();
-    } catch (error) {
-      if (!(error instanceof Error)) {
-        throw new Error("Should throw Error for invalid data");
-      }
-      expect(
-        error.message.includes("Not an audio file"),
-        "Error should indicate load failure",
-      ).toBeTruthy();
-    }
+    await expectRejects(
+      taglib.open(invalidData.buffer),
+      "INVALID_FORMAT",
+      "Not an audio file",
+    );
   });
 
   it("Empty Buffer", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
     const emptyData = new Uint8Array(0);
 
-    try {
-      const file = await taglib.open(emptyData.buffer);
-      expect(file.isValid(), "Empty buffer should not be valid").toStrictEqual(
-        false,
-      );
-      file.dispose();
-    } catch (error) {
-      if (!(error instanceof Error)) {
-        throw new Error("Should throw Error for empty buffer");
-      }
-      expect(
-        error.message.includes("Not an audio file"),
-        "Error should indicate load failure",
-      ).toBeTruthy();
-    }
+    await expectRejects(
+      taglib.open(emptyData.buffer),
+      "INVALID_FORMAT",
+      "Not an audio file",
+    );
   });
 });
 
@@ -539,9 +521,12 @@ describe("Integration", () => {
       artist: "Test Suite",
       year: 2024,
     };
-    const modifiedBuffer = (await applyTags(TEST_FILES.mp3, newTags)).bytes;
-
-    expect(modifiedBuffer.length > 0, "Should return a buffer").toBeTruthy();
+    const { bytes } = await applyTags(TEST_FILES.mp3, newTags);
+    expect(await readTags(bytes)).toMatchObject({
+      title: [newTags.title],
+      artist: [newTags.artist],
+      year: newTags.year,
+    });
   });
 
   it("All Formats", async () => {
@@ -555,19 +540,9 @@ describe("Integration", () => {
       const props = await readProperties(path);
       expect(props.duration > 0, `${format} should have duration`).toBeTruthy();
 
-      try {
-        const modified = (
-          await applyTags(path, {
-            title: `${format} Test`,
-          })
-        ).bytes;
-        expect(
-          modified.length > 0,
-          `${format} should support writing`,
-        ).toBeTruthy();
-      } catch {
-        console.log(`Note: ${format} might not support tag writing`);
-      }
+      const title = `${format} Test`;
+      const { bytes } = await applyTags(path, { title });
+      expect((await readTags(bytes)).title, format).toStrictEqual([title]);
     }
   });
 

@@ -4,6 +4,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile, stat } from "node:fs/promises";
+import { expectThrows } from "./_assert-helpers.ts";
 import { TagLib } from "../src/index.ts";
 import { TEST_FILES } from "./test-utils.ts";
 import { cppOf } from "./wasi-test-helpers.ts";
@@ -81,14 +82,7 @@ describe("Memory Management", () => {
 
     audioFile.dispose();
 
-    try {
-      audioFile.tag();
-    } catch (e) {
-      console.log(
-        "Expected error after dispose:",
-        e instanceof Error ? e.message : String(e),
-      );
-    }
+    expectThrows(() => audioFile.tag(), "HANDLE_DISPOSED");
   });
 
   it("memory usage scales with file size", async () => {

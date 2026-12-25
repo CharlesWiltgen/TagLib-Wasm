@@ -87,26 +87,27 @@ forEachBackend("Unicode Comprehensive", (adapter: BackendAdapter) => {
     expectDefined(modified, "write returned null for special unicode");
 
     const tags = await adapter.readTags(modified, "flac");
-    expectDefined(tags.title, "should handle zero-width joiners");
-    expectDefined(tags.artist, "should handle combining marks");
+    expect([tags.title, tags.artist]).toStrictEqual([
+      zwjTitle,
+      combiningArtist,
+    ]);
   });
 
-  it("should handle very long emoji strings (64KB+)", async () => {
-    const longString = "🎵".repeat(32768);
+  it("should store very long emoji strings (64KB+) whole", async () => {
+    const comment = "🎵".repeat(32768);
+    const title = comment.substring(0, 1000);
+    const modified = await adapter.writeTags(
+      flacBuffer,
+      { title, comment },
+      "flac",
+    );
+    expectDefined(modified);
 
-    try {
-      const modified = await adapter.writeTags(
-        flacBuffer,
-        { title: longString.substring(0, 1000), comment: longString },
-        "flac",
-      );
-
-      if (modified) {
-        const tags = await adapter.readTags(modified, "flac");
-        expectDefined(tags.title, "should preserve start of long title");
-      }
-    } catch {
-      // Format limitations may reject very long strings — acceptable
-    }
+    const tags = await adapter.readTags(modified, "flac");
+    // Not toStrictEqual: a failure would print 128 KB of emoji.
+    expect([tags.title === title, tags.comment === comment]).toStrictEqual([
+      true,
+      true,
+    ]);
   });
 });

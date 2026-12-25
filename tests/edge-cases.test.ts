@@ -8,14 +8,12 @@ import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
 import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
-import type { AudioFile } from "../src/taglib.ts";
 import type { AudioFileInput } from "../src/types.ts";
 import {
   readProperties,
   readTags,
   setBufferMode,
 } from "../src/simple/index.ts";
-import { isTagLibError } from "../src/errors.ts";
 import { TEST_FILES } from "./test-utils.ts";
 
 // Force Emscripten backend for Simple API calls
@@ -283,41 +281,17 @@ describe("EdgeCases", () => {
       10,
     );
 
-    // File might open but properties could be invalid
-    let fileOpened = false;
-    try {
-      const file = await taglib.open(corruptedMP3.buffer);
-      fileOpened = true;
-      const props = file.audioProperties();
-
-      // If we get here, properties should at least be safe values
-      expectDefined(props, "Properties should not be undefined");
-      expect(
-        Number.isFinite(props.duration),
-        "Should not return NaN duration",
-      ).toBeTruthy();
-      expect(
-        Number.isFinite(props.bitrate),
-        "Should not return NaN bitrate",
-      ).toBeTruthy();
-      expect(
-        props.duration >= 0,
-        "Duration should not be negative",
-      ).toBeTruthy();
-      expect(props.bitrate >= 0, "Bitrate should not be negative").toBeTruthy();
-
-      file.dispose();
-    } catch (error) {
-      // Either opening failed or properties failed - both are acceptable
-      expect(
-        isTagLibError(error, "INVALID_FORMAT"),
-        "Should throw an error for corrupted data",
-      ).toBeTruthy();
-    }
-
-    // The test passes if either:
-    // 1. An error was thrown (corrupted data rejected)
-    // 2. File opened but returned safe property values
+    // The tag shows that it is an MP3, and there is no audio to measure.
+    const file = await taglib.open(corruptedMP3.buffer);
+    const props = file.audioProperties();
+    file.dispose();
+    expect(props).toMatchObject({
+      durationMs: 0,
+      bitrate: 0,
+      sampleRate: 0,
+      channels: 0,
+      codec: "MP3",
+    });
   });
 
   // ===========================================================================
@@ -348,21 +322,11 @@ describe("EdgeCases", () => {
     it(`Degenerate input: dispose() does not trap [${backend}]`, async () => {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
 
-      // Either outcome is acceptable — reject it, or open it and dispose
-      // cleanly. What must NEVER happen is an uncatchable trap, which shows up
-      // here as the whole test dying rather than as a caught error.
-      let opened: AudioFile | undefined;
-      try {
-        opened = await taglib.open(DEGENERATE_MP3);
-      } catch (error) {
-        expect(
-          error instanceof Error,
-          "a rejection must be a catchable Error",
-        ).toBeTruthy();
-        return;
-      }
-      opened.properties();
-      opened.dispose();
+      // A trap in dispose() shows as an error that is not a TagLibError.
+      const file = await taglib.open(DEGENERATE_MP3);
+      const properties = file.properties();
+      file.dispose();
+      expect(properties).toStrictEqual({});
     });
   }
 });

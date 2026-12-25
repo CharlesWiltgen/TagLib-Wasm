@@ -6,6 +6,7 @@
  */
 
 import { afterAll, beforeAll, expect, it } from "vite-plus/test";
+import { expectDefined, expectRejects } from "./_assert-helpers.ts";
 import {
   type BackendAdapter,
   forEachBackend,
@@ -21,25 +22,25 @@ forEachBackend("Input Validation", (adapter: BackendAdapter) => {
     await adapter.dispose();
   });
 
+  const rejected = (bytes: Uint8Array) =>
+    expectRejects(adapter.readTags(bytes, "mp3"), "INVALID_FORMAT");
+
+  const NO_TAGS = {
+    title: "",
+    artist: "",
+    album: "",
+    genre: "",
+    comment: "",
+    year: 0,
+    track: 0,
+  };
+
   it("should reject empty buffer (0 bytes)", async () => {
-    let threw = false;
-    try {
-      await adapter.readTags(new Uint8Array(0), "mp3");
-    } catch {
-      threw = true;
-    }
-    expect(threw, "empty buffer should throw").toStrictEqual(true);
+    await rejected(new Uint8Array(0));
   });
 
   it("should reject tiny buffer (< 128 bytes)", async () => {
-    const tiny = new Uint8Array(64);
-    let threw = false;
-    try {
-      await adapter.readTags(tiny, "mp3");
-    } catch {
-      threw = true;
-    }
-    expect(threw, "tiny buffer should throw").toStrictEqual(true);
+    await rejected(new Uint8Array(64));
   });
 
   it("should reject non-audio bytes (not audio)", async () => {
@@ -48,83 +49,39 @@ forEachBackend("Input Validation", (adapter: BackendAdapter) => {
     // legitimately open, which made this assertion flaky.
     const notAudio = new Uint8Array(1024);
     notAudio.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    let threw = false;
-    try {
-      await adapter.readTags(notAudio, "mp3");
-    } catch {
-      threw = true;
-    }
-    expect(threw, "non-audio bytes should throw").toStrictEqual(true);
+    await rejected(notAudio);
   });
 
-  it("should reject truncated file", async () => {
+  it("should read the whole frames of a file cut off inside its tag", async () => {
     const full = await readFixture("mp3");
-    // Truncate to just the first 256 bytes (has header but missing body)
-    const truncated = full.slice(0, 256);
-    let threw = false;
-    try {
-      await adapter.readTags(truncated, "mp3");
-    } catch {
-      threw = true;
-    }
-    // Some backends may parse partial tags, others throw
-    // Either behavior is acceptable — the key is no crash
-    expect(typeof threw).toStrictEqual("boolean");
+    // The tag is 359 bytes long, and the title is behind the cut.
+    expect(await adapter.readTags(full.slice(0, 256), "mp3")).toStrictEqual({
+      ...NO_TAGS,
+      artist: "Prince",
+      genre: "R&B",
+      track: 10,
+    });
   });
 
-  it("should handle large tag strings without crash", async () => {
-    const buffer = await readFixture("flac");
-    const longTitle = "A".repeat(10_000);
-    let threw = false;
-    try {
-      const modified = await adapter.writeTags(
-        buffer,
-        { title: longTitle },
-        "flac",
-      );
-      if (modified) {
-        const tags = await adapter.readTags(modified, "flac");
-        expect(tags.title).toStrictEqual(longTitle);
-      }
-    } catch {
-      threw = true;
-    }
-    // Should not crash, may or may not succeed
-    expect(typeof threw).toStrictEqual("boolean");
+  it("should store a long title whole", async () => {
+    const title = "A".repeat(10_000);
+    const modified = await adapter.writeTags(
+      await readFixture("flac"),
+      { title },
+      "flac",
+    );
+    expectDefined(modified);
+    expect((await adapter.readTags(modified, "flac")).title).toBe(title);
   });
 
   it("should handle buffer with all zeros", async () => {
-    const zeros = new Uint8Array(4096);
-    let threw = false;
-    try {
-      await adapter.readTags(zeros, "mp3");
-    } catch {
-      threw = true;
-    }
-    expect(threw, "all-zero buffer should throw").toStrictEqual(true);
+    await rejected(new Uint8Array(4096));
   });
 
-  it("should handle buffer with valid magic but corrupt body", async () => {
-    // ID3v2 header magic: "ID3" followed by garbage
+  it("should read no tags from an ID3v2 tag of zeros without audio", async () => {
     const corrupt = new Uint8Array(512);
-    corrupt[0] = 0x49; // 'I'
-    corrupt[1] = 0x44; // 'D'
-    corrupt[2] = 0x33; // '3'
-    corrupt[3] = 0x04; // version
-    corrupt[4] = 0x00; // flags
-    // Size bytes (syncsafe) claiming a very small tag
-    corrupt[5] = 0x00;
-    corrupt[6] = 0x00;
-    corrupt[7] = 0x00;
-    corrupt[8] = 0x10;
-    // Rest is garbage
-    let threw = false;
-    try {
-      await adapter.readTags(corrupt, "mp3");
-    } catch {
-      threw = true;
-    }
-    // Should not crash — either returns empty tags or throws
-    expect(typeof threw).toStrictEqual("boolean");
+    // "ID3", version 4, no flags, and a size of 16 bytes.
+    corrupt.set([0x49, 0x44, 0x33, 4, 0, 0, 0, 0, 0, 0x10]);
+    expect(await adapter.readTags(corrupt, "mp3")).toStrictEqual(NO_TAGS);
   });
 });

@@ -126,15 +126,14 @@ describe("Error Handling", () => {
   it("error type guards work correctly", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
 
-    try {
-      await taglib.open(new Uint8Array(50).buffer);
-    } catch (error) {
-      expect(isTagLibError(error)).toStrictEqual(true);
-      expect(isTagLibError(error, "UNSUPPORTED_OPERATION")).toBe(false);
-      expect(
-        isTagLibError(error, "INVALID_FORMAT") && error.details,
-      ).toStrictEqual({ bufferSize: 50 });
-    }
+    const error: unknown = await taglib
+      .open(new Uint8Array(50).buffer)
+      .catch((thrown: unknown) => thrown);
+    expect([
+      isTagLibError(error),
+      isTagLibError(error, "UNSUPPORTED_OPERATION"),
+      isTagLibError(error, "INVALID_FORMAT") && error.details,
+    ]).toStrictEqual([true, false, { bufferSize: 50 }]);
   });
 
   it("metadata errors include field context", async () => {
@@ -194,18 +193,13 @@ describe("Error Handling", () => {
   it("error codes enable programmatic error handling", async () => {
     const taglib = await TagLib.initialize({ forceWasmType: "emscripten" });
 
-    try {
-      await taglib.open(new Uint8Array(10).buffer);
-    } catch (error) {
-      if (isTagLibError(error)) {
-        switch (error.code) {
-          case "INVALID_FORMAT":
-            expect(error.code).toStrictEqual("INVALID_FORMAT");
-            break;
-          default:
-            throw new Error("Unexpected error code");
-        }
-      }
-    }
+    const { code, details } = await expectRejects(
+      taglib.open(new Uint8Array(10).buffer),
+      "INVALID_FORMAT",
+    );
+    expect({ code, details }).toStrictEqual({
+      code: "INVALID_FORMAT",
+      details: { bufferSize: 10 },
+    });
   });
 });
