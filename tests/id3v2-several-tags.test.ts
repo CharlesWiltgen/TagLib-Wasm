@@ -2032,6 +2032,91 @@ describe("a file that starts with several ID3v2 tags", () => {
       }
     });
 
+    // Each tag had a limit of its own: such a file of 1 MB took 3 GB to open, and an
+    // edit wrote the frames unpacked or failed.
+    it(`[${backend}] the frames of all tags unpack within one limit`, async () => {
+      const tl = await init();
+      const size = 60 * 1024 * 1024;
+      const packed = [1, 2, 3, 4, 5].map((fill) => {
+        const content = new Uint8Array(size).fill(fill);
+        content.set(enc.encode(`o${fill}\0`));
+        const body = cat(syncsafe(size), deflateSync(content));
+        return cat(
+          enc.encode("PRIV"),
+          syncsafe(body.length),
+          Uint8Array.of(0, 0x09),
+          body,
+        );
+      });
+      const source = cat(
+        id3v2([text("TIT2", "T")]),
+        ...packed.map((frame) =>
+          cat(
+            enc.encode("ID3"),
+            Uint8Array.of(4, 0, 0),
+            syncsafe(frame.length),
+            frame,
+          ),
+        ),
+        await audioOf("mp3"),
+      );
+      const saved = Buffer.from(
+        await edited(tl, source, (file) => file.setProperty("title", "New")),
+      );
+      expect([
+        saved.length < source.length + 10_000,
+        packed.map((frame) => saved.includes(Buffer.from(frame))),
+      ]).toStrictEqual([true, packed.map(() => true)]);
+    });
+
+    it(`[${backend}] what the first tag unpacks to counts for the others`, async () => {
+      const tl = await init();
+      const plain = (n: number) =>
+        Uint8Array.from([24, 16, 8, 0].map((shift) => (n >> shift) & 0xff));
+      const tagOf = (
+        version: 3 | 4,
+        megabytes: number,
+        hasExtended = false,
+      ) => {
+        const sizeOf = version === 3 ? plain : syncsafe;
+        const size = megabytes * 1024 * 1024;
+        const owner = enc.encode(`${megabytes}\0`);
+        const content = cat(owner, new Uint8Array(size - owner.length));
+        const packed = cat(sizeOf(size), deflateSync(content));
+        const body = cat(
+          hasExtended ? cat(plain(6), new Uint8Array(6)) : new Uint8Array(),
+          enc.encode("PRIV"),
+          sizeOf(packed.length),
+          Uint8Array.of(0, version === 3 ? 0x80 : 0x09),
+          packed,
+        );
+        return cat(
+          enc.encode("ID3"),
+          Uint8Array.of(version, 0, hasExtended ? 0x40 : 0),
+          syncsafe(body.length),
+          body,
+        );
+      };
+      const unpacked = async (...tags: Uint8Array[]) => {
+        const file = await tl.open(cat(...tags, await audioOf("mp3")));
+        try {
+          return file
+            .getId3v2Frames("PRIV")
+            .map(({ data }) => data.length / 1024 / 1024)
+            .filter((megabytes) => megabytes >= 1);
+        } finally {
+          file.dispose();
+        }
+      };
+      expect([
+        await unpacked(tagOf(4, 40), tagOf(4, 10)),
+        await unpacked(tagOf(4, 60), tagOf(4, 10)),
+        // TagLib does not read a tag with this header whole, so it is read again.
+        await unpacked(tagOf(3, 40, true), tagOf(4, 10)),
+        await unpacked(tagOf(3, 60, true), tagOf(4, 10)),
+      ]).toStrictEqual([[40, 10], [60], [40, 10], [60]]);
+    });
+
     it(`[${backend}] an empty first tag hides and loses nothing`, async () => {
       const tl = await init();
       for (const format of FORMATS) {

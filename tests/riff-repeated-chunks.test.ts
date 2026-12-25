@@ -4,6 +4,7 @@
  * ID3v2 tags, and the last of two bext or iXML chunks; a save deleted the others. It deleted
  * iXML that is not UTF-8 as well (taglib-mfmy.164).
  */
+import { deflateSync } from "node:zlib";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { clearTags, setBufferMode } from "../src/simple/index.ts";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
@@ -128,6 +129,37 @@ describe.each(BACKENDS)("[%s] several chunks of one kind", (backend) => {
       expect(bodiesOf(saved, "data", "SSND")).toStrictEqual([
         START[format][1][1],
       ]);
+    });
+
+    it("the frames of all tags unpack within one limit", async () => {
+      const syncsafe = (n: number) =>
+        Buffer.from([21, 14, 7, 0].map((shift) => (n >> shift) & 0x7f));
+      const size = 60 * 1024 * 1024;
+      const packed = [1, 2, 3, 4, 5].map((fill) => {
+        const body = Buffer.concat([
+          syncsafe(size),
+          deflateSync(Buffer.alloc(size, fill).fill(`o${fill}\0`, 0, 3)),
+        ]);
+        return Buffer.concat([
+          latin1("PRIV"),
+          syncsafe(body.length),
+          Buffer.from([0, 9]),
+          body,
+        ]);
+      });
+      const source = file(
+        format,
+        ["ID3 ", FIRST],
+        ...packed.map((frame): Chunk => [
+          "ID3 ",
+          Buffer.concat([latin1("ID3\x04\0\0"), syncsafe(frame.length), frame]),
+        ]),
+      );
+      const saved = Buffer.from(await edited(source, setArtist));
+      expect([
+        saved.length < source.length + 10_000,
+        packed.map((frame) => saved.includes(frame)),
+      ]).toStrictEqual([true, packed.map(() => true)]);
     });
 
     it("shows a tag behind an empty one", async () => {

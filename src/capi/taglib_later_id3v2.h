@@ -115,6 +115,12 @@ struct LaterTags {
     std::vector<std::unique_ptr<ParsedId3v2Tag>> parsed;
     std::vector<PlainTag> plain;
 
+    /** The tags behind the one that \a file was opened with. */
+    explicit LaterTags(const TagLib::File* file) {
+        const auto* owner = dynamic_cast<const OwnsFrameFactory*>(file);
+        if (owner != nullptr) budget_ = owner->frameFactory.budget();
+    }
+
     /**
      * Read \a raw, the next whole tag. Returns how many of its bytes that covers; nothing
      * if it stays as it is: it cannot be read, or not \a partly, or is past the limits.
@@ -127,12 +133,15 @@ struct LaterTags {
         // Past the limits, every tag stays as it is.
         isFull_ = parsed.size() >= kMaxTags || frames_ > kMaxFrames;
         if (isFull_) return std::nullopt;
-        parsed.push_back(std::make_unique<ParsedId3v2Tag>(part));
+        parsed.push_back(std::make_unique<ParsedId3v2Tag>(part, budget_));
+        budget_ = parsed.back()->factory.budget();
         if (const auto form = plain_form(part)) plain.push_back(*form);
         return extent;
     }
 
 private:
+    /** What the frames may still inflate to: one limit for all tags of the file. */
+    unsigned int budget_ = kMaxInflated;
     unsigned int frames_ = 0;
     bool isFull_ = false;
 };
@@ -145,7 +154,7 @@ private:
 inline LaterTags read_later_tags(TagLib::File* file, const Tag* first,
                                  StackedId3v2Tags& stack) {
     using TagLib::ID3v2::Header;
-    LaterTags later;
+    LaterTags later(file);
     // A tag that was not read from the file has no size.
     if (first->header()->tagSize() == 0) return later;
     TagLib::offset_t location = 0;
@@ -498,6 +507,7 @@ inline ByteVector stored_frames(const Tag* tag, unsigned int version,
                 stored.emplace(frame_bytes(frame.get()), bytes);
                 continue;
             }
+            if (!plain_content(bytes, plain.version)) continue;
             // As TagLib writes it, but for what that would lose.
             Tag alone;
             alone.addFrame(factory.createFrame(bytes, &header));
@@ -749,7 +759,7 @@ inline std::optional<ByteVector> read_chunk(const ByteVector& data, unsigned int
 /** The tags in the chunks of a WAV or AIFF behind the first one. */
 inline LaterTags read_later_chunks(TagLib::RIFF::File& file, StackedId3v2Tags& stack) {
     using TagLib::ID3v2::Header;
-    LaterTags later;
+    LaterTags later(&file);
     RiffChunks::Chunks chunks = RiffChunks::id3v2_chunks(file);
     if (chunks.empty()) return later;
     const ByteVector& first = chunks.front().second;

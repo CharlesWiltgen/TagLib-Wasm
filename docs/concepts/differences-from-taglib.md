@@ -569,8 +569,8 @@ would not read or would write differently. A tag that changes version is written
 anew with the same contents, and its compressed frames uncompressed. So is a damaged
 one, up to the damage.
 
-The frames of one tag may unpack to 64 MB together, so that a small file cannot
-fill the memory. A frame that is damaged or too large to unpack is treated like an
+The frames of a file may unpack to 64 MB together, in all of its ID3v2 tags, so that
+a small file cannot fill the memory. A frame that is damaged or too large to unpack is treated like an
 encrypted one, [below](#id3v2-a-save-turns-encrypted-or-grouped-frames-into-ordinary-text).
 
 **Tests.** `tests/id3v2-unread-frames.test.ts`.

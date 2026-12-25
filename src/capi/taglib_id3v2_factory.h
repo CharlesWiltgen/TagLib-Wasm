@@ -269,8 +269,8 @@ inline TagLib::ByteVector without_discard_flag(const TagLib::ByteVector& data,
 }
 
 /**
- * The most that the frames of one tag may inflate to: what TagLib allows each
- * of them (id3v2frame.cpp). A small file could take gigabytes otherwise.
+ * The most that the frames of a file may inflate to, in all of its tags: what TagLib
+ * allows each of them (id3v2frame.cpp). A small file could take gigabytes otherwise.
  */
 inline constexpr unsigned int kMaxInflated = 64U * 1024U * 1024U;
 
@@ -337,9 +337,12 @@ public:
      * where that file's tag is. TagLib knows, for every container, and does not
      * say; it parses a tag right after reading it, so the stream stands at its
      * end (id3v2tag.cpp, Tag::read).
+     *
+     * The frames of a tag may inflate to \a limit.
      */
-    explicit Id3v2FrameFactory(TagLib::IOStream* stream = nullptr)
-        : stream_(stream) {}
+    explicit Id3v2FrameFactory(TagLib::IOStream* stream = nullptr,
+                               unsigned int limit = kMaxInflated)
+        : stream_(stream), limit_(limit), budget_(limit) {}
     ~Id3v2FrameFactory() = default;
 
     TagLib::ID3v2::Frame* createFrame(
@@ -366,6 +369,11 @@ public:
         mark_taken_in(tag->frameList("TDAT"), part(8) + part(5));
         mark_taken_in(tag->frameList("TIME"), part(11) + part(14));
     }
+
+    /** What is left of the limit on inflating, for the other tags of the file. */
+    unsigned int budget() const { return budget_; }
+    /** Take what \a other, which read the same tag again, has left. */
+    void take_budget(const Id3v2FrameFactory& other) { budget_ = other.budget_; }
 
     /** Where \a tag was read, when it was the last one read from the stream. */
     std::optional<Id3v2TagPlace> place_of(const TagLib::ID3v2::Tag* tag) const {
@@ -715,8 +723,8 @@ private:
     }
 
     void note_place(const TagLib::ID3v2::Header* header) const {
-        // Another tag. The limit on inflating is for the frames of one.
-        if (header != header_) budget_ = kMaxInflated;
+        // Another tag, or a second reading of the same one.
+        if (header != header_) budget_ = limit_;
         header_ = header;
         if (stream_ == nullptr) return;
         place_.size = header->tagSize();
@@ -730,8 +738,9 @@ private:
     /** How many chapters the frames being read are inside of. */
     static constexpr unsigned int kMaxDepth = 4;
     mutable unsigned int depth_ = 0;
+    unsigned int limit_;
     /** What the compressed frames of the tag being read may still inflate to. */
-    mutable unsigned int budget_ = kMaxInflated;
+    mutable unsigned int budget_;
 };
 
 }  // namespace taglib_wasm

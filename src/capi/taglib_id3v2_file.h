@@ -83,8 +83,10 @@ struct ParsedId3v2Tag {
     TagLib::ByteVectorStream stream;
     TagLib::MPEG::File file;
 
-    explicit ParsedId3v2Tag(const TagLib::ByteVector& raw)
-        : stream(id3v2_layout::readable_form(raw)),
+    /** \a limit is what the frames may inflate to. */
+    explicit ParsedId3v2Tag(const TagLib::ByteVector& raw,
+                            unsigned int limit = kMaxInflated)
+        : factory(nullptr, limit), stream(id3v2_layout::readable_form(raw)),
           file(&stream, false, TagLib::AudioProperties::Average,
                &factory) {
         restore_id3v23_text(&file);
@@ -119,6 +121,8 @@ inline void read_whole_id3v2_tag(TagLib::File* file) {
                 TagLib::ID3v2::Header::size() + place->size);
     if (id3v2_layout::taglib_reads_all(raw)) return;
     ParsedId3v2Tag parsed(raw);
+    // The file has a place for its tag, so it has a factory.
+    dynamic_cast<OwnsFrameFactory&>(*file).frameFactory.take_budget(parsed.factory);
     for (auto* frame : frames_of(tag)) tag->removeFrame(frame);
     for (auto* frame : frames_of(parsed.tag())) {
         parsed.tag()->removeFrame(frame, false);

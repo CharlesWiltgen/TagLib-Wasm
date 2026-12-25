@@ -209,8 +209,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
         outcome.status = LiveSaveStatus::Refused;
         outcome.message =
             "ID3v2 frame " + opaque +
-            " cannot be preserved (encrypted, grouped, damaged and "
-            "compressed, or from ID3v2.2 without a newer name). "
+            " cannot be preserved (encrypted, grouped, compressed and "
+            "damaged or too large, or from ID3v2.2 without a newer name). "
             "Remove it with removeId3v2Frames() or replace it before saving";
         return outcome;
     }
