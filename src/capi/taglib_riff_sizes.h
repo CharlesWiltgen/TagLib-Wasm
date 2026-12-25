@@ -276,6 +276,14 @@ private:
         return end <= length + kMaxLack ? std::optional(end) : std::nullopt;
     }
 
+    /** Whether the audio or an ID3v2 tag stands at \a at, of which the file can have less. */
+    static bool can_be_cut(TagLib::RIFF::File& file, Size at) {
+        file.seek(static_cast<TagLib::offset_t>(at));
+        const TagLib::ByteVector start = file.readBlock(11);
+        return start.startsWith(audio_name(file)) ||
+               ((start.startsWith("ID3 ") || start.startsWith("id3 ")) && start.mid(8) == "ID3");
+    }
+
     /** Whether a whole chunk stands at \a at, and the end of the file or another behind it. */
     static bool leads_on(TagLib::RIFF::File& file, Size at) {
         const auto end = chunk_end(file, at);
@@ -289,8 +297,8 @@ private:
     static Readings missed_chunk(TagLib::RIFF::File& file, unsigned int end) {
         for (unsigned int i = 0; i < end; i++) {
             const Size at = end_of(file, i);
-            if ((file.*&RiffChunks::chunkPadding)(i) == 0 || !chunk_end(file, at) ||
-                leads_on(file, at + 1)) {
+            if ((file.*&RiffChunks::chunkPadding)(i) == 0 ||
+                !(chunk_end(file, at) || can_be_cut(file, at)) || leads_on(file, at + 1)) {
                 continue;
             }
             // TagLib reads these four alone to tell whether the byte before them is padding.

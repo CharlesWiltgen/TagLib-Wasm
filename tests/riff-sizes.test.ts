@@ -232,6 +232,75 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expect(wrong).toStrictEqual([]);
     });
 
+    // Both can state more than the file still has.
+    it("keeps audio that is cut off", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const wrong: number[] = [];
+      for (let low = 0; low < 256; low++) {
+        const body = Buffer.concat([
+          text("WAVE"),
+          FORMAT,
+          oddChunk("LIST", ODD_CHUNKS.LIST, false),
+          text("data"),
+          u32(0x12c00 + low),
+          AUDIO,
+        ]);
+        const { bytes: saved } = await applyTags(
+          new Uint8Array(Buffer.concat([text("RIFF"), u32(body.length), body])),
+          { title: "New" },
+        );
+        const audio = chunksOf(saved, false).filter(
+          (chunk) => chunk.name === "data",
+        );
+        const isRight =
+          (await readTags(saved)).title?.[0] === "New" &&
+          audio.length === 1 &&
+          audio[0].body.equals(AUDIO);
+        if (!isRight) wrong.push(low);
+      }
+      expect(wrong).toStrictEqual([]);
+    });
+
+    // With the first byte of its size, "xdat" reads as "data" where TagLib looks.
+    it("does not take the end of another name for the audio", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const other = Buffer.alloc(97, 1);
+      const body = Buffer.concat([
+        text("WAVE"),
+        FORMAT,
+        oddChunk("junk", Buffer.alloc(1, 1), false),
+        oddChunk("xdat", other, false),
+        oddChunk("data", AUDIO, false),
+      ]);
+      const { bytes: saved } = await applyTags(
+        new Uint8Array(Buffer.concat([text("RIFF"), u32(body.length), body])),
+        { title: "New" },
+      );
+      const bodyOf = (name: string) =>
+        chunksOf(saved, false).find((chunk) => chunk.name === name)?.body;
+      expect([
+        bodyOf("xdat")?.equals(other),
+        bodyOf("data")?.equals(AUDIO),
+      ]).toStrictEqual([true, true]);
+    });
+
+    it("shows a tag that is cut off", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const tag = Buffer.from(ODD_CHUNKS["ID3 "]);
+      const padded = Buffer.concat([tag, Buffer.alloc(41)]);
+      padded[9] = padded.length - 10;
+      const body = Buffer.concat([
+        text("WAVE"),
+        FORMAT,
+        oddChunk("data", AUDIO, false),
+        oddChunk("id3 ", padded, false).subarray(0, -20),
+      ]);
+      const tags = await readTags(
+        new Uint8Array(Buffer.concat([text("RIFF"), u32(body.length), body])),
+      );
+      expect(tags.artist).toStrictEqual(["Artist"]);
+    });
+
     // TagLib took the first byte of its name for padding where the three behind it and the
     // first one of its size could be a name.
     it("keeps the chunk behind the audio, whatever its size", async () => {
