@@ -17,6 +17,7 @@ import {
 import { TagLib } from "../src/taglib.ts";
 import { readExtendedTag, writeTagUpdate } from "../src/utils/tag-mapping.ts";
 import type { PropertyMap, TagInput } from "../src/types.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";
 import { useSimpleBackend } from "./simple-backend.ts";
 
@@ -604,5 +605,93 @@ for (const backend of ["wasi", "emscripten"] as const) {
           { notStored: names, leftOut: [] },
         ]);
       }));
+  });
+}
+
+// Their text stands in fields of a fixed length and number, and a save cuts the rest.
+for (const backend of ["wasi", "emscripten"] as const) {
+  describe(`[${backend}] a tracker module names each value that it cuts`, () => {
+    const NAMES = ["test.mod", "test.s3m", "test.it", "test.xm"] as const;
+    /** The longest title and line, the lines there are, and the name it takes. */
+    const LIMITS = {
+      "test.mod": { title: 20, line: 22, lines: 31, takesTracker: false },
+      "test.s3m": { title: 27, line: 27, lines: 5, takesTracker: false },
+      "test.it": { title: 25, line: 25, lines: Infinity, takesTracker: false },
+      "test.xm": { title: 20, line: 22, lines: 133, takesTracker: true },
+    };
+    const withoutLastLines = (text = "") => text.replace(/\n+$/, "");
+    const open = async (data: Uint8Array) =>
+      (await TagLib.initialize({ forceWasmType: backend })).open(data.slice());
+
+    it.each(NAMES)("%s", async (name) => {
+      const { title, line, lines, takesTracker } = LIMITS[name];
+      const source = new Uint8Array(await readFile(taglibData(name)));
+      using original = await open(source);
+      const tracker = original.properties().TRACKERNAME?.[0] ?? "";
+      const manyLines = (count: number) =>
+        Array.from({ length: count }, (_, i) => `l${i}`).join("\n");
+      const most = Number.isFinite(lines) ? lines : 200;
+      const cases: [string, string, boolean, string?][] = [
+        ["title", "T".repeat(title), true],
+        ["title", "T".repeat(title + 1), false, "T".repeat(title)],
+        ["comment", "c".repeat(line), true],
+        ["comment", "c".repeat(line + 1), false, "c".repeat(line)],
+        ["comment", manyLines(most), true],
+        ...(most === lines
+          ? [
+              ["comment", manyLines(lines + 1), false, manyLines(lines)] as [
+                string,
+                string,
+                boolean,
+                string,
+              ],
+            ]
+          : []),
+        [
+          "TRACKERNAME",
+          "My Tracker",
+          takesTracker,
+          takesTracker ? "My Tracker" : tracker,
+        ],
+        [
+          "TRACKERNAME",
+          "N".repeat(21),
+          false,
+          takesTracker ? "N".repeat(20) : tracker,
+        ],
+      ];
+      const seen: unknown[] = [];
+      for (const [key, value] of cases) {
+        using file = await open(source);
+        const { notStored } = file.setProperties({ [key]: [value] });
+        file.save();
+        using saved = await open(file.getFileBuffer());
+        seen.push([
+          key,
+          value.length,
+          notStored,
+          withoutLastLines(saved.properties()[key]?.[0]),
+        ]);
+      }
+      expect(seen).toStrictEqual(
+        cases.map(([key, value, isWhole, held = value]) => [
+          key,
+          value.length,
+          isWhole ? [] : [key],
+          held,
+        ]),
+      );
+      using strict = await open(source);
+      expectThrows(
+        () =>
+          strict.setProperties(
+            { title: ["T".repeat(title + 1)] },
+            { strict: true },
+          ),
+        "PROPERTY_NOT_STORED",
+        "title",
+      );
+      expect(strict.properties()).toStrictEqual(original.properties());
+    });
   });
 }

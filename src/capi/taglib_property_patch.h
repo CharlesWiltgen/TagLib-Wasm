@@ -58,12 +58,16 @@
 #include <id3v1tag.h>
 #include <id3v2tag.h>
 #include <infotag.h>
+#include <itfile.h>
 #include <matroskatag.h>
 #include <mpcfile.h>
+#include <modfile.h>
 #include <modtag.h>
 #include <mpegfile.h>
+#include <s3mfile.h>
 #include <shortentag.h>
 #include <tag.h>
+#include <tbytevectorstream.h>
 #include <tagunion.h>
 #include <tfile.h>
 #include <tpropertymap.h>
@@ -73,6 +77,7 @@
 #include <urllinkframe.h>
 #include <wavfile.h>
 #include <wavpackfile.h>
+#include <xmfile.h>
 #include <xiphcomment.h>
 
 #include <algorithm>
@@ -717,11 +722,62 @@ inline Fit id3v2_fit(const TagLib::String& key, const TagLib::StringList& values
     return text_properties(&scratch).value(key) == readAs ? Fit::All : Fit::Part;
 }
 
+/** \a text without the empty lines at its end. */
+inline TagLib::String without_last_lines(TagLib::String text) {
+    while (!text.isEmpty() && text[text.size() - 1] == '\n') {
+        text = text.substr(0, text.size() - 1);
+    }
+    return text;
+}
+
 /**
- * How much of the value \a delta has for \a key fits in \a tag, by the same functions
- * that write it (apply_tag_delta).
+ * The same for a tracker module, a \a T, whose text goes into fields of a fixed length
+ * and number, such as the names of its instruments. Only a save cuts it, so a copy of
+ * \a file is saved and read again. \a shown is what the file has now.
  */
-inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
+template <typename T>
+Fit module_fit(TagLib::File* file, const TagLib::String& key,
+               const TagLib::StringList& values, const TagLib::StringList& shown) {
+    file->seek(0);
+    TagLib::ByteVectorStream copy(
+        file->readBlock(static_cast<size_t>(file->length())));
+    TagLib::PropertyMap one;
+    one[key] = values;
+    {
+        T edited(&copy, false);
+        edited.setProperties(one);
+        if (!edited.save()) return Fit::None;
+    }
+    copy.seek(0);
+    const TagLib::StringList held = T(&copy, false).properties().value(key);
+    if (held.isEmpty() || values.isEmpty()) return Fit::None;
+    const TagLib::String text = without_last_lines(held.front());
+    if (values.size() == 1 && text == without_last_lines(values.front())) return Fit::All;
+    const bool isUnchanged = !shown.isEmpty() && text == without_last_lines(shown.front());
+    return text.isEmpty() || isUnchanged ? Fit::None : Fit::Part;
+}
+
+/** module_fit() of a \a file with a Mod::Tag, by its class. */
+inline Fit module_fit_of(TagLib::File* file, const TagLib::String& key,
+                         const TagLib::StringList& values,
+                         const TagLib::StringList& shown) {
+    if (dynamic_cast<TagLib::S3M::File*>(file) != nullptr) {
+        return module_fit<TagLib::S3M::File>(file, key, values, shown);
+    }
+    if (dynamic_cast<TagLib::IT::File*>(file) != nullptr) {
+        return module_fit<TagLib::IT::File>(file, key, values, shown);
+    }
+    if (dynamic_cast<TagLib::XM::File*>(file) != nullptr) {
+        return module_fit<TagLib::XM::File>(file, key, values, shown);
+    }
+    return module_fit<TagLib::Mod::File>(file, key, values, shown);
+}
+
+/**
+ * How much of the value \a delta has for \a key fits in \a tag, one of \a file, by the
+ * same functions that write it (apply_tag_delta).
+ */
+inline Fit fit_of(TagLib::File* file, const TagLib::Tag* tag, const TagLib::String& key,
                   const TagLib::PropertyMap& delta, const TagLib::PropertyMap& current) {
     const TagLib::StringList values = delta.value(key);
     if (dynamic_cast<const TagLib::MP4::Tag*>(tag) != nullptr) {
@@ -760,7 +816,9 @@ inline Fit fit_of(const TagLib::Tag* tag, const TagLib::String& key,
     }
     if (dynamic_cast<const TagLib::Mod::Tag*>(tag) != nullptr) {
         if (!is_latin1(values)) return Fit::None;
-        return scratch_fit<TagLib::Mod::Tag>(key, values);
+        const Fit fit = scratch_fit<TagLib::Mod::Tag>(key, values);
+        return fit == Fit::None ? fit
+                                : module_fit_of(file, key, values, current.value(key));
     }
     if (dynamic_cast<const TagLib::Shorten::Tag*>(tag) != nullptr) {
         return scratch_fit<TagLib::Shorten::Tag>(key, values);
@@ -798,11 +856,12 @@ struct TagWrite {
         return property_read_detail::has_value(delta, key_of(field));
     }
 
-    /** How much of \a values, which it is given for \a field, the tag can hold. */
-    [[nodiscard]] Fit fit(const TagLib::String& field, const TagLib::StringList& values,
+    /** How much of \a values, which it is given for \a field, the tag of \a file can hold. */
+    [[nodiscard]] Fit fit(TagLib::File* file, const TagLib::String& field,
+                          const TagLib::StringList& values,
                           const TagLib::PropertyMap& current) const {
         const TagLib::String key = key_of(field);
-        const Fit whole = fit_of(tag, key, delta, current);
+        const Fit whole = fit_of(file, tag, key, delta, current);
         // The pair's total is one value, however many numbers stand there.
         if (key == field || whole == Fit::None) return whole;
         return values.size() == 1 ? Fit::All : Fit::Part;
@@ -820,12 +879,12 @@ inline int read_rank(const TagLib::File* file, const TagLib::Tag* tag) {
 }
 
 /**
- * Decide what each of \a writes, in the order of a read, does with the fields of \a
+ * Decide what each of \a writes to \a file, in the order of a read, does with the fields of \a
  * changed. A tag that can hold nothing of a new value loses the old one, which would
  * hide the new one or contradict it; when no tag can hold any of it, all stay as they
  * are. Returns the fields of which a read will not show the whole value.
  */
-inline TagLib::StringList settle_fits(std::vector<TagWrite>& writes,
+inline TagLib::StringList settle_fits(TagLib::File* file, std::vector<TagWrite>& writes,
                                       const TagLib::PropertyMap& changed,
                                       const TagLib::PropertyMap& current) {
     using namespace pair_totals_detail;
@@ -845,7 +904,7 @@ inline TagLib::StringList settle_fits(std::vector<TagWrite>& writes,
         std::vector<TagWrite*> refusing;
         for (auto& write : writes) {
             if (!write.gives(field)) continue;
-            const Fit fit = write.fit(field, values, current);
+            const Fit fit = write.fit(file, field, values, current);
             if (fit == Fit::None) refusing.push_back(&write);
             if (shown == Fit::None) shown = fit;
         }
@@ -929,7 +988,7 @@ inline PropertyOutcome apply_property_patch(TagLib::File* file,
         return read_rank(file, a.tag) < read_rank(file, b.tag);
     });
     PropertyOutcome outcome;
-    for (const auto& field : settle_fits(writes, edit.changed, dated)) {
+    for (const auto& field : settle_fits(file, writes, edit.changed, dated)) {
         if (!notStored.contains(field)) notStored.append(field);
     }
     for (const auto& field : notStored) {

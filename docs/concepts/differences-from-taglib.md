@@ -349,7 +349,9 @@ of two titles on a MOD file.
 
 It returns nothing for a value that it stores as another one: `Größe` on an MP4 file
 gets a garbled name, `COMMENT:foo` there is never written, and Japanese letters in a MOD
-title or in the web addresses of ID3v2 become others.
+title or in the web addresses of ID3v2 become others. MOD, S3M, IT and XM files have fields
+of a fixed length: a title over 20 to 27 characters and a long line of a comment are cut, and
+only XM stores `TRACKERNAME`.
 
 **TagLib-Wasm.** `setProperties()` returns, in `notStored`, the keys that no tag of the file holds in
 full. When none can hold any of the new value, the old one stays; otherwise as much is
@@ -435,11 +437,16 @@ does not know them may ignore the frame or show it as an extra field. A `TXXX`
 frame of one of these names is read this way only when the standard frame is
 missing or holds the shortened value; otherwise it is left alone.
 
+TagLib also writes the dates, credits and genres that it converts behind all other
+frames. A custom field for the same property then came first, and apps show the first
+value: `1999` with a custom `DATE` of `2003-05` read as 2003 after the save. Each converted
+frame now stands in the place of the one it is made from.
+
 Frames that are not text and do not exist in ID3v2.3 (`RVA2`, `EQU2`, `ASPI`,
 `SEEK`, `SIGN`) are still dropped.
 
 **Tests.** `tests/id3-save-options.test.ts` ("an ID3v2.3 save keeps text its own
-frames cannot hold").
+frames cannot hold" and "an ID3v2.3 save keeps the order of the values of").
 
 ### MP3: an ID3v2.3 save mixes older fields into the date
 
