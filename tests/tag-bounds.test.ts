@@ -1,6 +1,6 @@
 /**
  * @fileoverview A file whose tag states a wrong size or position, one that reaches into the
- * audio. Players play it all the same, as they find the audio another way. A save replaces
+ * audio, which is all still there: many players find it another way. A save replaces
  * as many bytes as the tag states, and deleted that audio or put the tag inside it
  * (taglib-mfmy.150). An MP4 whose last atom, the moov, states 0, "up to the end of the
  * file", is right as it is, and a save must keep it so (taglib-mfmy.149).

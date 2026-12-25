@@ -34,7 +34,9 @@ export const NATIVE_ERRORS: Readonly<Record<number, Raise>> = {
         ? "It is empty"
         : bufferSize === undefined
           ? "Its content fits no format, or is damaged"
-          : `Its ${bufferSize} bytes fit no format, or are damaged${isUnnamed ? ". Some damaged files open with their file name: pass { name, data }" : ""}`,
+          : isUnnamed
+            ? `Its ${bufferSize} bytes do not show which format they are. If you know the file's name, pass { name, data }`
+            : `Its ${bufferSize} bytes fit no format, or are damaged`,
       bufferSize === undefined ? {} : { bufferSize },
       context,
     ),
