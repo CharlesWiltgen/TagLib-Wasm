@@ -128,10 +128,24 @@ check_clean_working_tree() {
     fi
 }
 
+# Function to check that every commit since the last release was reviewed
+check_reviews() {
+    print_step "Checking that every commit was reviewed..."
+    if ! bash "$(dirname "${BASH_SOURCE[0]}")/check-reviewed.sh"; then
+        print_error "Not every commit was reviewed. Review them, then record it (see scripts/check-reviewed.sh)"
+        exit 1
+    fi
+}
+
 # Function to check if local is up to date with remote
 check_up_to_date() {
     print_step "Fetching latest changes from remote..."
     git fetch origin main
+    if ! git fetch --tags origin; then
+        print_error "Could not fetch the release tags"
+        print_warning "If a local tag differs from the one on GitHub, delete the local one"
+        exit 1
+    fi
 
     # Both split from their assignments (`local x=$(…)` masks the status), so a
     # failed `git rev-parse` aborts instead of silently comparing empty strings —
@@ -769,6 +783,7 @@ publish_release() {
     else
         print_step "Committing version changes..."
         git commit -m "chore: bump version to $version"
+        git notes --ref=reviews add -f -m "No review needed: version only" HEAD
         print_success "Version bump committed"
     fi
 
@@ -776,6 +791,9 @@ publish_release() {
     # Under branch protection the direct push is rejected; land the same commit
     # through a PR and continue from the merge.
     push_release_commit "$version"
+
+    # Again: a commit made since the first check is on main now.
+    check_reviews
 
     # Block until remote CI passes on this commit. Never tag an unvalidated commit.
     wait_for_remote_ci
@@ -807,6 +825,14 @@ publish_release() {
         dispatch_args+=(-f "notes=$notes")
     else
         print_warning "CHANGELOG has no '## $version' section — the release body falls back to a compare link"
+    fi
+
+    # The workflow builds what main is when it starts.
+    git fetch origin main
+    if [ "$(git rev-parse origin/main)" != "$(git rev-parse HEAD)" ]; then
+        print_error "main moved after its commits were checked; nothing was published"
+        print_warning "Pull, then re-run: pnpm run release -- $version"
+        exit 1
     fi
 
     print_step "Dispatching the publish workflow for $version..."
@@ -923,7 +949,7 @@ main() {
                 # Run every gate with the real commands, then stop before any
                 # version bump, commit, push, CI wait or dispatch. Skips exactly:
                 # check_main_branch, check_clean_working_tree, check_up_to_date,
-                # the version prompt, update_versions, the post-update test
+                # check_reviews, check_release_text, the version prompt, update_versions, the post-update test
                 # re-run, and publish_release.
                 DRY_RUN=1
                 ;;
@@ -980,6 +1006,7 @@ main() {
         check_main_branch
         check_clean_working_tree
         check_up_to_date
+        check_reviews
         check_release_text "$new_version"
     fi
 
@@ -994,7 +1021,7 @@ main() {
         run_tests
         verify_wasm_freshness
         run_preflight_checks
-        print_success "Dry run complete — all release gates passed (no commit, push or dispatch)."
+        print_success "Dry run complete — the gates passed (reviews and release text not checked; no commit, push or dispatch)."
         exit 0
     fi
 
