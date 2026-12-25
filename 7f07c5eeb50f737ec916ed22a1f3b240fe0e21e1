@@ -1,0 +1,1 @@
+Reviewed: independent Opus reviewer, 2026-12-25, change1.diff on the working tree: no loss in ordinary edits, 0 differences from 3.0.1. Its two corrections of texts are in the commit. Accepted: an edit of one of two covers that read the same can drop bytes that no read shows of the other (docs: an edit of pictures concerns every picture block).
