@@ -62,6 +62,7 @@
 #include <set>
 #include <string>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace taglib_wasm {
@@ -296,17 +297,19 @@ inline std::optional<ByteVector> saved_frames(PlainTag plain, const Tag* tag,
     const Id3v2FrameFactory factory;
     TagLib::ID3v2::Header header;
     header.setMajorVersion(plain.version);
-    std::map<std::string, std::queue<ByteVector*>> stored;
-    for (ByteVector& frame : plain.frames) {
-        const std::string field = raw_field(factory, frame, &header);
+    std::map<std::string, std::queue<size_t>> stored;
+    for (size_t at = 0; at < plain.frames.size(); ++at) {
+        const std::string field = raw_field(factory, plain.frames[at], &header);
         if (edited.contains(field)) {
-            frame.clear();
+            plain.frames[at].clear();
         } else {
-            stored[field].push(&frame);
+            stored[field].push(at);
         }
     }
     FramesByField fresh = written_fields(tag);
-    ByteVector frames;
+    // The frames to write: new bytes, or the place of a stored frame.
+    std::vector<std::variant<ByteVector, size_t>> written;
+    std::vector<bool> isWritten(plain.frames.size());
     for (Frame* frame : frames_of(tag)) {
         const std::string field = stored_field(frame);
         if (edited.contains(field)) {
@@ -314,18 +317,34 @@ inline std::optional<ByteVector> saved_frames(PlainTag plain, const Tag* tag,
             // ID3v2.3 can state a text of several frames in one, or in others.
             const bool asOne = plain.version == 3 &&
                                (field == "TIPL" || field.starts_with(kPropertyField));
-            frames.append(render_frames(
+            written.emplace_back(render_frames(
                 asOne ? std::exchange(fresh[field], {}) : std::vector{frame},
                 plain.version == 3 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4));
             continue;
         }
         auto& own = stored[field];
         if (own.empty()) continue;
-        frames.append(*own.front());
-        own.front()->clear();
+        written.emplace_back(own.front());
+        isWritten[own.front()] = true;
         own.pop();
     }
-    for (const ByteVector& frame : plain.frames) frames.append(frame);
+    ByteVector frames;
+    // A frame that the tag does not show stays behind the one it stands behind.
+    const auto append_unshown = [&](size_t at) {
+        for (; at < plain.frames.size() && !isWritten[at]; ++at) {
+            frames.append(plain.frames[at]);
+        }
+    };
+    append_unshown(0);
+    for (const auto& each : written) {
+        if (const auto* bytes = std::get_if<ByteVector>(&each)) {
+            frames.append(*bytes);
+            continue;
+        }
+        const size_t at = std::get<size_t>(each);
+        frames.append(plain.frames[at]);
+        append_unshown(at + 1);
+    }
     return frames;
 }
 

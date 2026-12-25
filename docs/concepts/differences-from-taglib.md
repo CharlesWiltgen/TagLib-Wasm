@@ -440,7 +440,8 @@ missing or holds the shortened value; otherwise it is left alone.
 TagLib also writes the dates, credits and genres that it converts behind all other
 frames. A custom field for the same property then came first, and apps show the first
 value: `1999` with a custom `DATE` of `2003-05` read as 2003 after the save. Each converted
-frame now stands in the place of the one it is made from.
+frame now stands in the place of the one it is made from. It
+keeps its own value too when a custom field stands in front: most programs read only that frame.
 
 Frames that are not text and do not exist in ID3v2.3 (`RVA2`, `EQU2`, `ASPI`,
 `SEEK`, `SIGN`) are still dropped.

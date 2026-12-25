@@ -1453,3 +1453,91 @@ for (const backend of BACKENDS) {
     });
   });
 }
+
+for (const backend of BACKENDS) {
+  describe(`[${backend}] an ID3v2.3 save beside a custom field in front`, () => {
+    const audioOf = () => readFile("lib/taglib/tests/data/xing.mp3");
+    const save = async (source: Uint8Array) => {
+      using file = await taglibs[backend].open(source.slice());
+      const before = file.properties();
+      file.save({ id3v2Version: 3 });
+      const bytes = file.getFileBuffer().slice();
+      using saved = await taglibs[backend].open(bytes.slice());
+      return { bytes, before, after: saved.properties() };
+    };
+    const tagged = async (...frames: Buffer[]) => {
+      const body = Buffer.concat([
+        textFrame("TIT2", "Old"),
+        ...frames,
+        textFrame("TPE1", "Artist"),
+      ]);
+      return new Uint8Array(
+        Buffer.concat([
+          Buffer.from("ID3\x04\0\0\0\0", "latin1"),
+          Buffer.from([body.length >> 7, body.length & 0x7f]),
+          body,
+          await audioOf(),
+        ]),
+      );
+    };
+    /** The IDs and texts of the frames of an ID3v2.3 tag, in their order. */
+    const framesOf = (data: Uint8Array): [string, string][] => {
+      const bytes = Buffer.from(data);
+      const found: [string, string][] = [];
+      for (
+        let at = 10;
+        /^[A-Z0-9]{4}$/.test(bytes.toString("latin1", at, at + 4));
+      ) {
+        const size = bytes.readUInt32BE(at + 4);
+        const content = bytes.subarray(at + 11, at + 10 + size);
+        const text =
+          bytes[at + 10] === 1
+            ? content.toString("utf16le").replaceAll("\uFEFF", "")
+            : content.toString("latin1");
+        found.push([bytes.toString("latin1", at, at + 4), text]);
+        at += 10 + size;
+      }
+      return found;
+    };
+
+    // Most programs read the standard frame only: it keeps showing its own value.
+    it.each([
+      ["DATE", "2003-05", "TDRC", "1999-01", "TYER", "1999"],
+      ["DATE", "TBA", "TDRC", "1999-01", "TYER", "1999"],
+      ["DATE", "", "TDRC", "1999-01", "TYER", "1999"],
+      ["DATE", "2003-05", "TDRC", "TBA", "TYER", "2003"],
+      ["ORIGINALDATE", "unknown", "TDOR", "1999-01", "TORY", "1999"],
+      ["GENRE", "Zz", "TCON", "Zq\0Qx", "TCON", "Zq"],
+    ])(
+      "%s=%s keeps the value of %s=%s in %s",
+      async (name, value, id, text, saved, kept) => {
+        const source = await tagged(custom(name, value), textFrame(id, text));
+        const { bytes, before, after } = await save(source);
+        const standard = framesOf(bytes).filter(([each]) => each === saved);
+        expect([after, standard]).toStrictEqual([before, [[saved, kept]]]);
+      },
+    );
+
+    it("writes the same bytes the next time", async () => {
+      const first = await save(
+        await tagged(
+          textFrame("TCON", "Zq\0Qx"),
+          textFrame("TDRC", "1999-01"),
+          textFrame("TDOR", "1998-02"),
+        ),
+      );
+      const second = await save(first.bytes);
+      expect(framesOf(second.bytes).map(([id]) => id)).toStrictEqual([
+        "TIT2",
+        "TXXX",
+        "TCON",
+        "TXXX",
+        "TYER",
+        "TXXX",
+        "TORY",
+        "TPE1",
+      ]);
+      expect(Buffer.compare(second.bytes, first.bytes)).toBe(0);
+    });
+  });
+}

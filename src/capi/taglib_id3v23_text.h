@@ -21,6 +21,10 @@
  * standard frame is exactly what this conversion leaves (missing, or holding
  * the shortened value), and the ID3v2.4 frame would read the same.
  *
+ * A TXXX of that name can stand in front of the frame already. It then takes in the
+ * values of the frame behind its own, and the standard frame still shows the frame's:
+ * most programs read only that one. On open, the two are divided there again.
+ *
  * OLDER FIELDS (taglib-mfmy.65). An ID3v2.3 tag gets its date, original date and
  * credits from the ID3v2.4 frames, and from nothing else. TagLib also writes the
  * TDAT, TIME, TORY and IPLS an ID3v2.4 tag still holds from an older version,
@@ -56,6 +60,7 @@
 #include <algorithm>
 #include <array>
 #include <initializer_list>
+#include <optional>
 #include <set>
 #include <utility>
 #include <vector>
@@ -205,6 +210,45 @@ inline StringList kept_in_frame(const KeptFrame& kept, const StringList& values)
     return reread;
 }
 
+/** \a values from the one at \a first on. */
+inline StringList values_from(const StringList& values, unsigned int first) {
+    StringList rest;
+    unsigned int at = 0;
+    for (const auto& value : values) {
+        if (at++ >= first) rest.append(value);
+    }
+    return rest;
+}
+
+/**
+ * Where in \a values, those of a TXXX, the values begin that \a standard, the text of
+ * the standard frame, is made from. Nothing when it is not made from them. \a whole is
+ * what a save leaves in the standard frame for all \a values.
+ */
+inline std::optional<unsigned int> standard_begins(const KeptFrame& kept,
+                                                   const StringList& values,
+                                                   const StringList& whole,
+                                                   const StringList& standard) {
+    if (whole == standard) return 0;
+    if (!has_text(standard)) return std::nullopt;
+    unsigned int at = 0;
+    for (const auto& value : values) {
+        const unsigned int here = at++;
+        if (here == 0) continue;
+        const StringList alone = kept_in_frame(kept, StringList(value));
+        const bool isShown =
+            has_text(alone) &&
+            std::any_of(standard.begin(), standard.end(), [&](const auto& text) {
+                return !text.isEmpty() && alone.front().startsWith(text);
+            });
+        if (!isShown) continue;
+        // One try, for a list of any length: keep_id3v23_text asks this too.
+        if (kept_in_frame(kept, values_from(values, here)) != standard) break;
+        return here;
+    }
+    return std::nullopt;
+}
+
 /** Join \a tag's \a id frames: TagLib converts only the last of them. */
 inline void join_credits(TagLib::ID3v2::Tag* tag, const char* id) {
     if (tag->frameList(id).size() > 1) set_text_frame(tag, id, text_of(tag, id));
@@ -311,11 +355,11 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
             }
             continue;
         }
-        // One TXXX per description (ID3v2.3 4.2.2): take in an existing one,
-        // before deciding what the standard frame holds of the whole.
+        // One TXXX per description (ID3v2.3 4.2.2): take in an existing one.
         const std::vector<UserTextFrame*> users = user_frames(tag, kept.description);
         std::set<const Frame*> old(users.begin(), users.end());
         values.clear();
+        std::optional<unsigned int> own;
         for (const Frame* frame : frames_of(tag)) {
             if (const auto* user = dynamic_cast<const UserTextFrame*>(frame)) {
                 if (old.contains(user)) values.append(user_values(user));
@@ -323,7 +367,9 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
                        text != nullptr && text->frameID() == kept.id) {
                 old.insert(text);
                 for (const auto& value : text->fieldList()) {
-                    if (!value.isEmpty()) values.append(value);
+                    if (value.isEmpty()) continue;
+                    if (!own) own = values.size();
+                    values.append(value);
                 }
             }
         }
@@ -335,8 +381,16 @@ inline void keep_id3v23_text(TagLib::ID3v2::Tag* tag) {
         }
         std::vector<Frame*> fresh{new UserTextFrame(kept.description, values,
                                                     TagLib::String::UTF8)};
-        if (has_text(kept_in_frame(kept, values))) {
-            fresh.push_back(text_frame(kept.id, before_render(kept.id, values)));
+        // The standard frame shows its own values, or else the first of all.
+        const StringList whole = kept_in_frame(kept, values);
+        const unsigned int first = own.value_or(0);
+        const StringList standard = values_from(values, first);
+        const StringList left = first == 0 ? whole : kept_in_frame(kept, standard);
+        const bool showsOwn =
+            has_text(left) && standard_begins(kept, values, whole, left).has_value();
+        if (showsOwn || has_text(whole)) {
+            fresh.push_back(text_frame(
+                kept.id, before_render(kept.id, showsOwn ? standard : values)));
         }
         replace_frames(tag, old, fresh);
     }
@@ -384,11 +438,12 @@ inline void restore_id3v23_text(TagLib::File* file) {
             user_frames(tag, kept.description);
         if (users.size() != 1) continue;
         const StringList values = user_values(users.front());
-        const StringList left = kept_in_frame(kept, values);
-        if (!has_text(values) || reads_same(kept.id, left, values) ||
-            text_of(tag, kept.id) != left) {
-            continue;
-        }
+        if (!has_text(values)) continue;
+        const StringList whole = kept_in_frame(kept, values);
+        if (reads_same(kept.id, whole, values)) continue;
+        const StringList left = text_of(tag, kept.id);
+        const auto first = standard_begins(kept, values, whole, left);
+        if (!first) continue;
         // A genre of "255" shows in a TXXX and not in a TCON, and a date of "TBA"
         // as " BA" in a TDRC: it stays, unless it would then stand beside a second
         // copy of the other values.
@@ -399,7 +454,17 @@ inline void restore_id3v23_text(TagLib::File* file) {
         const TagLib::ID3v2::FrameList& standard = tag->frameList(kept.id);
         std::set<const Frame*> old(standard.begin(), standard.end());
         old.insert(users.front());
-        replace_frames(tag, old, {text_frame(kept.id, values)});
+        std::vector<Frame*> fresh;
+        if (*first > 0) {
+            StringList before;
+            for (const auto& value : values) {
+                if (before.size() < *first) before.append(value);
+            }
+            fresh.push_back(new UserTextFrame(kept.description, before,
+                                              TagLib::String::UTF8));
+        }
+        fresh.push_back(text_frame(kept.id, values_from(values, *first)));
+        replace_frames(tag, old, fresh);
     }
 }
 
