@@ -10,6 +10,7 @@ import type {
   TagWriteResult,
 } from "../types.ts";
 import { BASIC_PROPERTIES } from "../constants/basic-properties.ts";
+import { GENERAL_EXTENDED_PROPERTIES } from "../constants/general-extended-properties.ts";
 import { canonicalPropertyKey } from "../constants/properties.ts";
 import { invalidArgument } from "../errors/argument-error.ts";
 import { isTagLibError, taglibError } from "../errors/base.ts";
@@ -247,10 +248,18 @@ export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
   return withAudioFileSave(bindPath(file), (audioFile) => {
     // Clear every writable property, one without text included. An empty value
     // list removes the key on both backends, whose setProperties merges
-    // (taglib-nc5). The basic fields are removed even when unnamed: a read
-    // cannot name an encrypted title or an ID3v1 year of "0000".
+    // (taglib-nc5). The basic fields and the totals are removed even when unnamed: a
+    // read cannot name an encrypted title or an ID3v1 year of "0000", nor a total
+    // that a number in an earlier tag contradicts.
     const cleared: PropertyMap = {};
-    for (const { key } of Object.values(BASIC_PROPERTIES)) cleared[key] = [];
+    const { totalTracks, totalDiscs } = GENERAL_EXTENDED_PROPERTIES;
+    for (const { key } of [
+      ...Object.values(BASIC_PROPERTIES),
+      totalTracks,
+      totalDiscs,
+    ]) {
+      cleared[key] = [];
+    }
     for (const key of BaseAudioFileImpl.storedPropertyKeys(audioFile)) {
       const isOfTheAudio = INTRINSIC_PROPERTIES.includes(
         canonicalPropertyKey(key),

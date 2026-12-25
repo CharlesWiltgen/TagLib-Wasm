@@ -160,3 +160,52 @@ describe("clearTags keeps what belongs to the audio", () => {
     });
   }
 });
+
+/** An APEv2 tag of one text item. */
+function apeTag(key: string, text: string): Buffer {
+  const number = (value: number) => {
+    const bytes = Buffer.alloc(4);
+    bytes.writeUInt32LE(value);
+    return bytes;
+  };
+  const item = Buffer.concat([
+    number(text.length),
+    number(0),
+    Buffer.from(`${key}\0${text}`, "latin1"),
+  ]);
+  return Buffer.concat([
+    item,
+    Buffer.from("APETAGEX", "latin1"),
+    ...[2000, item.length + 32, 1, 0, 0, 0].map(number),
+  ]);
+}
+
+describe("clearTags clears what a read does not show", () => {
+  // The first tag has a total in its number, so the one of the APEv2 tag, another
+  // one, is not shown. It would be, once the number is gone.
+  for (const backend of ["wasi", "emscripten"] as const) {
+    it.each([
+      ["TRCK", "TRACKTOTAL", "trackNumber"],
+      ["TRCK", "TOTALTRACKS", "trackNumber"],
+      ["TPOS", "DISCTOTAL", "discNumber"],
+      ["TPOS", "TOTALDISCS", "discNumber"],
+    ])(`[${backend}] %s 3/14 beside %s 13`, async (id, key, property) => {
+      setBufferMode(backend === "emscripten");
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const source = new Uint8Array(
+        Buffer.concat([await mp3(id, "\x003/14"), apeTag(key, "13")]),
+      );
+      const seen = async (data: Uint8Array) => {
+        using file = await tl.open(data.slice());
+        return [file.properties(), latin1(data).includes(key)];
+      };
+      expect([
+        await seen(source),
+        await seen(await clearTags(source)),
+      ]).toStrictEqual([
+        [{ title: ["Title"], [property]: ["3/14"] }, true],
+        [{}, false],
+      ]);
+    });
+  }
+});
