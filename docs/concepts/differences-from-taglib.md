@@ -989,12 +989,13 @@ picture of more than 16 MB. ffmpeg and other programs wrote such files with only
 24 bits. TagLib then takes a part of the image for the next blocks. It did not open the
 file, or an edit of the title left one in which players found no audio.
 
-**TagLib-Wasm.** The picture's own length says where the next block is, a rule that ffmpeg
-has too. It counts only where the audio starts at the end that it gives, and not at the end
-that the headers give. Where that is unclear, a save throws, and changes nothing. The text
-behind the picture is read, and a save keeps the picture as it is. It is not shown, and goes
-with `removePictures()`. `flac` and `metaflac` cannot open such a file, before or after the
-edit; without the picture they can.
+**TagLib-Wasm.** The true size is the one in the header, or larger by a multiple of 16 MB.
+TagLib-Wasm looks which of these sizes leads to the start of the audio. If only one does, and
+the picture's own length states it, the text behind the picture is read, and a save keeps
+the picture as it is. It is not shown, and goes with `removePictures()`. Where the size is not
+certain, such as after damage to one of these numbers, a save throws, and changes nothing. For
+a file with such a picture, `mediaChecksum()` covers the whole file. `flac` and `metaflac`
+cannot open it, before or after the edit; without the picture they can.
 
 **Tests.** `tests/flac-blocks.test.ts`.
 

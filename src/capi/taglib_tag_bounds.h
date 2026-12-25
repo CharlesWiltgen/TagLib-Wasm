@@ -199,12 +199,13 @@ inline bool id3v2_out_of_bounds(TagLib::File* file) {
  * end of the blocks is unclear (flac_chain).
  */
 inline bool flac_block_takes_audio(TagLib::File* file) {
-    const FlacChain chain = flac_chain(file);
-    if (chain.isUnclear) return true;
-    if (chain.blocks.empty() || flac_audio_follows(file, chain.blocks)) return false;
-    const FlacBlock& last = chain.blocks.back();
+    const auto [blocks, isUnclear] = flac_chain(file);
+    if (isUnclear) return true;
+    if (blocks.empty()) return false;
+    const FlacBlock& last = blocks.back();
     const ByteVector bytes = read_at(file, last.at, last.length + kFlacFrameHeader);
-    const ByteVector info = flac_stream_info(file, chain.blocks);
+    const ByteVector info = flac_stream_info(file, blocks);
+    if (is_flac_frame(bytes, last.length, info)) return false;
     for (int at = bytes.find('\xFF'); at >= 0 && static_cast<unsigned int>(at) < last.length;
          at = bytes.find('\xFF', static_cast<unsigned int>(at) + 1)) {
         if (is_flac_frame(bytes, static_cast<unsigned int>(at), info)) return true;

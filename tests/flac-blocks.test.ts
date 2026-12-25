@@ -341,68 +341,172 @@ for (const backend of ["wasi", "emscripten"] as const) {
   });
 }
 
-/**
- * A picture block with more than 16 MB. Its header has only the last 24 bits of its size, as
- * ffmpeg wrote it once. What stands where the block seems to end looks like a last block.
- */
-function largeCover(megabytes: number, more = 1000): Buffer {
-  const length =
-    megabytes * 0x100000 + more - picture(3, latin1("large"), "").length;
-  const cover = Buffer.concat([
-    picture(3, latin1("large"), "", length),
-    Buffer.alloc(length, 0x55),
-  ]);
-  const seeming = cover.length & 0xffffff;
-  cover.writeUInt32BE(0x81000010, seeming);
-  return cover;
+/** `block` with 16 MB more in the number at `at`. */
+function larger([type, data]: Block, at: number, times = 1): Block {
+  const wrong = Buffer.from(data);
+  wrong.writeUInt32BE(data.readUInt32BE(at) + times * 0x1000000, at);
+  return [type, wrong];
 }
 
+/** What a block takes in a file. */
+const sizeOf = (...blocks: Block[]) =>
+  blocks.reduce((sum, [, data]) => sum + 4 + data.length, 0);
+
+/** `blocks` and one more, which take `size` bytes. */
+const filled = (size: number, ...blocks: Block[]): Block[] => [
+  ...blocks,
+  [APPLICATION, Buffer.alloc(size - sizeOf(...blocks) - 4)],
+];
+
+/** Where a picture without a description states the length of its MIME type and so on. */
+const [MIME, DESCRIPTION, IMAGE] = [4, 17, 37];
+
+/**
+ * A picture block of `size` bytes. Its header has only the last 24 bits of its size, as ffmpeg
+ * wrote it once. What stands where the block seems to end looks like a last block.
+ */
+function largeCover(size: number, color = "\x55"): Block {
+  const length = size - picture(3, latin1(""), "").length;
+  const cover = Buffer.concat([
+    picture(3, latin1(""), "", length),
+    Buffer.alloc(length, color, "latin1"),
+  ]);
+  const seeming = size & 0xffffff;
+  if (seeming > 100) cover.writeUInt32BE(0x81000010, seeming);
+  return [PICTURE, cover];
+}
+
+const brief = (blocks: readonly Block[]) =>
+  blocks
+    .filter(([type]) => type !== 0 && type !== PADDING)
+    .map(
+      ([type, data]) =>
+        `${type} ${data.length} ${createHash("sha1").update(data).digest("hex")}`,
+    )
+    .sort();
+
 // TagLib took what stands inside the image for the next blocks, so an edit split the image, and
-// no program found the audio behind it. "as the last block" is a baseline for the edit: there
-// TagLib left the two parts next to each other.
-describe("a FLAC with a cover of more than 16 MB", () => {
-  const COVER = largeCover(16);
-  /** The size in the header ends inside the picture's own lengths, and the length of the image
-   *  read as a header there takes in just the image. */
-  const [SHORT, SHORTER] = [0xfffffc, 0xfffff8].map((length) =>
-    Buffer.concat([
-      picture(3, latin1(""), "", length),
-      Buffer.alloc(length, 0x55),
-    ]),
-  );
-  const COVERS = [COVER, largeCover(33), largeCover(32, 0), SHORT, SHORTER];
-  const brief = (blocks: readonly Block[]) =>
-    blocks
-      .filter(([type]) => type !== 0 && type !== PADDING)
-      .map(
-        ([type, data]) =>
-          `${type} ${data.length} ${createHash("sha1").update(data).digest("hex")}`,
-      )
-      .sort();
+// no program found the audio behind it. A save must not depend on a guess, so where one wrong
+// number leaves the size uncertain, it is refused.
+describe("a FLAC with a picture whose size is not the one in its header", () => {
+  const COVER = largeCover(0x1000400);
+  const OTHER = largeCover(0x2100400, "\0");
+  const DARK = largeCover(0x1000404, "\x00\x00\x02");
+  const WRONG = larger([PICTURE, picture(3, latin1(""), "front image")], IMAGE);
+  const EMPTY: Block = [PICTURE, picture(3, latin1(""), "")];
+  const TWIN: Block = [PICTURE, picture(3, latin1(""), "x".repeat(3000))];
   const padding: Block = [PADDING, Buffer.alloc(100)];
-  const layouts: [string, Block[]][] = [
-    ["as the last block", [FIRST, [PICTURE, COVER]]],
-    ["in front of others", [FIRST, [PICTURE, COVER], BACK, padding]],
-    ["in front of the text", [[PICTURE, COVER], padding, FIRST]],
-    ["of just 32 MB", [FIRST, [PICTURE, largeCover(32, 0)], BACK]],
-    ["of 16 MB less 4 bytes", [FIRST, [PICTURE, SHORT], BACK]],
-    ["of 16 MB less 8 bytes", [FIRST, [PICTURE, SHORTER], BACK]],
-    ["of 16 MB less 8 bytes, as the last", [FIRST, [PICTURE, SHORTER]]],
+  const large = [COVER, OTHER, DARK, largeCover(0x2000000)].map(
+    ([, data]) => data,
+  );
+
+  // "as the last block" is a baseline: there TagLib left the two parts of the image together.
+  const kept: [string, Block[]][] = [
+    ["a large one as the last block", [FIRST, COVER]],
+    ["a large one in front of others", [FIRST, COVER, BACK, padding]],
+    ["a large one in front of the text", [COVER, padding, FIRST]],
+    ["a large one of just 32 MB", [FIRST, largeCover(0x2000000), BACK]],
+    ["two large ones", [FIRST, COVER, OTHER, IXML]],
+    ["a dark one", [FIRST, DARK, BACK]],
+  ];
+  // Each has one wrong length. Behind the first ones are other blocks where that leads.
+  const unclear: [string, Block[]][] = [
+    ["ends where a block does", [WRONG, ...filled(0x1000000, FIRST), BACK]],
     [
-      "and another",
-      [FIRST, ...COVERS.slice(0, 2).map((c): Block => [PICTURE, c]), IXML],
+      "ends inside padding",
+      [
+        WRONG,
+        FIRST,
+        [APPLICATION, Buffer.alloc(1000)],
+        [PADDING, Buffer.alloc(0x1000000 - sizeOf(FIRST) - 1004 - 4 + 400)],
+        BACK,
+      ],
+    ],
+    [
+      "is that of a MIME type",
+      [larger(EMPTY, MIME), ...filled(0x1000000, FIRST), BACK],
+    ],
+    [
+      "is that of a description",
+      [larger(EMPTY, DESCRIPTION), ...filled(0x1000000, FIRST), BACK],
+    ],
+    [
+      "is that of a MIME type, with the same picture there",
+      [
+        larger(TWIN, MIME),
+        ...filled(0x1000000 - sizeOf(TWIN), FIRST),
+        TWIN,
+        BACK,
+      ],
+    ],
+    [
+      "takes in a large one",
+      [larger(WRONG, IMAGE), ...filled(0x2000000, FIRST, COVER), BACK],
+    ],
+    ["is behind the text", [FIRST, WRONG]],
+    ["is in front of the text", [WRONG, FIRST]],
+    ["is beside a large one", [WRONG, FIRST, COVER, BACK]],
+    ["is that of a large one", [FIRST, larger(COVER, IMAGE), BACK]],
+    [
+      "is that of a large one, by 4 bytes",
+      [FIRST, larger(COVER, IMAGE, 4 / 0x1000000), BACK],
     ],
   ];
-  const source = async (blocks: readonly Block[]) => {
+
+  /** The file with `more` bytes of zeros behind its audio, and `inFront` of it. */
+  const source = async (
+    blocks: readonly Block[],
+    more = 0x1100000,
+    inFront = Buffer.alloc(0),
+    from = 0,
+  ) => {
     const { blocks: own, audio } = parse(await readFile(FIXTURE_PATH.flac));
-    return { audio, file: build([own[0], ...blocks], audio) };
+    const long = Buffer.concat([
+      inFront,
+      audio.subarray(from),
+      Buffer.alloc(more),
+    ]);
+    return { audio: long, file: build([own[0], ...blocks], long) };
+  };
+  /** Where the second frame stands in the audio. */
+  const SECOND_FRAME = 4876;
+  /**
+   * A large one with a wrong length, in front of BACK: the headers lead through its image to
+   * `place` in the audio.
+   */
+  const leadingTo = (place: number): Block => {
+    const [, cover] = larger(COVER, IMAGE, 4 / 0x1000000);
+    const next = (cover.length & 0xffffff) + 4 + 0xfffff0;
+    cover.writeUInt32BE(0x02fffff0, cover.length & 0xffffff);
+    cover.writeUInt32BE(
+      0x81000000 + cover.length - next - 4 + sizeOf(BACK) + place,
+      next,
+    );
+    return [PICTURE, cover];
+  };
+  /** Audio starts at both of the ends that the lengths in the last block give. */
+  const twoStarts = async (blocks: readonly Block[]) => {
+    const { audio, file } = await source(blocks, 0x2100000);
+    audio.copy(file, file.length - audio.length + 0x1000000, 0, 1000);
+    return file;
   };
 
-  it.each(layouts)("%s: its audio is found", async (_, blocks) => {
-    const { audio, file } = await source(blocks);
-    expect(walkFlac(file)).toMatchObject({
-      ranges: [{ offset: file.length - audio.length, length: audio.length }],
-    });
+  it("has a checksum of the whole file, or of the audio if no other size fits", async () => {
+    const small = await source([FIRST, WRONG, BACK], 0);
+    expect([
+      walkFlac((await source([FIRST, COVER, BACK])).file).kind,
+      walkFlac((await source([FIRST, WRONG, BACK])).file).kind,
+      walkFlac(small.file).ranges,
+    ]).toStrictEqual([
+      "fallback",
+      "fallback",
+      [
+        {
+          offset: small.file.length - small.audio.length,
+          length: small.audio.length,
+        },
+      ],
+    ]);
   });
 
   for (const backend of ["wasi", "emscripten"] as const) {
@@ -411,7 +515,17 @@ describe("a FLAC with a cover of more than 16 MB", () => {
         partial,
       });
 
-    it.each(layouts)(`[${backend}] %s: an edit keeps it`, async (_, blocks) => {
+    const expectRefusal = async (data: Buffer) => {
+      using file = await open(data);
+      expect(file.tag().title).toBe("Old");
+      file.removePictures();
+      expect(() => file.save()).toThrow(
+        expect.objectContaining({ code: "SAVE_REFUSED" }),
+      );
+      expect(Buffer.from(file.getFileBuffer()).equals(data)).toBe(true);
+    };
+
+    it.each(kept)(`[${backend}] %s: an edit keeps it`, async (_, blocks) => {
       const { audio, file: data } = await source(blocks);
       using file = await open(data);
       const read = [file.tag().title, file.tag().artist];
@@ -419,46 +533,133 @@ describe("a FLAC with a cover of more than 16 MB", () => {
       file.save();
       file.tag().setTitle("Newer");
       file.save();
-      const saved = parse(file.getFileBuffer(), COVERS);
-      using again = await open(file.getFileBuffer());
+      const saved = parse(file.getFileBuffer(), large);
+      file.removePictures();
+      file.save();
+      const removed = parse(file.getFileBuffer());
+      const text: Block = [COMMENT, comment("ARTIST=A", "TITLE=Newer")];
       expect({
         read,
-        title: again.tag().title,
-        blocks: brief(saved.blocks),
+        saved: brief(saved.blocks),
         audio: saved.audio.equals(audio),
+        removed: brief(removed.blocks),
+        audioThen: removed.audio.equals(audio),
       }).toStrictEqual({
         read: ["Old", "A"],
-        title: "Newer",
-        blocks: brief([
-          [COMMENT, comment("ARTIST=A", "TITLE=Newer")],
-          ...without(blocks, FIRST),
-        ]),
+        saved: brief([text, ...without(blocks, FIRST)]),
         audio: true,
+        removed: brief([
+          text,
+          ...without(blocks, FIRST).filter(([type]) => type !== PICTURE),
+        ]),
+        audioThen: true,
       });
     });
 
-    it(`[${backend}] goes with removePictures()`, async () => {
-      const { audio, file: data } = await source([
-        FIRST,
-        [PICTURE, COVER],
-        BACK,
-      ]);
-      using file = await open(data);
-      file.removePictures();
-      file.save();
-      const saved = parse(file.getFileBuffer());
-      expect([
-        saved.blocks.filter(([type]) => type === PICTURE),
-        saved.audio.equals(audio),
-      ]).toStrictEqual([[], true]);
+    it.each(unclear)(
+      `[${backend}] is not saved where a wrong length %s`,
+      async (_, blocks) => expectRefusal((await source(blocks)).file),
+    );
+
+    it(`[${backend}] is not saved where the audio has two possible starts`, async () =>
+      expectRefusal(await twoStarts([FIRST, larger(COVER, IMAGE)])));
+
+    // The headers lead through the image to another frame, here a copy of the first.
+    it(`[${backend}] is not saved where the first frame is damaged`, async () => {
+      const cover = Buffer.from(COVER[1]);
+      const { audio } = await source([], 0);
+      audio.copy(cover, (cover.length & 0xffffff) + 4 + 16, 0, 1000);
+      const { file } = await source([FIRST, [PICTURE, cover], BACK]);
+      file[file.length - audio.length - 0x1100000] = 0;
+      await expectRefusal(file);
     });
 
-    it(`[${backend}] is saved by path, and read in part`, async () => {
-      const { audio, file: data } = await source([
-        [PICTURE, COVER],
-        FIRST,
-        padding,
+    it(`[${backend}] is not saved where no blocks lead to a frame`, async () => {
+      const wrong = larger(COVER, IMAGE, 4 / 0x1000000);
+      const { audio, file } = await source([FIRST, wrong, BACK]);
+      file[file.length - audio.length] = 0;
+      await expectRefusal(file);
+    });
+
+    it(`[${backend}] is not saved where the headers lead past the first frame`, async () => {
+      const { audio } = await source([], 0);
+      const later = audio.length + 1000;
+      const { file } = await source([FIRST, leadingTo(later), BACK]);
+      audio.copy(file, file.length - audio.length - 0x1100000 + later, 0, 1000);
+      await expectRefusal(file);
+    });
+
+    it(`[${backend}] is not saved where the headers lead to the second frame, and none stands behind the blocks`, async () => {
+      const junk = Buffer.alloc(10);
+      const { file } = await source(
+        [FIRST, leadingTo(junk.length + SECOND_FRAME), BACK],
+        0x1100000,
+        junk,
+      );
+      await expectRefusal(file);
+    });
+
+    // Each picture could be 16 MB larger, and end there in front of the same later frame.
+    it(`[${backend}] a file where hundreds of ways lead to one frame is refused at once`, async () => {
+      const small: Block = [PICTURE, Buffer.alloc(12)];
+      const { audio } = await source([], 0, undefined, SECOND_FRAME);
+      const { file } = await source(
+        [...Array<Block>(400).fill(small), FIRST],
+        0x1100000,
+        Buffer.alloc(10),
+      );
+      const frame = file.length - audio.length;
+      audio.copy(file, frame);
+      for (let i = 1; i <= 400; i++) {
+        const end = 4 + 38 + i * 16 + 0x1000000;
+        file.writeUInt32BE(0x81000000 + frame - end - 4, end);
+      }
+      await expectRefusal(file);
+    }, 5000);
+
+    // As `ffmpeg -c copy` writes it: the first frame keeps its number.
+    it.each([
+      ["a large", COVER],
+      ["an ordinary", FRONT],
+    ])(
+      `[${backend}] a file cut out of another with %s one is saved`,
+      async (_, cover) => {
+        const { audio, file: data } = await source(
+          [FIRST, cover, BACK],
+          0x1100000,
+          Buffer.alloc(0),
+          SECOND_FRAME,
+        );
+        expect(audio[4]).toBe(1);
+        using file = await open(data);
+        expect(file.tag().title).toBe("Old");
+        file.tag().setTitle("New");
+        file.save();
+        const saved = parse(file.getFileBuffer(), large);
+        expect(saved.audio.equals(audio)).toBe(true);
+      },
+    );
+
+    it(`[${backend}] with a wrong length is saved where no other size fits`, async () => {
+      const { audio, file: data } = await source([WRONG, FIRST], 0);
+      using file = await open(data);
+      file.tag().setTitle("New");
+      file.save();
+      const saved = parse(file.getFileBuffer());
+      expect([brief(saved.blocks), saved.audio.equals(audio)]).toStrictEqual([
+        brief([[COMMENT, comment("ARTIST=A", "TITLE=New")], WRONG]),
+        true,
       ]);
+    });
+
+    // The length of the image, read as a header, takes in just the image.
+    it(`[${backend}] is not saved where the headers lead to the audio by chance`, async () =>
+      expectRefusal(
+        (await source([FIRST, largeCover(0xfffffc + 41), BACK])).file,
+      ));
+
+    it(`[${backend}] is saved by path, and read in part`, async () => {
+      const { audio, file: data } = await source([COVER, FIRST, padding]);
       const dir = await mkdtemp(join(tmpdir(), "taglib-flac-"));
       try {
         const path = join(dir, "test.flac");
@@ -467,101 +668,19 @@ describe("a FLAC with a cover of more than 16 MB", () => {
         using file = await open(path);
         file.tag().setTitle("New");
         await file.saveToFile();
-        const saved = parse(await readFile(path), COVERS);
+        const saved = parse(await readFile(path), large);
         expect([
           part.tag().title,
           brief(saved.blocks),
           saved.audio.equals(audio),
         ]).toStrictEqual([
           "Old",
-          brief([
-            [COMMENT, comment("ARTIST=A", "TITLE=New")],
-            [PICTURE, COVER],
-          ]),
+          brief([[COMMENT, comment("ARTIST=A", "TITLE=New")], COVER]),
           true,
         ]);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
-    });
-  }
-});
-
-// One wrong bit adds 16 MB to the length that a picture states, which then has the same last 24
-// bits as the size in the header. Going by the picture took 16 MB of the audio for its image.
-describe("a FLAC with a wrong length in a cover", () => {
-  const WRONG: Block = [
-    PICTURE,
-    picture(3, latin1("front"), "front image", 11 + 0x1000000),
-  ];
-  const layouts: [string, Block[]][] = [
-    ["as the last block", [FIRST, WRONG]],
-    ["in front of the text", [WRONG, FIRST]],
-  ];
-  /** A file whose audio is long enough for the wrong length, or not. */
-  const source = async (blocks: readonly Block[], isLong = true) => {
-    const { blocks: own, audio } = parse(await readFile(FIXTURE_PATH.flac));
-    const long = Buffer.concat([audio, Buffer.alloc(isLong ? 0x1100000 : 0)]);
-    return { audio: long, file: build([own[0], ...blocks], long) };
-  };
-  /** As before, but audio starts at both of the ends that the lengths give. */
-  const unclear = async () => {
-    const { audio, file } = await source([FIRST, WRONG]);
-    audio.copy(file, file.length - audio.length + 0x1000000, 0, 1000);
-    return file;
-  };
-
-  it.each(layouts)("%s: its audio is found", async (_, blocks) => {
-    for (const isLong of [true, false]) {
-      const { audio, file } = await source(blocks, isLong);
-      expect(walkFlac(file)).toMatchObject({
-        ranges: [{ offset: file.length - audio.length, length: audio.length }],
-      });
-    }
-  });
-
-  it("has no known start of the audio where two are possible", async () => {
-    expect(walkFlac(await unclear())).toMatchObject({ kind: "fallback" });
-  });
-
-  for (const backend of ["wasi", "emscripten"] as const) {
-    const open = async (data: Uint8Array) =>
-      (await TagLib.initialize({ forceWasmType: backend })).open(data);
-
-    it.each(layouts)(`[${backend}] %s: an edit keeps it`, async (_, blocks) => {
-      const { audio, file: data } = await source(blocks);
-      using file = await open(data);
-      const read = file.tag().title;
-      file.tag().setTitle("New");
-      file.save();
-      const saved = parse(file.getFileBuffer());
-      file.removePictures();
-      file.save();
-      const removed = parse(file.getFileBuffer());
-      expect([
-        read,
-        listed(saved.blocks),
-        saved.audio.equals(audio),
-        listed(removed.blocks),
-        removed.audio.equals(audio),
-      ]).toStrictEqual([
-        "Old",
-        listed([[COMMENT, comment("ARTIST=A", "TITLE=New")], WRONG]),
-        true,
-        listed([[COMMENT, comment("ARTIST=A", "TITLE=New")]]),
-        true,
-      ]);
-    });
-
-    it(`[${backend}] is not saved where the audio has two possible starts`, async () => {
-      const data = await unclear();
-      using file = await open(data);
-      expect(file.tag().title).toBe("Old");
-      file.removePictures();
-      expect(() => file.save()).toThrow(
-        expect.objectContaining({ code: "SAVE_REFUSED" }),
-      );
-      expect(Buffer.from(file.getFileBuffer()).equals(data)).toBe(true);
     });
   }
 });

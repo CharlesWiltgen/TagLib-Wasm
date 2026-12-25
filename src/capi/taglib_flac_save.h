@@ -31,10 +31,9 @@
  *
  * ffmpeg and other programs wrote a picture of more than 16 MB as a block that states only the
  * last 24 bits of its size. TagLib took what stands inside the image for the next blocks, or
- * did not open the file. flac_chain() goes by the picture's own lengths there, as ffmpeg
- * does, but only where the audio shows that they are right: one wrong bit in the length of an
- * ordinary image looks the same. TagLib reads such a block as padding (flac_readings). A save
- * keeps it as it is.
+ * did not open the file. FlacBlockSearch finds the size there, or that it is not certain: one
+ * wrong bit in the length of an ordinary image looks the same. Then a save is refused. TagLib
+ * reads such a block as padding (flac_readings). A save keeps it as it is.
  *
  * OggFlacFile reads the picture blocks of a FLAC in Ogg. They are a second place for its
  * pictures (picture_copies): each keeps its bytes until an edit concerns its pictures. The
@@ -57,6 +56,7 @@
 #include <algorithm>
 #include <array>
 #include <map>
+#include <optional>
 #include <queue>
 #include <string>
 #include <utility>
@@ -172,73 +172,207 @@ inline TagLib::ByteVector flac_stream_info(TagLib::File* file,
                : read_at(file, blocks.front().at, 18);
 }
 
-/** Whether a frame stands behind the last of \a blocks. */
-inline bool flac_audio_follows(TagLib::File* file, const std::vector<FlacBlock>& blocks) {
-    return !blocks.empty() &&
-           is_flac_frame(read_at(file, blocks.back().at + blocks.back().length, kFlacFrameHeader),
-                         0, flac_stream_info(file, blocks));
-}
-
-/** The length of the picture block at \a at, if its header can have the last 24 bits of it. */
-inline unsigned int flac_picture_length(TagLib::File* file, TagLib::offset_t at,
-                                        unsigned int stated) {
-    const unsigned long long end =
-        end_of_flac_picture([file, at](unsigned long long from, unsigned int size) {
-            return read_at(file, at + static_cast<TagLib::offset_t>(from), size);
-        });
-    const bool isCut = end > stated && (end & kMaxFlacBlock) == stated &&
-                       at + static_cast<TagLib::offset_t>(end) <= file->length();
-    return isCut ? static_cast<unsigned int>(end) : stated;
-}
-
 /** The metadata blocks of a FLAC file. */
 struct FlacChain {
     std::vector<FlacBlock> blocks;
-    /** Whether the lengths in a picture give another end of the blocks, and the audio does not
-     *  show which one is right. Then \a blocks goes by the headers. */
+    /** Whether a picture can be larger than its header states, and the file does not show its
+     *  size for certain. Then \a blocks goes by the headers. */
     bool isUnclear = false;
 };
 
+/** Finds the blocks of a FLAC file in which a picture can be larger than its header states. */
+class FlacBlockSearch {
+public:
+    explicit FlacBlockSearch(TagLib::File* file) : file_(file), limit_(file->length()) {}
+
+    /**
+     * A header holds the last 24 bits of a size, so a picture can be larger than it states by any
+     * multiple of 16 MB. The right blocks are those that reach a frame first, as the audio starts
+     * with its first frame. They are taken if they are the only ones that end there, if no other
+     * frame stands in front of it, and if each picture among them states its size. A wrong length
+     * in a picture, or a damaged first frame, does not make others meet all of this:
+     *   - where the right blocks are found, others do not come first or alone;
+     *   - where they are not, others end at a frame that is not the first, or give a picture a
+     *     size that its lengths do not state.
+     * In all other cases it is not certain which blocks are right.
+     */
+    FlacChain find(TagLib::offset_t start) {
+        FlacChain chain;
+        bool hasRoom = false;
+        TagLib::offset_t at = start;
+        for (bool last = false; !last && chain.blocks.size() < kMaxBlocks;) {
+            const auto header = header_at(at);
+            if (!header) break;
+            last = header->isLast;
+            chain.blocks.push_back(header->block);
+            at = header->block.at + header->block.length;
+            hasRoom = hasRoom || has_room(header->block);
+        }
+        if (!hasRoom) return chain;
+        info_ = flac_stream_info(file_, chain.blocks);
+        if (is_frame(at)) limit_ = at;
+        const Ways found = first_ways_to_audio(start);
+        chain.isUnclear = found.count != 1 || !is_first_frame(found.audio) ||
+                          !std::ranges::all_of(found.blocks, [this](const FlacBlock& block) {
+                              return states_size(block);
+                          });
+        if (!chain.isUnclear) chain.blocks = found.blocks;
+        return chain;
+    }
+
+private:
+    /** TagLib opens no file with more. So a longer way is not the right one; an image of one
+     *  dark color can look like millions of small blocks. */
+    static constexpr unsigned int kMaxBlocks = 50000;
+    /** On all ways together, for a cover of about 300 MB in one dark color. More take too long. */
+    static constexpr unsigned int kMaxTried = 20 * kMaxBlocks;
+    static constexpr TagLib::offset_t k16MB = kMaxFlacBlock + 1;
+
+    struct Header {
+        FlacBlock block;
+        bool isLast = false;
+    };
+
+    struct Ways {
+        /** None, one, or more. */
+        unsigned int count = 0;
+        /** The frame that they reach. */
+        TagLib::offset_t audio = 0;
+        /** The blocks on the only one. */
+        std::vector<FlacBlock> blocks;
+    };
+
+    struct Step {
+        std::optional<Header> header;
+        /** The blocks in front of this one, on the shortest way. */
+        unsigned int before = kMaxBlocks;
+        /** The first frame that a way from here reaches, and the ways to it: none, one, or more. */
+        TagLib::offset_t audio = 0;
+        unsigned int ways = 0;
+        /** The size of this block on the last way found. */
+        unsigned int length = 0;
+    };
+
+    std::optional<Header> header_at(TagLib::offset_t at) const {
+        const TagLib::ByteVector bytes = read_at(file_, at, 4);
+        if (bytes.size() < 4) return std::nullopt;
+        return Header{{bytes[0] & 0x7f, at + 4, bytes.toUInt(1U, 3U)}, (bytes[0] & 0x80) != 0};
+    }
+
+    /** The end of the picture in \a block, by the lengths in it. */
+    unsigned long long stated_end(const FlacBlock& block) const {
+        return end_of_flac_picture([&](unsigned long long from, unsigned int size) {
+            return read_at(file_, block.at + static_cast<TagLib::offset_t>(from), size);
+        });
+    }
+
+    static bool is_picture(const FlacBlock& block) {
+        return block.type == TagLib::FLAC::MetadataBlock::Picture;
+    }
+
+    /** Whether \a block, a block by its header, can be larger. */
+    bool has_room(const FlacBlock& block) const {
+        return is_picture(block) && block.at + block.length + k16MB <= file_->length();
+    }
+
+    /** Whether the lengths in \a block, a block by its header, say that it is larger. */
+    bool states_larger(const FlacBlock& block) const {
+        if (!has_room(block)) return false;
+        const unsigned long long end = stated_end(block);
+        return end > block.length && (end & kMaxFlacBlock) == block.length;
+    }
+
+    /** Whether the size of \a block is the one in its header, and its lengths do not say that it
+     *  is larger, or the one that its lengths say. */
+    bool states_size(const FlacBlock& block) const {
+        return block.length <= kMaxFlacBlock ? !states_larger(block)
+                                             : stated_end(block) == block.length;
+    }
+
+    /** Give \a each every place where \a block can end. TagLib opens no file with an empty block
+     *  other than padding and seek tables, so one is not right. Zeros look like many. */
+    template <typename Each>
+    void each_end(const FlacBlock& block, Each&& each) const {
+        using Type = TagLib::FLAC::MetadataBlock;
+        TagLib::offset_t end = block.at + block.length;
+        if (block.length > 0 || block.type == Type::Padding || block.type == Type::SeekTable) {
+            each(end);
+        }
+        if (!is_picture(block)) return;
+        while ((end += k16MB) <= limit_) each(end);
+    }
+
+    /** The ways from \a start to the first frame that any reaches. */
+    Ways first_ways_to_audio(TagLib::offset_t start) const {
+        // A block ends behind its start, so a step comes after all that lead to it.
+        std::map<TagLib::offset_t, Step> steps;
+        steps[start].before = 0;
+        unsigned int tried = 0;
+        for (auto& [at, step] : steps) {
+            if (step.before < kMaxBlocks) step.header = header_at(at);
+            if (!step.header) continue;
+            each_end(step.header->block, [&, &step = step](TagLib::offset_t end) {
+                if (++tried > kMaxTried || step.header->isLast) return;
+                Step& next = steps[end];
+                next.before = std::min(next.before, step.before + 1);
+            });
+            if (tried > kMaxTried) return {2, 0, {}};
+        }
+        for (auto it = steps.rbegin(); it != steps.rend(); ++it) {
+            Step& step = it->second;
+            if (!step.header) continue;
+            const FlacBlock& block = step.header->block;
+            each_end(block, [&](TagLib::offset_t end) {
+                const bool isLast = step.header->isLast;
+                const unsigned int ways = isLast ? is_frame(end) : steps.at(end).ways;
+                const TagLib::offset_t audio = isLast ? end : steps.at(end).audio;
+                if (ways == 0 || (step.ways > 0 && audio > step.audio)) return;
+                step.ways = std::min(step.ways > 0 && audio == step.audio ? step.ways + ways : ways, 2U);
+                step.audio = audio;
+                step.length = static_cast<unsigned int>(end - block.at);
+            });
+        }
+        Ways found{steps.at(start).ways, steps.at(start).audio, {}};
+        TagLib::offset_t at = start;
+        for (bool last = found.count != 1; !last;) {
+            const Step& step = steps.at(at);
+            last = step.header->isLast;
+            found.blocks.push_back({step.header->block.type, step.header->block.at, step.length});
+            at = found.blocks.back().at + step.length;
+        }
+        return found;
+    }
+
+    bool is_frame(TagLib::offset_t at) const {
+        return is_flac_frame(read_at(file_, at, kFlacFrameHeader), 0, info_);
+    }
+
+    /** Whether the frame at \a at is the first. It has the number 0, but not in a file that was
+     *  cut out of another, where no frame stands in front of it. */
+    bool is_first_frame(TagLib::offset_t at) const {
+        if (read_at(file_, at + 4, 1) == TagLib::ByteVector(1, '\0')) return true;
+        // More than 65,535 samples of 32 bits in 8 channels take.
+        constexpr TagLib::offset_t kMaxFrame = 0x210000;
+        const auto size = static_cast<unsigned int>(std::min(at, kMaxFrame));
+        const TagLib::ByteVector before = read_at(file_, at - size, size);
+        for (unsigned int i = 0; i < before.size(); ++i) {
+            if (is_flac_frame(before, i, info_)) return false;
+        }
+        return true;
+    }
+
+    TagLib::File* file_;
+    /** A way that ends behind this place does not end at the first frame. */
+    TagLib::offset_t limit_;
+    TagLib::ByteVector info_;
+};
+
 inline FlacChain flac_chain(TagLib::File* file) {
-    // As many as TagLib reads.
-    constexpr unsigned int kMaxBlocks = 50000;
-    TagLib::offset_t start = file->find(
+    const TagLib::offset_t start = file->find(
         "fLaC", end_of_id3v2_tags([file](TagLib::offset_t from, unsigned int size) {
             return read_at(file, from, size);
         }));
-    if (start < 0) return {};
-    start += 4;
-    bool isOther = false;
-    const auto walk = [&](bool byPictures) {
-        std::vector<FlacBlock> blocks;
-        TagLib::offset_t at = start;
-        for (bool last = false; !last && blocks.size() < kMaxBlocks;) {
-            const TagLib::ByteVector header = read_at(file, at, 4);
-            if (header.size() < 4) break;
-            last = (header[0] & 0x80) != 0;
-            FlacBlock block{header[0] & 0x7f, at + 4, header.toUInt(1U, 3U)};
-            if (block.type == TagLib::FLAC::MetadataBlock::Picture) {
-                const unsigned int length = flac_picture_length(file, block.at, block.length);
-                isOther = isOther || length != block.length;
-                if (byPictures) block.length = length;
-            }
-            blocks.push_back(block);
-            at = block.at + block.length;
-        }
-        return blocks;
-    };
-    const std::vector<FlacBlock> byHeaders = walk(false);
-    if (!isOther) return {byHeaders};
-    const std::vector<FlacBlock> byPictures = walk(true);
-    if (!flac_audio_follows(file, byPictures)) {
-        return {byHeaders, !flac_audio_follows(file, byHeaders)};
-    }
-    // Both can end at the same place, where a size in a header ends inside the picture's own
-    // lengths, and these read as a header take in the image.
-    const auto end = [](const FlacBlock& block) { return block.at + block.length; };
-    const bool isUnclear = end(byHeaders.back()) != end(byPictures.back()) &&
-                           flac_audio_follows(file, byHeaders);
-    return {isUnclear ? byHeaders : byPictures, isUnclear};
+    return start < 0 ? FlacChain() : FlacBlockSearch(file).find(start + 4);
 }
 
 /** The metadata blocks of a FLAC \a file as it is stored. */
