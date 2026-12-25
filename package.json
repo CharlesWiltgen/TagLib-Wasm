@@ -133,7 +133,7 @@
     "knip": "pnpm exec knip --no-progress --treat-config-hints-as-errors",
     "smoke:emscripten": "pnpm exec tsx scripts/smoke-emscripten.ts",
     "smoke:wasi": "pnpm exec tsx scripts/smoke-wasi.ts",
-    "smoke:dist": "node scripts/smoke-dist.mjs && node scripts/smoke-no-dispose.mjs",
+    "smoke:dist": "node scripts/smoke-dist.mjs && node scripts/smoke-no-dispose.mjs && node scripts/smoke-no-dispose.mjs --added-later",
     "smoke:browser": "node scripts/browser-smoke-server.mjs",
     "smoke:workers": "node scripts/workers-smoke.mjs",
     "bench": "pnpm exec tsx tests/wasi-vs-emscripten.bench.ts",

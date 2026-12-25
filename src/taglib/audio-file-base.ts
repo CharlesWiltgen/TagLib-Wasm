@@ -28,7 +28,7 @@ import {
   setMP4ItemOnHandle,
 } from "./audio-file-mp4-items.ts";
 import { registerAutoDispose, unregisterAutoDispose } from "./auto-dispose.ts";
-import { dispose } from "../utils/dispose.ts";
+import { disposable, dispose } from "../utils/dispose.ts";
 
 // Lyrics (ID3v2 USLT / Vorbis LYRICS) is a structured field surfaced through the
 // dedicated get/setLyrics() accessor, like pictures/ratings/chapters, and is
@@ -60,6 +60,7 @@ export abstract class BaseAudioFileImpl {
     this.fileHandle = fileHandle;
     this.sourcePath = sourcePath;
     this.originalSource = originalSource;
+    disposable(this);
     // taglib-t4sn: best-effort release when the wrapper is dropped without an
     // explicit dispose(). dispose() unregisters, so this only fires for
     // forgetful callers.

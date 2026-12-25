@@ -16,7 +16,7 @@ import { type NativeCall, nativeError } from "../native-error.ts";
 import { takeRoom, WasmArena } from "../wasi-memory.ts";
 import type { FileContent } from "../../utils/publish.ts";
 import type { WasiModule } from "./types.ts";
-import { dispose } from "../../utils/dispose.ts";
+import { disposable, dispose } from "../../utils/dispose.ts";
 
 /** The native last-error message (a NUL-terminated string in Wasm memory). */
 function lastErrorMessage(wasi: WasiModule): string {
@@ -215,7 +215,7 @@ export function liveContent(wasi: WasiModule, handle: number): FileContent {
     reader(longest) {
       const arena = new WasmArena(wasi);
       const { ptr } = arena.alloc(Math.max(longest, 1));
-      return {
+      return disposable({
         read(at, length) {
           nativeStatus(wasi, { operation: "read" }, () =>
             wasi.tl_live_copy_content(handle, at, ptr, length),
@@ -223,7 +223,7 @@ export function liveContent(wasi: WasiModule, handle: number): FileContent {
           return new Uint8Array(wasi.memory.buffer, ptr, length);
         },
         [dispose]: () => arena[dispose](),
-      };
+      });
     },
   };
 }

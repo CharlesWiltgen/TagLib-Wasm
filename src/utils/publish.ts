@@ -38,7 +38,7 @@ import {
 } from "./file-identity.ts";
 import { joinHostPath, splitHostPath } from "./path.ts";
 import { type SyncFile, type SyncFs, syncFs } from "./sync-fs.ts";
-import { dispose } from "./dispose.ts";
+import { disposable, dispose } from "./dispose.ts";
 
 /** A range of the content, and where the file that it is based on has it. */
 export type ContentRange = {
@@ -85,10 +85,11 @@ export function bytesContent(bytes: Uint8Array): FileContent {
   return {
     size: bytes.length,
     ranges: () => [{ at: 0, length: bytes.length, source: undefined }],
-    reader: () => ({
-      read: (at, length) => bytes.subarray(at, at + length),
-      [dispose]: () => undefined,
-    }),
+    reader: () =>
+      disposable({
+        read: (at, length) => bytes.subarray(at, at + length),
+        [dispose]: () => undefined,
+      }),
   };
 }
 

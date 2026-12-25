@@ -8,7 +8,9 @@
  * Node.js has the symbol and it cannot be deleted, so `Symbol` is replaced before the
  * bundles load.
  *
- * Usage: node scripts/smoke-no-dispose.mjs (needs a built dist/)
+ * With --added-later, an app adds a `Symbol.dispose` of its own after the import.
+ *
+ * Usage: node scripts/smoke-no-dispose.mjs [--added-later] (needs a built dist/)
  */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
@@ -31,6 +33,9 @@ const fixture = async (path) =>
   new Uint8Array(await readFile(at(`tests/test-files/${path}`)));
 const wasmBinary = new Uint8Array(await readFile(at("dist/taglib-web.wasm")));
 const { TagLib } = await import(at("dist/index.browser.js").href);
+const isAddedLater = process.argv.includes("--added-later");
+if (isAddedLater) Symbol.dispose = native("Symbol.dispose");
+const name = Symbol.dispose ?? Symbol.for("Symbol.dispose");
 
 const taglib = await TagLib.initialize({ wasmBinary });
 for (const path of [
@@ -49,8 +54,10 @@ for (const path of [
   assert.deepEqual(again.properties().title, ["Older"], path);
   assert.equal(again.getPictures().length, 1, path);
   // What a `using` statement of the caller does, once lowered.
-  for (const open of [file, again]) open[Symbol.for("Symbol.dispose")]();
+  for (const open of [file, again]) open[name]();
   assert.throws(() => file.properties(), { code: "HANDLE_DISPOSED" }, path);
 }
 
-console.log("the browser bundles run without Symbol.dispose");
+console.log(
+  `the browser bundles run ${isAddedLater ? "with a later" : "without"} Symbol.dispose`,
+);

@@ -10,7 +10,7 @@ import {
   captureDestinationExpectation,
   type PublishExpectation,
 } from "./publish.ts";
-import { dispose } from "./dispose.ts";
+import { disposable, dispose } from "./dispose.ts";
 
 /** A save's file, as noted when the save was called. */
 export type SaveDestination = {
@@ -131,7 +131,7 @@ export function createEditQueue(
       }
       release();
     };
-    return {
+    return disposable({
       destinations: captured.map((file, i) => noted(held[i], file)),
       async inTurn(edit) {
         try {
@@ -142,7 +142,7 @@ export function createEditQueue(
         }
       },
       [dispose]: end,
-    };
+    });
   };
 }
 

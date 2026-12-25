@@ -27,7 +27,7 @@ import { writeTagUpdate } from "../utils/tag-mapping.ts";
 import { withAudioFileSaveToFile } from "./with-audio-file.ts";
 import { getTagLib } from "./config.ts";
 import type { BatchItem, BatchOptions, BatchResult } from "./batch-types.ts";
-import { dispose } from "../utils/dispose.ts";
+import { disposable, dispose } from "../utils/dispose.ts";
 
 /** One file to update in a {@link writeTagsBatch} call. */
 export interface WriteTagUpdate {
@@ -120,13 +120,13 @@ async function executeWriteBatch<D, E extends Error>(
   errorOf: (error: unknown) => TagLibError | E,
 ): Promise<BatchResult<D, TagLibError | E>> {
   // An abort or a failure leaves entries that never get their turn.
-  using _noted = {
+  using _noted = disposable({
     [dispose]() {
       for (const target of targets) {
         if ("edit" in target) target.edit[dispose]();
       }
     },
-  };
+  });
   const { concurrency, continueOnError = true, onProgress, signal } = options;
   const groups = inGroups(targets, concurrency);
   const total = targets.length;

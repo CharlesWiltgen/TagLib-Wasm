@@ -6,7 +6,7 @@
  */
 
 import { taglibError, type TagLibError } from "../errors/base.ts";
-import { dispose } from "../utils/dispose.ts";
+import { disposable, dispose } from "../utils/dispose.ts";
 
 /**
  * Minimal memory interface: only `.buffer` is used (never `.grow()`).
@@ -60,6 +60,7 @@ export class WasmAlloc {
     this.#wasm = wasm;
     this.#ptr = takeRoom(size, (bytes) => wasm.malloc(bytes));
     this.#size = size;
+    disposable(this);
   }
 
   get ptr(): number {
@@ -181,6 +182,7 @@ export class WasmArena {
 
   constructor(wasm: WasmExports) {
     this.#wasm = wasm;
+    disposable(this);
   }
 
   /**
