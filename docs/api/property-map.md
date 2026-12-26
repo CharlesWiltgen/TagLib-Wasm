@@ -81,7 +81,8 @@ Object.values(PROPERTIES).forEach((prop) => {
   written anew as 2.4, with the same contents.
   `setProperties()` changes only the fields it names, on every format, and leaves the
   others as they are, including MP4 typed or binary freeform atoms
-  such as an integer `BARCODE`.
+  such as an integer `BARCODE`. The one exception is a field without any text, such as
+  an empty `BARCODE=` in a FLAC: a save after an edit can leave it out.
 - **Every value is text, and none is empty.** `properties()` returns every
   property that has a text value, and `getProperty()` always agrees with it. A
   yes or no reads as `"1"` or `"0"` (an iTunes podcast flag is `"1"`), and a genre
