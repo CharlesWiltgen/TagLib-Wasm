@@ -1,115 +1,98 @@
 /**
  * @fileoverview Property-based roundtrip tests using fast-check.
  *
- * Proves data integrity invariants across arbitrary tag values:
- * - Roundtrip: write → read → match
- * - Idempotency: write same tags twice → same result
+ * Text of every kind survives a save, in every way of storing it: ID3v2 (Latin-1 or
+ * UTF-16), Vorbis comment, MP4, ASF, APEv2, RIFF and Matroska.
  */
 
-import { afterAll, beforeAll, it } from "vite-plus/test";
+import { afterAll, beforeAll, expect, it } from "vite-plus/test";
 import * as fc from "fast-check";
 import {
   type BackendAdapter,
+  type BasicTags,
   forEachBackend,
   readFixture,
 } from "./backend-adapter.ts";
 
-// Non-empty strings: TagLib's C API treats empty strings as "don't change"
-// in some backends, so we test with actual values.
-const safeString = fc
-  .string({ minLength: 1, maxLength: 200 })
-  .filter((s) => !s.includes("\0"));
+// fc.string() alone gives short ASCII. A NUL is refused (thin6-text-boundary.test.ts), and
+// an empty text is a removal.
+const text = fc
+  .oneof(
+    fc.string({ unit: "grapheme", minLength: 1, maxLength: 60, size: "max" }),
+    fc.string({ unit: "binary", minLength: 1, maxLength: 60, size: "max" }),
+    fc.string({ unit: "binary-ascii", minLength: 1, maxLength: 9 }),
+    fc.string({
+      unit: fc
+        .integer({ min: 0xa0, max: 0xff })
+        .map((c) => String.fromCharCode(c)),
+      minLength: 1,
+      maxLength: 60,
+      size: "max",
+    }),
+    fc.string({
+      unit: "grapheme",
+      minLength: 300,
+      maxLength: 2000,
+      size: "max",
+    }),
+  )
+  .map((value) => value.replaceAll("\0", "") || "é");
 
-const tagRecord = fc.record({
-  title: safeString,
-  artist: safeString,
-  album: safeString,
+const tagRecord = fc.record(
+  {
+    title: text,
+    artist: text,
+    album: text,
+    year: fc.integer({ min: 1, max: 9999 }),
+    track: fc.integer({ min: 1, max: 999 }),
+  },
+  { noNullPrototype: true },
+);
+
+const FORMATS = [
+  "flac",
+  "mp3",
+  "m4a",
+  "ogg",
+  "opus",
+  "wav",
+  "wma",
+  "wv",
+  "mka",
+] as const;
+
+const written = ({ title, artist, album, year, track }: BasicTags) => ({
+  title,
+  artist,
+  album,
+  year,
+  track,
 });
 
 forEachBackend("Tag Roundtrip Properties", (adapter: BackendAdapter) => {
-  let flacBuffer: Uint8Array;
+  beforeAll(() => adapter.init());
+  afterAll(() => adapter.dispose());
 
-  beforeAll(async () => {
-    await adapter.init();
-    flacBuffer = await readFixture("flac");
-  });
-
-  afterAll(async () => {
-    await adapter.dispose();
-  });
-
-  it("roundtrip preserves arbitrary tag values (100 runs)", async () => {
-    await fc.assert(
-      fc.asyncProperty(tagRecord, async (tags) => {
-        const modified = await adapter.writeTags(flacBuffer, tags, "flac");
-        if (!modified) return true; // skip if write not supported
-
-        const readBack = (await adapter.readTags(modified, "flac")) as Record<
-          string,
-          unknown
-        >;
-        return (
-          readBack.title === tags.title &&
-          readBack.artist === tags.artist &&
-          readBack.album === tags.album
-        );
-      }),
-      { numRuns: 100 }, // 100 runs: balances coverage with test speed
-    );
-  });
-
-  it("idempotency: writing same tags twice produces same result (50 runs)", async () => {
-    await fc.assert(
-      fc.asyncProperty(tagRecord, async (tags) => {
-        const first = await adapter.writeTags(flacBuffer, tags, "flac");
-        if (!first) return true;
-
-        const second = await adapter.writeTags(first, tags, "flac");
-        if (!second) return true;
-
-        const firstTags = (await adapter.readTags(first, "flac")) as Record<
-          string,
-          unknown
-        >;
-        const secondTags = (await adapter.readTags(second, "flac")) as Record<
-          string,
-          unknown
-        >;
-
-        return (
-          firstTags.title === secondTags.title &&
-          firstTags.artist === secondTags.artist &&
-          firstTags.album === secondTags.album
-        );
-      }),
-      { numRuns: 50 }, // 50 runs: each iteration does 2 writes + 2 reads
-    );
-  });
-
-  it("roundtrip with numeric tags (50 runs)", async () => {
-    // year=0 and track=0 are treated as "unset" by some backends
-    const numericTags = fc.record({
-      title: safeString,
-      year: fc.integer({ min: 1, max: 9999 }),
-      track: fc.integer({ min: 1, max: 999 }),
+  for (const format of FORMATS) {
+    it(`${format}: any text and number reads as it was written, and again after a second save`, async () => {
+      const original = await readFixture(format);
+      await fc.assert(
+        fc.asyncProperty(tagRecord, async (tags) => {
+          const once = await adapter.writeTags(original, tags, format);
+          const twice = await adapter.writeTags(
+            once,
+            { comment: "again" },
+            format,
+          );
+          expect([
+            written(await adapter.readTags(once, format)),
+            written(await adapter.readTags(twice, format)),
+          ]).toStrictEqual([tags, tags]);
+        }),
+        // Few per case, as 36 cases run: 1,350 records of five fields. A save to a path
+        // waits for the disk.
+        { numRuns: adapter.source === "path" ? 15 : 60 },
+      );
     });
-
-    await fc.assert(
-      fc.asyncProperty(numericTags, async (tags) => {
-        const modified = await adapter.writeTags(flacBuffer, tags, "flac");
-        if (!modified) return true;
-
-        const readBack = (await adapter.readTags(modified, "flac")) as Record<
-          string,
-          unknown
-        >;
-        return (
-          readBack.title === tags.title &&
-          readBack.year === tags.year &&
-          readBack.track === tags.track
-        );
-      }),
-      { numRuns: 50 }, // 50 runs: numeric edge cases well covered
-    );
-  });
+  }
 });

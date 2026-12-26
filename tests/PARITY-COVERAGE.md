@@ -29,6 +29,9 @@ Both `BackendAdapter`s drive the public `AudioFile` API on the committed
 `dist/wasi/` copy, so `forEachBackend` rows dated before then did not cover the
 WASI adapter layer.
 
+`forEachBackend` runs each case four times: per backend on the bytes of a file, and
+on its path (`saveToFile()`). The path cases exist since 2026-12-26.
+
 ## Legend
 
 - **✓** – Exercised on this backend through the public `AudioFile` API.

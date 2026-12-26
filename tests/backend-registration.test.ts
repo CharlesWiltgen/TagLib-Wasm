@@ -41,9 +41,14 @@ it(
     ).toBeTruthy();
     expect(
       getAdapters()
-        .map((adapter) => adapter.kind)
+        .map(({ kind, source }) => `${kind} ${source}`)
         .sort(),
-    ).toStrictEqual(["emscripten", "wasi"]);
+    ).toStrictEqual([
+      "emscripten bytes",
+      "emscripten path",
+      "wasi bytes",
+      "wasi path",
+    ]);
 
     const buffer = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
     // Load through the adapters, which open the very artifacts asserted above,

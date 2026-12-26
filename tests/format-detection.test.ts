@@ -12,7 +12,7 @@ import {
   forEachBackend,
   readFixture,
 } from "./backend-adapter.ts";
-import { fileExists, type Format, FORMATS } from "./shared-fixtures.ts";
+import { type Format, FORMATS } from "./shared-fixtures.ts";
 
 /**
  * `FileType` members whose only reachable fixture is upstream TagLib's own test
@@ -103,7 +103,6 @@ forEachBackend("Niche Format Detection", (adapter: BackendAdapter) => {
 
   for (const { format, path } of NICHE_FORMATS) {
     it(`should report ${format} for ${path.split("/").pop()}`, async () => {
-      if (!fileExists(path)) return;
       const buffer = new Uint8Array(await readFile(path));
       const ext = path.slice(path.lastIndexOf(".") + 1);
       expect(await adapter.readFormat(buffer, ext)).toStrictEqual(format);
@@ -112,7 +111,6 @@ forEachBackend("Niche Format Detection", (adapter: BackendAdapter) => {
     // Main's adapter opened every buffer without a name; this keeps that
     // nameless coverage beside the extension-named case above.
     it(`should report ${format} for a nameless ${path.split("/").pop()} buffer`, async () => {
-      if (!fileExists(path)) return;
       const buffer = new Uint8Array(await readFile(path));
       expect(await adapter.readFormat(buffer, "")).toStrictEqual(format);
     });
