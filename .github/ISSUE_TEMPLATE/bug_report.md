@@ -33,7 +33,7 @@ What actually happened, including any error messages.
 **Environment:**
 
 - taglib-wasm version: [e.g., 0.3.6]
-- Runtime: [e.g., Node.js 24.24.0, Deno 2.9.6, Bun 1.4.2, Chrome 120]
+- Runtime: [e.g., Node.js 24.24.0, Deno 2.9.10, Bun 1.5.0, Chrome 120]
 - OS: [e.g., macOS 14, Ubuntu 22.04, Windows 11]
 
 **Audio file details:**

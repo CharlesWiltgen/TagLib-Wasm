@@ -497,14 +497,14 @@ jobs:
         with:
           # Pinned: "latest" resolves via the oven-sh/bun refs/tags API on
           # every run, which 503s intermittently from Actions runners
-          bun-version: 1.4.2
+          bun-version: 1.5.0
 
       - name: Setup Deno
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
           # Quoted so YAML keeps it a string. Deno is a supported consumer
           # runtime; the cross-runtime smoke below exercises it like Bun/Node.
-          deno-version: "2.9.6"
+          deno-version: "2.9.10"
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile

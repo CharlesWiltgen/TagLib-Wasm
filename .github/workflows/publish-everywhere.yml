@@ -337,7 +337,7 @@ jobs:
         # publish, including its Deno leg. Same pinned version as CI.
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
-          deno-version: "2.9.6"
+          deno-version: "2.9.10"
 
       - name: Verify the staged package before publishing
         if: steps.check.outputs.should-publish == 'true'
@@ -401,7 +401,7 @@ jobs:
 
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
-          deno-version: "2.9.6"
+          deno-version: "2.9.10"
 
       - name: Download build artifacts
         uses: actions/download-artifact@v8
@@ -472,7 +472,7 @@ jobs:
     steps:
       - uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
-          deno-version: "2.9.6"
+          deno-version: "2.9.10"
       - name: Instantiate both backends from the published JSR package
         env:
           VERSION: ${{ needs.prepare-and-build.outputs.version }}
@@ -990,7 +990,7 @@ jobs:
         # YAML keeps it a string.
         uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
         with:
-          deno-version: "2.9.6"
+          deno-version: "2.9.10"
 
       - name: Verify the published artifact
         # The registry copies are the deliverable, and nothing else here
