@@ -7,6 +7,7 @@
 
 import type { LoadTagLibOptions } from "./loader-types.ts";
 import type { TagLibModule } from "../wasm.ts";
+import { compiledWasm } from "./compiled-wasm.ts";
 import { type EmscriptenFactory, startEmscripten } from "./instantiate-wasm.ts";
 
 // The browser build rewrites both imports to "./taglib-wrapper.js", which lies beside the
@@ -27,13 +28,18 @@ async function loadFactory(): Promise<EmscriptenFactory> {
  *
  * Import paths use `./` because the browser bundle is output to `dist/`
  * alongside `taglib-wrapper.js` and `taglib-web.wasm` (copied by postbuild).
+ *
+ * Without a Wasm source in `options`, the module that a Workers entry gave comes first.
  */
 export async function loadTagLibModule(
   options?: LoadTagLibOptions,
 ): Promise<TagLibModule> {
+  const isSourceGiven =
+    options?.wasmModule || options?.wasmBinary || options?.wasmUrl;
+  const wasmModule = isSourceGiven ? undefined : compiledWasm();
   return startEmscripten(
     loadFactory,
-    options,
+    wasmModule ? { wasmModule } : options,
     // Resolve relative to the bundle location (dist/) only when needed:
     // workerd has no import.meta.url, and the wasmModule path must not touch it.
     () => new URL("./taglib-web.wasm", import.meta.url),

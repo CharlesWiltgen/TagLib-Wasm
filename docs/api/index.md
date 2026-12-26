@@ -1041,8 +1041,9 @@ static async initialize(options?: {
 
 - `options` (optional): Configuration for loading the WASM module
   - `wasmBinary`: Pre-loaded WASM binary (for offline usage)
-  - `wasmModule`: Precompiled Wasm module (Emscripten only; for Cloudflare
-    Workers, where runtime compilation is blocked)
+  - `wasmModule`: Precompiled Wasm module (Emscripten only; for a host that
+    blocks runtime compilation and a build tool that does not know the package's
+    `workerd` condition)
   - `wasmUrl`: Custom WASM URL
   - `forceWasmType`: Explicitly select `"wasi"` or `"emscripten"` backend
   - `disableOptimizations`: Disable runtime optimizations
@@ -1063,9 +1064,10 @@ const offlineTaglib = await TagLib.initialize({ wasmBinary });
 // With custom WASM URL
 const cdnTaglib = await TagLib.initialize({ wasmUrl: "/assets/taglib.wasm" });
 
-// Cloudflare Workers: a statically imported module, compiled at upload time
+// A statically imported module, compiled before the program runs. Cloudflare Workers
+// need this only where the build tool does not know the `workerd` condition
 import taglibWasm from "taglib-wasm/taglib-web.wasm";
-const workersTaglib = await TagLib.initialize({ wasmModule: taglibWasm });
+const moduleTaglib = await TagLib.initialize({ wasmModule: taglibWasm });
 
 // Force Emscripten backend
 const emscriptenTaglib = await TagLib.initialize({
@@ -2806,7 +2808,7 @@ Options passed to `TagLib.initialize()` to control how the Wasm module loads.
 ```typescript
 interface LoadTagLibOptions {
   wasmBinary?: ArrayBuffer | Uint8Array; // pre-loaded Wasm binary
-  wasmModule?: WebAssembly.Module; // precompiled module (Workers)
+  wasmModule?: WebAssembly.Module; // precompiled module
   wasmUrl?: string; // custom Wasm URL/path
   forceWasmType?: "wasi" | "emscripten"; // force a backend
   disableOptimizations?: boolean; // default false
@@ -2816,9 +2818,9 @@ interface LoadTagLibOptions {
 `wasmBinary` and `wasmModule` are Emscripten-only: supplying either selects the
 Emscripten backend in auto mode, and combining it with `forceWasmType: "wasi"`
 throws — the WASI backend loads from a filesystem path or URL, so use `wasmUrl`
-with it. `wasmModule` takes precedence over `wasmBinary` and `wasmUrl`; it is
-the path for Cloudflare Workers, where workerd rejects runtime Wasm compilation
-and code generation from strings. When a `forceWasmType` choice fails to load,
+with it. `wasmModule` takes precedence over `wasmBinary` and `wasmUrl`. In Cloudflare
+Workers, which reject runtime Wasm compilation, the package gives its own module
+when you name no source. When a `forceWasmType` choice fails to load,
 initialization throws rather than silently serving the other backend.
 
 #### TagLibErrorCode
@@ -2956,15 +2958,14 @@ const chapters = file.getChapters(); // Chapter[]
 
 ## Workers API
 
-The Full API works in Cloudflare Workers. Workers cannot compile Wasm at
-runtime, so import the packaged module and pass it to `TagLib.initialize`;
-Wrangler compiles it at upload time.
+The Full API and the Simple API work in Cloudflare Workers, without options.
+Workers cannot compile Wasm at runtime, so there the package imports its Wasm
+file as a module, which Wrangler compiles at upload time.
 
 ```typescript
-import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
-const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
+const taglib = await TagLib.initialize();
 
 // Use the same API as in other environments
 using file = await taglib.open(audioBuffer);

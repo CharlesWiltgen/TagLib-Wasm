@@ -43,7 +43,12 @@
     "legal/COPYING.LGPL"
   ],
   "type": "module",
-  "sideEffects": false,
+  "sideEffects": [
+    "./dist/index.workerd.js",
+    "./dist/index.unwasm.js",
+    "./dist/simple.workerd.js",
+    "./dist/simple.unwasm.js"
+  ],
   "main": "dist/index.js",
   "browser": "./dist/index.browser.js",
   "types": "dist/index.d.ts",
@@ -68,6 +73,11 @@
   },
   "exports": {
     ".": {
+      "workerd": {
+        "types": "./dist/index.workerd.d.ts",
+        "unwasm": "./dist/index.unwasm.js",
+        "default": "./dist/index.workerd.js"
+      },
       "browser": {
         "types": "./dist/index.browser.d.ts",
         "default": "./dist/index.browser.js"
@@ -79,6 +89,11 @@
     },
     "./taglib-web.wasm": "./dist/taglib-web.wasm",
     "./simple": {
+      "workerd": {
+        "types": "./dist/simple.workerd.d.ts",
+        "unwasm": "./dist/simple.unwasm.js",
+        "default": "./dist/simple.workerd.js"
+      },
       "browser": {
         "types": "./dist/simple.browser.d.ts",
         "default": "./dist/simple.browser.js"
@@ -194,7 +209,7 @@
   "packageManager": "pnpm@12.31.0",
   "knip": {
     "entry": [
-      "src/{index,index.browser,simple,simple.browser,folder,disc-folder,web,web.browser,rating}.ts!",
+      "src/{index,index.browser,index.workerd,index.unwasm,simple,simple.browser,simple.workerd,simple.unwasm,folder,disc-folder,web,web.browser,rating}.ts!",
       "tests/**/*.test.ts",
       "tests/**/*.bench.ts",
       "src/**/*.test.ts!",

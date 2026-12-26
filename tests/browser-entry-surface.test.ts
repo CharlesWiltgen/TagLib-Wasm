@@ -452,6 +452,43 @@ it("browser export conditions point at sources the build produces, and only the 
   ).toStrictEqual(NO_BROWSER_CONDITION);
 });
 
+it("the Workers condition comes first, and bundlers keep the files behind it", async () => {
+  const pkg = JSON.parse(
+    await readFile(new URL("package.json", ROOT), "utf8"),
+  ) as {
+    exports: Record<string, Record<string, unknown>>;
+    sideEffects: string[];
+  };
+  const forWorkers = Object.entries(pkg.exports)
+    .filter(([, target]) => target.workerd !== undefined)
+    .map(([subpath, target]) => ({
+      subpath,
+      conditions: Object.keys(target),
+      workerd: target.workerd as Record<"types" | "unwasm" | "default", string>,
+    }));
+
+  // Wrangler matches `workerd` and `browser`: the first one in the object wins.
+  expect(forWorkers.map(({ conditions }) => conditions)).toEqual([
+    ["workerd", "browser", "default"],
+    ["workerd", "browser", "default"],
+  ]);
+  expect(forWorkers.map(({ subpath, workerd }) => [subpath, workerd])).toEqual(
+    ["index", "simple"].map((name) => [
+      name === "index" ? "." : `./${name}`,
+      {
+        types: `./dist/${name}.workerd.d.ts`,
+        unwasm: `./dist/${name}.unwasm.js`,
+        default: `./dist/${name}.workerd.js`,
+      },
+    ]),
+  );
+  // Such a file only gives the Wasm module to the browser bundle. A bundler drops that
+  // statement from a file that the package calls free of side effects.
+  expect(pkg.sideEffects).toEqual(
+    forWorkers.flatMap(({ workerd }) => [workerd.default, workerd.unwasm]),
+  );
+});
+
 it("browser entries reach no Node-only module and no undeclared dependency", async () => {
   const pkg = JSON.parse(
     await readFile(new URL("package.json", ROOT), "utf8"),

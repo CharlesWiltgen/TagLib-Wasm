@@ -15,6 +15,8 @@
   "publish": {
     "exclude": [
       "**/*.test.ts",
+      "src/*.workerd.ts",
+      "src/*.unwasm.ts",
       "AGENTS.md",
       "api-extractor/",
       "api-report/",

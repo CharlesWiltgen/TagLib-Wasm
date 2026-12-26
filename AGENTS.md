@@ -535,7 +535,8 @@ a filesystem; a loud build error is the contract); `./web` has its own `browser`
 condition and builds there, resolving `taglib-web.wasm` alone. The browser
 entries (`index.browser.ts`, `simple.browser.ts`, `web.browser.ts`) must export
 every browser-capable Node export and no others — `tests/browser-entry-surface.test.ts`
-holds the classification. `"sideEffects": false` is set. Measured numbers, the
+holds the classification. `sideEffects` names only the `*.workerd.js` and `*.unwasm.js` files: a bundler drops their one statement
+otherwise. Measured numbers, the
 exact bundler invocations, and the method: README § "Bundle Size and
 Tree-Shaking".
 
@@ -637,7 +638,7 @@ send `error.toJSON()` and use `TagLibError.from()` there. Inside the library, on
 await TagLib.initialize(); // Default (auto)
 await TagLib.initialize({ wasmUrl: "https://cdn.example/t.wasm" }); // CDN streaming
 await TagLib.initialize({ wasmBinary: arrayBuffer }); // Embedded
-await TagLib.initialize({ wasmModule: importedWasm }); // Cloudflare Workers (static .wasm import)
+await TagLib.initialize({ wasmModule: importedWasm }); // A module that the build compiled (Cloudflare Workers need no option)
 await TagLib.initialize({ forceWasmType: "emscripten" }); // Force backend
 ```
 
@@ -698,14 +699,12 @@ await applyTagsToFile("song.flac", tags); // Format mapping is automatic
 ### Cloudflare Worker
 
 ```typescript
-import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 let taglib: Awaited<ReturnType<typeof TagLib.initialize>> | null = null;
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    // Workers cannot compile Wasm at runtime: pass the statically imported module.
-    taglib ??= await TagLib.initialize({ wasmModule: taglibWasm });
+    taglib ??= await TagLib.initialize();
     using file = await taglib.open(new Uint8Array(await request.arrayBuffer()));
     return Response.json({
       title: file.tag().title,
@@ -800,9 +799,11 @@ pnpm run smoke:browser  # prints the harness URL
 Open the printed URL with agent-browser and wait for
 `window.__taglibSmoke.ok === true`. The page reads, writes, adds cover art, and
 reads back against `dist/`. This is a release checklist item, not a CI job.
-`pnpm run smoke:workers` runs the Workerd static-module path in CI: a
-`CompiledWasm` import of `dist/taglib-web.wasm` is passed as `wasmModule`, so
-the Emscripten backend never compiles Wasm at runtime.
+`pnpm run smoke:workers` runs the built package in workerd in CI. Workers cannot
+compile Wasm at runtime, so `dist/{index,simple}.workerd.js` import
+`taglib-web.wasm` and give it to the browser bundle beside them. The `*.unwasm.js`
+twins do it with `?module`, which Nitro needs and older Cloudflare tools refuse. The
+`workerd` condition must stay before `browser` in `exports`.
 
 **Which tool runs what.** pnpm owns this project's dependency graph, its
 lockfiles, and script/`exec` invocations. npm remains, deliberately, the

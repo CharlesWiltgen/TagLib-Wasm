@@ -14,7 +14,9 @@
  */
 
 import { decode } from "@msgpack/msgpack";
-import { describe, expect, it, vi } from "vite-plus/test";
+import { describe, expect, it, onTestFinished, vi } from "vite-plus/test";
+import { giveCompiledWasm } from "../src/runtime/compiled-wasm.ts";
+import type { LoadTagLibOptions } from "../src/runtime/loader-types.ts";
 import { loadTagLibModule } from "../src/runtime/module-loader-browser.ts";
 
 const { factory } = vi.hoisted(() => ({
@@ -101,6 +103,28 @@ describe("browser module loader", () => {
     const resolved = config.locateFile?.("taglib-web.wasm");
     expect(resolved).toBeTypeOf("string");
     expect(new URL(resolved!).pathname.endsWith("/taglib-web.wasm")).toBe(true);
+  });
+
+  it("starts the module that the Workers entry gave, unless the caller names a source", async () => {
+    giveCompiledWasm({});
+    onTestFinished(() => giveCompiledWasm(undefined));
+    const configured = async (options?: LoadTagLibOptions) => {
+      factory.mockResolvedValueOnce(loadedModule());
+      await loadTagLibModule(options);
+      return Object.keys(factory.mock.calls.at(-1)?.[0] ?? {});
+    };
+
+    expect({
+      nothing: await configured(),
+      backendOnly: await configured({ forceWasmType: "emscripten" }),
+      wasmUrl: await configured({ wasmUrl: "https://cdn.example.test/a.wasm" }),
+      wasmBinary: await configured({ wasmBinary: new Uint8Array(4) }),
+    }).toEqual({
+      nothing: ["instantiateWasm"],
+      backendOnly: ["instantiateWasm"],
+      wasmUrl: ["locateFile"],
+      wasmBinary: ["wasmBinary"],
+    });
   });
 
   it("propagates an Emscripten factory failure", async () => {

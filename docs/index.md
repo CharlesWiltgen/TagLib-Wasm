@@ -70,11 +70,9 @@ import { TagLib } from "npm:taglib-wasm";
 
 ```typescript [Cloudflare Workers]
 // npm install taglib-wasm
-// Wrangler compiles taglib-web.wasm at upload time
-import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
-const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
+const taglib = await TagLib.initialize();
 ```
 
 :::

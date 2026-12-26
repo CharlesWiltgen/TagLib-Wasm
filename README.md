@@ -669,7 +669,7 @@ A one-file app that calls the function named, minified by esbuild, without the W
 | `pictureToDataURL` from `taglib-wasm/web` | 156 KB         | 0.2 KB         |
 
 A browser bundle is 51 KB with gzip. The browser also loads `taglib-web.wasm`, which is
-1,038 KB, or 370 KB with gzip. Rollup, Vite and webpack give similar sizes.
+1,155 KB, or 416 KB with gzip. Rollup, Vite and webpack give similar sizes.
 
 - **Import what you need** – In a Node.js bundle, an import from `taglib-wasm` adds only what
   you use. The browser entries are bundled in advance, so they cost about the same whatever
@@ -696,14 +696,14 @@ TypeScript reads the browser's types only if `tsconfig.json` names the condition
 
 `taglib-wasm` works across all major JavaScript runtimes:
 
-| Runtime                | Status  | Installation              | Notes                                                                                                                                                                                                        |
-| ---------------------- | ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Node.js**            | Full    | `npm install taglib-wasm` | Native TypeScript                                                                                                                                                                                            |
-| **Bun**                | Full    | `bun add taglib-wasm`     | Native TypeScript                                                                                                                                                                                            |
-| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                                                                                            |
-| **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                                                                             |
-| **Cloudflare Workers** | Full    | `npm install taglib-wasm` | Buffer-based (Emscripten) with a statically imported `taglib-web.wasm`; no filesystem, and no Simple API. See [Workers guide](https://charleswiltgen.github.io/TagLib-Wasm/advanced/cloudflare-workers.html) |
-| **Electron**           | Node.js | `npm install taglib-wasm` | Main process; renderer via IPC                                                                                                                                                                               |
+| Runtime                | Status  | Installation              | Notes                                                                                                                                                             |
+| ---------------------- | ------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Node.js**            | Full    | `npm install taglib-wasm` | Native TypeScript                                                                                                                                                 |
+| **Bun**                | Full    | `bun add taglib-wasm`     | Native TypeScript                                                                                                                                                 |
+| **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                                                 |
+| **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                                  |
+| **Cloudflare Workers** | Full    | `npm install taglib-wasm` | Full and Simple API, buffer-based (Emscripten); no filesystem. See [Workers guide](https://charleswiltgen.github.io/TagLib-Wasm/advanced/cloudflare-workers.html) |
+| **Electron**           | Node.js | `npm install taglib-wasm` | Main process; renderer via IPC                                                                                                                                    |
 
 ## Known Limitations
 

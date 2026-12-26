@@ -80,8 +80,8 @@ const DYN_RE = /\bimport\s*\(\s*["'`]([^"'`]+)["'`]\s*\)/g;
 const URL_RE =
   /new\s+URL\s*\(\s*["'`]([^"'`]+)["'`]\s*,\s*import\.meta\.url\s*\)/g;
 
-/** The single-file browser bundles (vite.config.ts browser-* configs). */
-const SELF_CONTAINED = /^(index|simple|web)\.browser\.js$/;
+/** The single-file entries for browsers and Workers (`singleFile` in vite.config.ts). */
+const SELF_CONTAINED = /^(index|simple|web)\.(browser|workerd|unwasm)\.js$/;
 
 const files = [];
 (function walk(dir) {
@@ -94,8 +94,9 @@ const files = [];
 
 function resolveTarget(fromFile, spec) {
   const base = dirname(fromFile);
-  const candidates = [resolve(base, spec)];
-  if (!/\.[a-z]+$/i.test(spec)) {
+  // A query (`taglib-web.wasm?module`) is for the bundler; the file has none.
+  const candidates = [resolve(base, spec.replace(/\?.*$/, ""))];
+  if (!/\.[a-z]+(\?|$)/i.test(spec)) {
     candidates.push(
       resolve(base, `${spec}.js`),
       resolve(base, spec, "index.js"),

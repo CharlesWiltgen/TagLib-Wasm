@@ -1,7 +1,8 @@
 # Cloudflare Workers
 
-`taglib-wasm` works on Cloudflare Workers using the same unified API as every
-other platform. No separate import path or limited API is needed.
+The Full API and the Simple API of `taglib-wasm` work on Cloudflare Workers as they do on every
+other platform, with the same import paths. A Worker has no file system, so the functions that
+take a path need the file's bytes instead, and there is no Folder API.
 
 ## Overview
 
@@ -17,57 +18,124 @@ npm install taglib-wasm
 
 ## Basic Setup
 
-Workers cannot compile Wasm at runtime, so import the packaged Wasm as a
-module and pass it to `TagLib.initialize`. Wrangler compiles it at upload time.
+There is nothing to set up for Wasm: `taglib-wasm` and `taglib-wasm/simple` bring their Wasm file
+with them, and Wrangler compiles it when it uploads the Worker.
 
 ### 1. Create a Worker
 
 ```typescript
 // src/index.ts
-import taglibWasm from "taglib-wasm/taglib-web.wasm";
+import { readProperties, readTags } from "taglib-wasm/simple";
+
+export default {
+  async fetch(request: Request): Promise<Response> {
+    if (request.method !== "POST") {
+      return new Response("Audio Metadata Service");
+    }
+
+    try {
+      const audioData = new Uint8Array(await request.arrayBuffer());
+      const tags = await readTags(audioData);
+      const properties = await readProperties(audioData);
+
+      return Response.json({
+        title: tags.title,
+        artist: tags.artist,
+        album: tags.album,
+        duration: properties?.duration,
+      });
+    } catch (error) {
+      return Response.json(
+        { error: (error as Error).message },
+        { status: 500 },
+      );
+    }
+  },
+};
+```
+
+### 2. Configure Wrangler
+
+```toml
+# wrangler.toml
+name = "audio-metadata-service"
+main = "src/index.ts"
+compatibility_date = "2026-06-01"
+```
+
+TagLib-Wasm does not need the `nodejs_compat` flag, but SvelteKit's `vite dev` does: it uses Node.js
+to load any Wasm file. The flag does no harm. Version 2 of Cloudflare's Vite plugin
+reads `cloudflare.config.ts` instead of this file.
+
+### 3. Try it and deploy
+
+```bash
+# Test locally
+wrangler dev
+
+wrangler deploy
+```
+
+## Use the full API
+
+`TagLib.initialize()` needs no options. Start it once, and keep it for the requests that follow:
+
+```typescript
 import { TagLib } from "taglib-wasm";
 
 let taglib: Awaited<ReturnType<typeof TagLib.initialize>> | null = null;
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    if (!taglib) {
-      taglib = await TagLib.initialize({ wasmModule: taglibWasm });
-    }
+    taglib ??= await TagLib.initialize();
 
-    const url = new URL(request.url);
-
-    if (url.pathname === "/metadata" && request.method === "POST") {
-      return handleMetadata(request);
-    }
-
-    return new Response("Audio Metadata Service", {
-      headers: { "content-type": "text/plain" },
+    using file = await taglib.open(new Uint8Array(await request.arrayBuffer()));
+    return Response.json({
+      title: file.tag().title,
+      artist: file.tag().artist,
+      duration: file.audioProperties()?.duration,
     });
   },
 };
-
-async function handleMetadata(request: Request): Promise<Response> {
-  try {
-    const audioData = new Uint8Array(await request.arrayBuffer());
-
-    using file = await taglib!.open(audioData);
-    const tag = file.tag();
-    const props = file.audioProperties();
-
-    return Response.json({
-      title: tag.title,
-      artist: tag.artist,
-      album: tag.album,
-      duration: props?.duration,
-    });
-  } catch (error) {
-    return Response.json({ error: (error as Error).message }, { status: 500 });
-  }
-}
 ```
 
-### 2. Declare the Wasm module type
+## How the Wasm file is loaded
+
+Workerd rejects runtime Wasm compilation (`Wasm code generation disallowed by
+embedder`) and code generation from strings (`eval` / `new Function`). In a Worker,
+the package's `workerd` export condition therefore selects files that import
+`taglib-web.wasm` as a module. It is compiled when the Worker is uploaded. Do not fetch or
+instantiate the Wasm bytes inside a Worker.
+
+Your build tool must know that condition, and must be able to import a Wasm file. Wrangler,
+Cloudflare's Vite plugin and Cloudflare's Vitest integration do both, and so does Nitro 3.
+Nitro 2 needs its Wasm support switched on, and so does Nuxt, under `nitro` in its configuration:
+
+```typescript
+// nitro.config.ts
+export default defineNitroConfig({
+  preset: "cloudflare_module",
+  experimental: { wasm: true },
+});
+```
+
+The Wasm file is then part of the Worker, also if the Worker never starts TagLib-Wasm. One that
+needs only the pure functions can import them from `taglib-wasm/rating` or
+`taglib-wasm/disc-folder`, which bring no Wasm.
+
+### Give the Wasm module yourself
+
+Before 3.0.3 a Worker had to import the Wasm file itself, and only the Full API worked. That still
+works, and it is the way for a tool that does not know the `workerd` condition:
+
+```typescript
+import taglibWasm from "taglib-wasm/taglib-web.wasm";
+import { TagLib } from "taglib-wasm";
+
+const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
+```
+
+TypeScript needs a type for such an import:
 
 ```typescript
 // src/wasm.d.ts
@@ -77,60 +145,20 @@ declare module "*.wasm" {
 }
 ```
 
-### 3. Configure wrangler.toml
-
-```toml
-name = "audio-metadata-service"
-main = "src/index.ts"
-compatibility_date = "2024-01-01"
-
-[build]
-command = "npm run build"
-
-[[rules]]
-type = "CompiledWasm"
-globs = ["**/*.wasm"]
-fallthrough = true
-```
-
-### 4. Deploy
-
-The `nodejs_compat` flag is not needed, and does no harm.
-
-```bash
-wrangler deploy
-
-# Test locally
-wrangler dev
-```
-
-## Use the full API
-
-`TagLib.initialize({ wasmModule })` is the only way to start TagLib-Wasm in a Worker. The functions
-of the Simple API, such as `readTags()` and `applyTags()`, load the Wasm file themselves, which a
-Worker does not allow: they throw `INITIALIZATION`.
-
-## Why the static module import
-
-Workerd rejects runtime Wasm compilation (`Wasm code generation disallowed by
-embedder`) and code generation from strings (`eval` / `new Function`). The
-`taglib-web.wasm` package export is a `WebAssembly.Module` compiled when the
-Worker is uploaded; `TagLib.initialize({ wasmModule })` instantiates it through
-Emscripten's `instantiateWasm` hook. Do not fetch or instantiate the wasm bytes
-inside a Worker.
-
 ## Writing Tags
 
 ```typescript
+import { applyTags } from "taglib-wasm/simple";
+
 async function handleEdit(request: Request): Promise<Response> {
   const audioData = new Uint8Array(await request.arrayBuffer());
 
-  const modified = await taglib!.edit(audioData, (file) => {
-    file.tag().setTitle("New Title");
-    file.tag().setArtist("New Artist");
+  const { bytes } = await applyTags(audioData, {
+    title: "New Title",
+    artist: "New Artist",
   });
 
-  return new Response(modified, {
+  return new Response(bytes, {
     headers: { "content-type": "application/octet-stream" },
   });
 }
@@ -141,6 +169,8 @@ async function handleEdit(request: Request): Promise<Response> {
 Process multiple files in a single request:
 
 ```typescript
+import { readProperties, readTags } from "taglib-wasm/simple";
+
 interface BatchRequest {
   files: Array<{
     name: string;
@@ -157,14 +187,13 @@ async function handleBatch(request: Request): Promise<Response> {
         const audioData = Uint8Array.from(atob(file.data), (c) =>
           c.charCodeAt(0),
         );
-        using audioFile = await taglib!.open(audioData);
-        const tag = audioFile.tag();
-        const props = audioFile.audioProperties();
+        const tags = await readTags(audioData);
+        const properties = await readProperties(audioData);
         return {
           name: file.name,
-          title: tag.title,
-          artist: tag.artist,
-          duration: props?.duration,
+          title: tags.title,
+          artist: tags.artist,
+          duration: properties?.duration,
         };
       } catch (error) {
         return { name: file.name, error: (error as Error).message };
@@ -189,7 +218,7 @@ async function handleBatch(request: Request): Promise<Response> {
 wrangler dev
 
 # Test with curl
-curl -X POST http://localhost:8787/metadata \
+curl -X POST http://localhost:8787 \
   --data-binary @test.mp3 \
   --header "Content-Type: application/octet-stream"
 ```

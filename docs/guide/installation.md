@@ -28,11 +28,9 @@ import { TagLib } from "npm:taglib-wasm";
 
 ```typescript [Cloudflare Workers]
 // npm install taglib-wasm
-// Wrangler compiles taglib-web.wasm at upload time
-import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
-const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
+const taglib = await TagLib.initialize();
 ```
 
 :::
@@ -40,8 +38,8 @@ const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
 > **Note:** Deno can install from JSR (`jsr:@charlesw/taglib-wasm`) or from npm
 > (`npm:taglib-wasm`) — both channels are published for every release.
 
-Cloudflare Workers cannot compile Wasm at runtime, so its tab imports the
-packaged module and Wrangler compiles it at upload. See the
+Cloudflare Workers cannot compile Wasm at runtime, so there the package imports its
+Wasm file as a module, which Wrangler compiles at upload. See the
 [Workers guide](/advanced/cloudflare-workers).
 
 ### Runtime Requirements
@@ -151,14 +149,14 @@ esbuild, Vite and webpack need no settings. Rollup needs
 
 ## Import Paths
 
-| Import                    | Exports                                                                                   | Where it runs                                                                                                                                                                                                     |
-| ------------------------- | ----------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `taglib-wasm`             | The barrel: Full API, Folder API, ratings, chapters, `bwf`, `groupAlbums`                 | Any runtime, resolving the `browser` condition — in a browser build the filesystem exports (`scanFolder`, `findDuplicates`, …) are absent, which is a compile error naming the export rather than a bundler error |
-| `taglib-wasm/simple`      | Simple API: `readTags`, `applyTagsToFile`, batch reads/writes, cover art, media checksums | Any runtime except Cloudflare Workers, resolving the `browser` condition                                                                                                                                          |
-| `taglib-wasm/folder`      | The filesystem Folder API: `scanFolder`, `findDuplicates`, `exportFolderMetadata`         | Node.js / Bun / Deno only. The entry is non-browser by design (no `browser` condition), so a browser-targeted build fails loudly                                                                                  |
-| `taglib-wasm/disc-folder` | `groupAlbums`, `discFolderInfo` — pure functions over a scan result                       | Any runtime, browsers included (pure JavaScript)                                                                                                                                                                  |
-| `taglib-wasm/web`         | Browser media helpers: `pictureToDataURL`, `dataURLToPicture`, canvas and file helpers    | Any runtime; the `browser` condition resolves an Emscripten-only build that pulls `taglib-web.wasm` alone                                                                                                         |
-| `taglib-wasm/rating`      | `RatingUtils` conversions                                                                 | Any runtime (pure JavaScript)                                                                                                                                                                                     |
+| Import                    | Exports                                                                                   | Where it runs                                                                                                                                                                                                                                       |
+| ------------------------- | ----------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `taglib-wasm`             | The barrel: Full API, Folder API, ratings, chapters, `bwf`, `groupAlbums`                 | Any runtime, resolving the `browser` condition (`workerd` in Cloudflare Workers) — in a browser build the filesystem exports (`scanFolder`, `findDuplicates`, …) are absent, which is a compile error naming the export rather than a bundler error |
+| `taglib-wasm/simple`      | Simple API: `readTags`, `applyTagsToFile`, batch reads/writes, cover art, media checksums | Any runtime, resolving the `browser` condition (`workerd` in Cloudflare Workers)                                                                                                                                                                    |
+| `taglib-wasm/folder`      | The filesystem Folder API: `scanFolder`, `findDuplicates`, `exportFolderMetadata`         | Node.js / Bun / Deno only. The entry is non-browser by design (no `browser` condition), so a browser-targeted build fails loudly                                                                                                                    |
+| `taglib-wasm/disc-folder` | `groupAlbums`, `discFolderInfo` — pure functions over a scan result                       | Any runtime, browsers included (pure JavaScript)                                                                                                                                                                                                    |
+| `taglib-wasm/web`         | Browser media helpers: `pictureToDataURL`, `dataURLToPicture`, canvas and file helpers    | Any runtime; the `browser` condition resolves an Emscripten-only build that pulls `taglib-web.wasm` alone                                                                                                                                           |
+| `taglib-wasm/rating`      | `RatingUtils` conversions                                                                 | Any runtime (pure JavaScript)                                                                                                                                                                                                                       |
 
 Import only the subpath you need. Importing the barrel does not pull in the
 Folder or Web API — on Node.js, Bun and Deno every bundler tree-shakes to leaf

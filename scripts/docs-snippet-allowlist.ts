@@ -13,6 +13,8 @@ export const ALLOWLIST: Record<string, string> = {
     "Shows the Deno and Node.js imports as alternatives in one block; duplicate TagLib and readTags bindings are intentional.",
   "README.md#1":
     "Shows the JSR and npm import specifiers as alternatives in one block; the duplicate TagLib binding is intentional.",
+  "docs/advanced/cloudflare-workers.md#6":
+    "Compiles with Cloudflare's types, whose Response takes any Uint8Array; the DOM types of this gate do not (taglib-8yd0).",
   "docs/advanced/troubleshooting.md#1":
     "Shows four runtime-specific import alternatives in one block; duplicate TagLib bindings are intentional.",
   "docs/guide/installation.md#1":

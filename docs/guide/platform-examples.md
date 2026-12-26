@@ -233,12 +233,11 @@ Workers are buffer-only with constrained memory. Use the same unified API import
 as every other platform:
 
 ```typescript
-import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
+    const taglib = await TagLib.initialize();
 
     const audioData = new Uint8Array(await request.arrayBuffer());
     using file = await taglib.open(audioData);

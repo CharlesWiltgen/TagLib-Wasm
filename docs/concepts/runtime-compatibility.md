@@ -106,12 +106,11 @@ using tagFileFromFetch = await taglib.open(audioDataFromFetch);
   [Cloudflare Workers Guide](/advanced/cloudflare-workers)
 
 ```typescript
-import taglibWasm from "taglib-wasm/taglib-web.wasm";
 import { TagLib } from "taglib-wasm";
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    const taglib = await TagLib.initialize({ wasmModule: taglibWasm });
+    const taglib = await TagLib.initialize();
     const audioData = new Uint8Array(await request.arrayBuffer());
     using file = await taglib.open(audioData);
 

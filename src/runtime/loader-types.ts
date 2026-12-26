@@ -23,9 +23,10 @@ export interface LoadTagLibOptions {
   /**
    * Precompiled Wasm module (Emscripten backend only).
    *
-   * For hosts that cannot compile Wasm at runtime — Cloudflare Workers — where
-   * a static `.wasm` import is already a WebAssembly.Module. Takes precedence
-   * over `wasmBinary` and `wasmUrl`; forcing the WASI backend throws.
+   * For hosts that cannot compile Wasm at runtime, where a static `.wasm` import
+   * is already a WebAssembly.Module. In Cloudflare Workers the package gives its
+   * own when no source is named. Takes precedence over `wasmBinary` and `wasmUrl`;
+   * forcing the WASI backend throws.
    */
   wasmModule?: WebAssembly.Module;
 

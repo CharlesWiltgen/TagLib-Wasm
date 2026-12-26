@@ -53,6 +53,13 @@ const BROWSER_COMMENTS = {
  */
 const BROWSER_BUNDLED_DEPS = ["@msgpack/msgpack"];
 
+/**
+ * rolldown emits //#region banners outside the comments filter; they carry no code and leak
+ * internal source paths into the published bundle.
+ */
+const withoutRegions = (code: string): string =>
+  code.replace(/^\/\/#region .*\r?\n/gm, "");
+
 /** The rolldown equivalent of the retired esbuild browser-redirect plugin: same redirects, same stubs. */
 function browserRedirect(): TsdownPlugin {
   return {
@@ -79,16 +86,50 @@ function browserRedirect(): TsdownPlugin {
       if (source.endsWith("node-fs.ts")) return "\0taglib:node-fs-stub";
       return null;
     },
-    renderChunk(code) {
-      // rolldown emits //#region banners outside the comments filter; they
-      // carry no code and leak internal source paths into the published bundle.
-      return code.replace(/^\/\/#region .*\r?\n/gm, "");
-    },
+    renderChunk: withoutRegions,
     load(id) {
       if (id === "\0taglib:platform-io-stub") return PLATFORM_IO_BROWSER_STUB;
       if (id === "\0taglib:node-fs-stub") return NODE_FS_BROWSER_STUB;
       return null;
     },
+  };
+}
+
+/**
+ * A Workers entry only gives the Wasm file to the browser bundle, so both stay the separate
+ * files that lie beside it in dist/.
+ */
+function workerdSiblings(): TsdownPlugin {
+  return {
+    name: "taglib-workerd-siblings",
+    resolveId(source) {
+      const wasmImport = /\/taglib-web\.wasm(\?module)?$/.exec(source);
+      if (wasmImport) return { id: `.${wasmImport[0]}`, external: true };
+      if (source.endsWith(".browser.ts")) {
+        return { id: source.replace(/\.ts$/, ".js"), external: true };
+      }
+      return null;
+    },
+    renderChunk: withoutRegions,
+  };
+}
+
+/** An entry for browsers or Workers, emitted as one file. */
+function singleFile(name: string, entry: string, plugin: TsdownPlugin) {
+  return {
+    name,
+    entry: [entry],
+    outDir: "dist",
+    failOnWarn: true,
+    target: "es2020",
+    platform: "browser" as const,
+    fixedExtension: false,
+    dts: false,
+    clean: false,
+    minify: { compress: false, mangle: false },
+    outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
+    deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
+    plugins: [plugin],
   };
 }
 
@@ -356,6 +397,8 @@ export default defineConfig({
         "!src/**/*.test.ts",
         // Owned by their own configs, which emit them as single files.
         "!src/*.browser.ts",
+        "!src/*.workerd.ts",
+        "!src/*.unwasm.ts",
         "!src/disc-folder.ts",
       ],
       outDir: "dist",
@@ -403,7 +446,7 @@ export default defineConfig({
       dts: false,
       clean: false,
     },
-    // THREE single-entry configs, not one 3-entry config:
+    // Single-entry configs, not one config with all entries:
     // `outputOptions: { codeSplitting: false }` is rejected with multiple
     // inputs ("[INVALID_OPTION] … multiple inputs are not supported when
     // «output.codeSplitting» is false"), and rolldown's default splitting
@@ -418,52 +461,14 @@ export default defineConfig({
     // bundles ~800 B larger), and it is the one class of comment in these
     // files a consumer needs. So keep the annotations and legal notices, drop
     // the prose. rolldown's `//#region` banners are not comments it filters, so
-    // they remain; they carry no code. All three entries are smaller than their
+    // they remain; they carry no code. The browser entries are smaller than their
     // 2.3.0 files, raw and gzipped.
-    {
-      name: "browser-index",
-      entry: ["src/index.browser.ts"],
-      outDir: "dist",
-      failOnWarn: true,
-      target: "es2020",
-      platform: "browser",
-      fixedExtension: false,
-      dts: false,
-      clean: false,
-      minify: { compress: false, mangle: false },
-      outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
-      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
-      plugins: [browserRedirect()],
-    },
-    {
-      name: "browser-simple",
-      entry: ["src/simple.browser.ts"],
-      outDir: "dist",
-      failOnWarn: true,
-      target: "es2020",
-      platform: "browser",
-      fixedExtension: false,
-      dts: false,
-      clean: false,
-      minify: { compress: false, mangle: false },
-      outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
-      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
-      plugins: [browserRedirect()],
-    },
-    {
-      name: "browser-web",
-      entry: ["src/web.browser.ts"],
-      outDir: "dist",
-      failOnWarn: true,
-      target: "es2020",
-      platform: "browser",
-      fixedExtension: false,
-      dts: false,
-      clean: false,
-      minify: { compress: false, mangle: false },
-      outputOptions: { codeSplitting: false, comments: BROWSER_COMMENTS },
-      deps: { alwaysBundle: BROWSER_BUNDLED_DEPS },
-      plugins: [browserRedirect()],
-    },
+    singleFile("browser-index", "src/index.browser.ts", browserRedirect()),
+    singleFile("browser-simple", "src/simple.browser.ts", browserRedirect()),
+    singleFile("browser-web", "src/web.browser.ts", browserRedirect()),
+    singleFile("workerd-index", "src/index.workerd.ts", workerdSiblings()),
+    singleFile("workerd-simple", "src/simple.workerd.ts", workerdSiblings()),
+    singleFile("unwasm-index", "src/index.unwasm.ts", workerdSiblings()),
+    singleFile("unwasm-simple", "src/simple.unwasm.ts", workerdSiblings()),
   ],
 });
