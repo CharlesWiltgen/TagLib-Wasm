@@ -3,8 +3,8 @@
 /**
  * @fileoverview Synchronize the package version across the repo.
  *
- * Propagates a version to package.json, jsr.json and src/version.ts, and
- * checks that all three agree.
+ * Propagates a version to package.json, jsr.json, src/version.ts and the links in
+ * docs and examples that load a file of one exact version, and checks that all agree.
  *
  * Usage:
  *   pnpm exec tsx scripts/sync-version.ts patch
@@ -12,8 +12,10 @@
  *   pnpm exec tsx scripts/sync-version.ts major
  *   pnpm exec tsx scripts/sync-version.ts set 1.2.3
  *   pnpm exec tsx scripts/sync-version.ts check
+ *   pnpm exec tsx scripts/sync-version.ts files
  */
 
+import { spawnSync } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 
 interface PackageJson {
@@ -24,6 +26,40 @@ interface PackageJson {
 const PACKAGE_JSON_PATH = "./package.json";
 const JSR_MANIFEST_PATH = "./jsr.json";
 const VERSION_TS_PATH = "./src/version.ts";
+
+/** The version in a link such as https://cdn.jsdelivr.net/npm/taglib-wasm@1.2.3/dist/… */
+const LINKED_VERSION = /(?<=\/taglib-wasm@)\d+\.\d+\.\d+[^/\s]*(?=\/dist\/)/g;
+
+/** The tracked docs and examples that link to a file of one exact version. */
+function filesWithLinks(): string[] {
+  const pattern = "/taglib-wasm@[0-9]+[.][0-9]+[.][0-9]+[^/[:space:]]*/dist/";
+  const paths = ["docs", "examples", ":(glob)*.md"];
+  const { status, stdout, stderr } = spawnSync(
+    "git",
+    ["grep", "-zlE", "--no-color", pattern, "--", ...paths],
+    { encoding: "utf8" },
+  );
+  if (status !== 0 && status !== 1) {
+    throw new Error(`Cannot list the files with links: git grep: ${stderr}`);
+  }
+  return stdout.split("\0").filter(Boolean);
+}
+
+async function filesWithOtherLinks(version: string): Promise<string[]> {
+  const files: string[] = [];
+  for (const file of filesWithLinks()) {
+    const linked = (await readFile(file, "utf8")).match(LINKED_VERSION) ?? [];
+    if (linked.some((other) => other !== version)) files.push(file);
+  }
+  return files;
+}
+
+async function updateLinks(files: string[], newVersion: string): Promise<void> {
+  for (const file of files) {
+    const content = await readFile(file, "utf8");
+    await writeFile(file, content.replace(LINKED_VERSION, newVersion));
+  }
+}
 
 /**
  * Read and parse JSON file
@@ -101,7 +137,10 @@ async function checkVersions(): Promise<boolean> {
     // jsr.json not found
   }
 
+  const otherLinks = await filesWithOtherLinks(packageJson.version);
+
   const allMatch =
+    otherLinks.length === 0 &&
     (!versionTsVersion || versionTsVersion === packageJson.version) &&
     (!jsrVersion || jsrVersion === packageJson.version);
 
@@ -111,6 +150,9 @@ async function checkVersions(): Promise<boolean> {
   }
   if (jsrVersion) {
     console.log(`jsr.json:                       ${jsrVersion}`);
+  }
+  for (const file of otherLinks) {
+    console.log(`Link to another version in:     ${file}`);
   }
   console.log(
     `Status: ${allMatch ? "✅ Versions match" : "❌ Versions differ"}`,
@@ -170,6 +212,9 @@ async function updateVersion(newVersion: string): Promise<void> {
 
   const oldVersion = packageJson.version;
 
+  // Before the first write: a failure here leaves every file as it was.
+  const otherLinks = await filesWithOtherLinks(newVersion);
+
   // Update versions
   packageJson.version = newVersion;
 
@@ -182,10 +227,13 @@ async function updateVersion(newVersion: string): Promise<void> {
   // Update jsr.json (the JSR package manifest)
   const updatedJsr = await updateJsrManifest(newVersion);
 
+  await updateLinks(otherLinks, newVersion);
+
   console.log(`✅ Updated version: ${oldVersion} → ${newVersion}`);
   console.log(`   Updated: package.json`);
   console.log(`   Updated: src/version.ts`);
   if (updatedJsr) console.log(`   Updated: jsr.json`);
+  for (const file of otherLinks) console.log(`   Updated: ${file}`);
 }
 
 /**
@@ -202,6 +250,7 @@ async function main() {
     console.error("  major     - Increment major version (x.0.0)");
     console.error("  set <ver> - Set specific version");
     console.error("  check     - Check if versions match");
+    console.error("  files     - List the files that state the version");
     process.exit(1);
   }
 
@@ -210,6 +259,16 @@ async function main() {
       case "check": {
         const match = await checkVersions();
         process.exit(match ? 0 : 1);
+        break;
+      }
+
+      case "files": {
+        const manifests = [
+          PACKAGE_JSON_PATH,
+          VERSION_TS_PATH,
+          JSR_MANIFEST_PATH,
+        ];
+        console.log([...manifests, ...filesWithLinks()].join("\n"));
         break;
       }
 

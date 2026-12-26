@@ -773,11 +773,11 @@ publish_release() {
         exit 1
     fi
 
-    # Commit version changes (skip if already at target version). The list must
-    # name every file sync-version.ts writes (jsr.json included — CI's
-    # check-jsr-package-files.sh asserts it matches package.json, so a bump that
-    # leaves it behind fails Package Compatibility).
-    git add package.json src/version.ts jsr.json
+    # Commit version changes (skip if already at target version). sync-version.ts
+    # names the files it writes: one left behind fails CI, or is published stale.
+    local version_files
+    version_files=$(pnpm exec tsx scripts/sync-version.ts files) || exit 1
+    git add --pathspec-from-file=- <<<"$version_files"
     if git diff --cached --quiet; then
         print_warning "Version already at $version, skipping commit"
     else
