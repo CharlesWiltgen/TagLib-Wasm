@@ -74,14 +74,14 @@ inline bool is_frame_id(const FrameArea& area, unsigned int at) {
 }
 
 /**
- * Where the frame at \a at can end, as its header states its size, the
- * standard reading first; none when no frame that fits stands there.
+ * Where what stands at \a at can end if it is a frame, whatever its ID, as its
+ * header states its size, the standard reading first; none when it does not fit.
  */
-inline std::vector<unsigned int> stated_ends(const FrameArea& area,
-                                             unsigned int at) {
+inline std::vector<unsigned int> ends_by_size(const FrameArea& area,
+                                              unsigned int at) {
     const unsigned int headerSize = frame_header_size(area.version);
     std::vector<unsigned int> ends;
-    if (!is_frame_id(area, at) || area.size() - at < headerSize) return ends;
+    if (at > area.size() || area.size() - at < headerSize) return ends;
     const unsigned int idSize = area.version == 2 ? 3 : 4;
     const ByteVector field = area.bytes.mid(at + idSize, idSize);
     const unsigned int start = at + headerSize;
@@ -97,13 +97,57 @@ inline std::vector<unsigned int> stated_ends(const FrameArea& area,
     return ends;
 }
 
+/** Where the frame at \a at can end; none when no frame that fits stands there. */
+inline std::vector<unsigned int> stated_ends(const FrameArea& area,
+                                             unsigned int at) {
+    return is_frame_id(area, at) ? ends_by_size(area, at) : std::vector<unsigned int>();
+}
+
+/**
+ * More zeros than the content of a frame ends in, but for rare exceptions: a size that
+ * leads this far into the padding does so by chance.
+ */
+inline constexpr unsigned int kChance = 4;
+
+/**
+ * Where the frame at \a at ends whose ID is not valid, such as one in lower case, or
+ * nothing. TagLib stops there and loses all behind it. Only the size tells that it is a
+ * frame: it has to lead to one with a valid ID or to the padding, over some more of its
+ * kind at most. \a left bounds how many are looked at.
+ */
+inline std::optional<unsigned int> unnamed_frame_end(const FrameArea& area,
+                                                     unsigned int at, int& left) {
+    if (--left < 0 || area.ends(at) || is_frame_id(area, at) ||
+        area.bytes[static_cast<int>(at)] == 0) {
+        return std::nullopt;
+    }
+    for (const unsigned int end : ends_by_size(area, at)) {
+        const bool isEmpty = end == at + frame_header_size(area.version);
+        const bool leadsOn = area.ends(end)
+                                 ? !isEmpty && end < area.padding + kChance
+                                 : !stated_ends(area, end).empty() ||
+                                       unnamed_frame_end(area, end, left).has_value();
+        if (leadsOn) return end;
+    }
+    return std::nullopt;
+}
+
+inline std::optional<unsigned int> unnamed_frame_end(const FrameArea& area,
+                                                     unsigned int at) {
+    // More in a row than real tags hold; a hostile tag pays no more than this.
+    int left = 32;
+    return unnamed_frame_end(area, at, left);
+}
+
 /**
  * Whether a frame may end at \a at: in front of \a following more, at least
- * one, or of fewer and then only padding.
+ * one, or of fewer and then only padding. One whose ID is not valid is enough, as
+ * it leads to another itself.
  */
 inline bool is_frame_end(const FrameArea& area, unsigned int at,
                          unsigned int following) {
     if (area.ends(at)) return true;
+    if (!is_frame_id(area, at)) return unnamed_frame_end(area, at).has_value();
     const auto next = stated_ends(area, at);
     return std::any_of(next.begin(), next.end(), [&](unsigned int end) {
         return following == 1 || is_frame_end(area, end, following - 1);
@@ -120,16 +164,15 @@ inline bool is_frame_end(const FrameArea& area, unsigned int at,
  */
 inline std::optional<unsigned int> frame_end(const FrameArea& area,
                                              unsigned int at) {
+    if (!is_frame_id(area, at)) return unnamed_frame_end(area, at);
     const auto ends = stated_ends(area, at);
     for (const unsigned int needed : {2U, 1U}) {
         for (const unsigned int end : ends) {
             const unsigned int following = end == ends.front() ? needed : needed * 2;
             if (!is_frame_end(area, end, following)) continue;
             // With junk behind the frame the standard reading leads nowhere,
-            // and the other one into the padding by chance. A frame's content
-            // does not end in this many zeros but for rare exceptions, which
-            // TagLib then reads.
-            constexpr unsigned int kChance = 4;
+            // and the other one into the padding by chance. TagLib then reads
+            // the exceptions.
             const bool chance = end != ends.front() && end < area.size() &&
                                 end >= area.padding + kChance;
             if (!chance) return end;
@@ -182,7 +225,8 @@ inline std::optional<unsigned int> frames_start(const ByteVector& data,
     for (const unsigned int start : {standard, other}) {
         // Not inside the size field and the flags, which no header lacks.
         if (start < field.size() + 2 || start > data.size()) continue;
-        if (frame_end(FrameArea(version, data.mid(start)), 0)) return start;
+        const FrameArea frames(version, data.mid(start));
+        if (is_frame_id(frames, 0) && frame_end(frames, 0)) return start;
     }
     // Neither does, as in front of damage: they start where a frame stands.
     const unsigned int taglibs = taglib_frames_start(data);
@@ -409,8 +453,9 @@ inline ByteVector write_tag(unsigned int version, char flags,
 inline constexpr unsigned int kReadPadding = 32;
 
 /**
- * \a raw, a whole tag, as TagLib reads all of it. A damaged tag keeps its
- * frames as they are; TagLib reads them up to the damage.
+ * \a raw, a whole tag, as TagLib reads all of it: without the frames whose ID is not
+ * valid, where it would stop. A damaged tag keeps the others as they are; TagLib reads
+ * them up to the damage.
  */
 inline ByteVector readable_form(const ByteVector& raw) {
     const auto body = tag_body(raw);
@@ -419,11 +464,20 @@ inline ByteVector readable_form(const ByteVector& raw) {
     if (!plain) {
         const char flags = static_cast<char>(
             body->flags | (body->framesUnsynchronised ? kUnsynchronised : 0));
-        return write_tag(body->frames.version, flags, body->frames.bytes,
-                         kReadPadding);
+        const FrameArea& area = body->frames;
+        ByteVector frames;
+        unsigned int at = 0;
+        while (const auto end = frame_end(area, at)) {
+            if (is_frame_id(area, at)) frames.append(area.bytes.mid(at, *end - at));
+            at = *end;
+        }
+        frames.append(area.bytes.mid(at));
+        return write_tag(area.version, flags, frames, kReadPadding);
     }
     ByteVector frames;
-    for (const ByteVector& frame : plain->frames) frames.append(frame);
+    for (const ByteVector& frame : plain->frames) {
+        if (is_frame_id(FrameArea(plain->version, frame), 0)) frames.append(frame);
+    }
     return write_tag(plain->version, plain->flags, frames, kReadPadding);
 }
 
@@ -435,8 +489,9 @@ inline ByteVector readable_form(const ByteVector& raw) {
  *     header but more than a whole short ID3v2.2 frame, and takes off ten more
  *     for a footer, which the tag's size does not include;
  *   - not when it takes a plain size for a syncsafe one. It recognizes those by
- *     the frame that follows, so not in a last frame, often the picture.
- * A damaged tag is TagLib's to read, up to the damage.
+ *     the frame that follows, so not in a last frame, often the picture;
+ *   - not behind a frame whose ID is not valid.
+ * A damaged tag is TagLib's to read, up to the damage, but for the last of these.
  */
 inline bool taglib_reads_all(const ByteVector& raw) {
     const auto body = tag_body(raw);
@@ -446,12 +501,14 @@ inline bool taglib_reads_all(const ByteVector& raw) {
     const bool footer = (raw[5] & kFooter) != 0;
     const unsigned int unread = footer ? 20 : area.version == 2 ? 10 : 0;
     bool whole = true;
+    bool allNamed = true;
     unsigned int at = 0;
     while (!area.ends(at)) {
         const auto end = frame_end(area, at);
-        if (!end) return true;
+        if (!end) return allNamed;
+        allNamed = allNamed && is_frame_id(area, at);
         const TagLib::ID3v2::Frame::Header read(area.bytes.mid(at), area.version);
-        whole = whole && area.size() - at > unread &&
+        whole = whole && allNamed && area.size() - at > unread &&
                 at + frame_header_size(area.version) + read.frameSize() == *end;
         at = *end;
     }

@@ -291,8 +291,9 @@ inline std::set<std::string> edited_fields(const Tag* stored, const Tag* tag) {
 /**
  * The frames of \a tag, whose stored form is \a plain: those of the \a edited
  * fields as they are now, and all others as they are stored. They have the order of
- * the live tag; what it does not hold comes last. No value when TagLib would have
- * to write a frame that it cannot.
+ * the live tag; what it does not hold comes last. Those whose ID is not valid are
+ * nothing by themselves, and go with the last other one. No value when TagLib would
+ * have to write a frame that it cannot.
  */
 inline std::optional<ByteVector> saved_frames(PlainTag plain, const Tag* tag,
                                               std::set<std::string> edited) {
@@ -331,23 +332,28 @@ inline std::optional<ByteVector> saved_frames(PlainTag plain, const Tag* tag,
         own.pop();
     }
     ByteVector frames;
+    bool isNamed = false;
+    const auto append = [&](const ByteVector& bytes) {
+        isNamed = isNamed || is_frame_id(FrameArea(plain.version, bytes), 0);
+        frames.append(bytes);
+    };
     // A frame that the tag does not show stays behind the one it stands behind.
     const auto append_unshown = [&](size_t at) {
         for (; at < plain.frames.size() && !isWritten[at]; ++at) {
-            frames.append(plain.frames[at]);
+            append(plain.frames[at]);
         }
     };
     append_unshown(0);
     for (const auto& each : written) {
         if (const auto* bytes = std::get_if<ByteVector>(&each)) {
-            frames.append(*bytes);
+            append(*bytes);
             continue;
         }
         const size_t at = std::get<size_t>(each);
-        frames.append(plain.frames[at]);
+        append(plain.frames[at]);
         append_unshown(at + 1);
     }
-    return frames;
+    return isNamed ? frames : ByteVector();
 }
 
 /** All that \a tag holds, as bytes: what a fold left, and an edit changes. */
@@ -447,17 +453,23 @@ inline std::optional<ByteVector> merged_chapter(Frame* frame, unsigned int versi
  * the bytes it has in one of \a sources, a chapter the fold merged as its copies
  * hold it, others rendered. A frame that cannot be
  * rendered and is in none of them is left out; a save that writes the tag then
- * has to render it, and refuses to.
+ * has to render it, and refuses to. Those whose ID is not valid, which \a tag does not
+ * hold, come first: only what follows tells that they are frames.
  */
 inline ByteVector stored_frames(const Tag* tag, unsigned int version,
                                 const std::vector<PlainTag>& sources) {
     const Id3v2FrameFactory factory;
     TagLib::ID3v2::Header header;
     std::multimap<ByteVector, ByteVector> stored;
+    ByteVector unnamed;
     header.setMajorVersion(version);
     for (const PlainTag& plain : sources) {
         if (plain.version != version) continue;
         for (const ByteVector& bytes : plain.frames) {
+            if (!is_frame_id(FrameArea(version, bytes), 0)) {
+                unnamed.append(bytes);
+                continue;
+            }
             const std::unique_ptr<Frame> frame(factory.createFrame(bytes, &header));
             if (frame != nullptr) stored.emplace(frame_bytes(frame.get()), bytes);
         }
@@ -475,7 +487,7 @@ inline ByteVector stored_frames(const Tag* tag, unsigned int version,
                 {frame}, version == 3 ? TagLib::ID3v2::v3 : TagLib::ID3v2::v4));
         }
     }
-    return frames;
+    return unnamed + frames;
 }
 
 /**

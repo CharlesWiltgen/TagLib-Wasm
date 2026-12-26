@@ -570,8 +570,15 @@ deleted, and one it read in part is cut, even when nothing was edited:
   the tag was shown, and then dropped by every save.
 - A frame that states the length of its content in fewer bytes than that takes
   stopped the reading: it and every frame behind it were not read.
+- A frame whose ID is not valid, such as one in lower case, stopped the reading in the
+  same way. FFmpeg and ExifTool show the frames behind it.
 
-**TagLib-Wasm.** All of these frames are read and kept. Of the two ways to read
+**TagLib-Wasm.** All of these frames are read and kept, but for one whose ID is not valid.
+That one is not shown. An edit keeps its bytes in an undamaged tag that keeps its version,
+until the last other frame goes, and leaves it out of a tag that is written anew. The frames
+behind it are read when its size leads to one of them, over some more of its kind (at most
+31). Where its size leads nowhere, it counts as damage, and so does a last one that is empty
+or ends in four or more zeros. Of the two ways to read
 a frame's size, the one that leads to the next frames is used. The request to be
 dropped is ignored. A frame too short for the length it states is kept as one of
 unknown content, and the frames behind it are read. Header flags that no version

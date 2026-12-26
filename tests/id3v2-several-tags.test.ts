@@ -827,12 +827,13 @@ describe("a file that starts with several ID3v2 tags", () => {
     it(`[${backend}] clearing fields never drops what a damaged later tag holds`, async () => {
       const tl = await init();
       const audio = await audioOf("mp3");
-      // A bad ID stops TagLib before the cover.
-      const hidden = id3v2([
-        text("TALB", "Album"),
-        ["bad!", enc.encode("x")],
-        cover(3, "front"),
-      ]);
+      const badId: Frame = ["bad!", enc.encode("x")];
+      const front = cover(3, "front");
+      const named = id3v2([text("TALB", "Album"), badId, front]);
+      const frameOf = (each: Frame) => Buffer.from(id3v2([each]).subarray(10));
+      // Its size leads nowhere, which stops the reading before the cover.
+      const hidden = named.slice();
+      hidden[Buffer.from(hidden).indexOf("bad!") + 7] += 1;
       // A size that reaches into the audio.
       const overrun = id3v2([text("TALB", "Album")]);
       overrun.set(syncsafe(readSyncsafe(overrun, 6) + 5000), 6);
@@ -857,6 +858,19 @@ describe("a file that starts with several ID3v2 tags", () => {
           (f) => f.setProperties({ title: [], artist: [], album: [] }),
         );
         expect(kept(bytes, unread), JSON.stringify(first)).toBe(true);
+        // A frame whose ID is not valid hides none behind it, and stays as well.
+        const folded = await edited(
+          tl,
+          cat(id3v2(first, 20), named, audio),
+          (f) => f.setProperties({ title: [], artist: [], album: [] }),
+        );
+        const tagEnd = 10 + readSyncsafe(folded, 6);
+        const own = Buffer.from(folded.subarray(0, tagEnd));
+        expect({
+          cover: own.includes(frameOf(front)),
+          badId: own.includes(frameOf(badId)),
+          audio: Buffer.compare(folded.subarray(tagEnd), audio),
+        }).toStrictEqual({ cover: true, badId: true, audio: 0 });
       }
     });
 
@@ -2400,6 +2414,71 @@ describe("stacked ID3v2 tags fold into the first", () => {
           name,
         ).toStrictEqual({ kept: 0, read: [album?.[0], ["New"]] });
       }
+    });
+
+    it(`[${backend}] a frame with an invalid ID in a later tag hides none behind it`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const later = id3v2([
+        text("TIT2", "Second"),
+        text("TCP ", "1"),
+        text("TS2\0", "Sort"),
+        text("TALB", "Album"),
+        text("TCON", "Jazz"),
+      ]);
+      const bytes = await edited(tl, cat(id3v2(FIRST), later, audio), (f) =>
+        f.setProperty("artist", "New"),
+      );
+      const file = await tl.open(bytes);
+      const read = file.properties();
+      file.dispose();
+      // Whatever stands between the tag and the audio, players take for sound.
+      const behind = bytes.subarray(10 + readSyncsafe(bytes, 6));
+      expect({ read, audio: Buffer.compare(behind, audio) }).toStrictEqual({
+        read: {
+          title: ["First"],
+          artist: ["New"],
+          album: ["Album"],
+          genre: ["Jazz"],
+        },
+        audio: 0,
+      });
+    });
+
+    it(`[${backend}] a frame with an invalid ID goes with the last field of its tag`, async () => {
+      const tl = await init();
+      const audio = await audioOf("mp3");
+      const source = id3v2([text("TIT2", "T"), text("Txyz", "Secret")], 20);
+      const cleared = await clearTags(cat(source, audio));
+      expect(Buffer.from(cleared).includes("Secret")).toStrictEqual(false);
+      const emptied = await edited(tl, cat(source, audio), (f) =>
+        f.setProperties({ title: [] }),
+      );
+      expect(Buffer.from(emptied).includes("Secret")).toStrictEqual(false);
+    });
+
+    it(`[${backend}] frames with an invalid ID do not make a merged tag damaged`, async () => {
+      const tl = await init();
+      // TagLib cannot write it anew, so a save that has to is refused.
+      const secret: Frame = ["TCOP", enc.encode("\u0080cipher"), 0x04];
+      const zeroEnded: Frame = [
+        "Txyz",
+        cat(enc.encode("\0V"), new Uint8Array(9)),
+      ];
+      const bytes = await edited(
+        tl,
+        cat(
+          id3v2([text("TIT2", "First"), secret]),
+          id3v2([text("Tabc", ""), zeroEnded, text("TALB", "Album")]),
+          await audioOf("mp3"),
+        ),
+        (f) => f.setProperty("artist", "New"),
+      );
+      const own = Buffer.from(bytes.subarray(0, 10 + readSyncsafe(bytes, 6)));
+      const kept = [secret, zeroEnded, text("TALB", "Album")].map((each) =>
+        own.includes(Buffer.from(id3v2([each]).subarray(10))),
+      );
+      expect(kept).toStrictEqual([true, true, true]);
     });
 
     it(`[${backend}] an unreadable later frame keeps its bytes, or refuses a rewrite`, async () => {

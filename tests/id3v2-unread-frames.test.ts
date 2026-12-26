@@ -103,6 +103,9 @@ const FLAT = new Uint8Array(20_000).fill(0x5a);
 /** Text of 200 characters, whose size reads as 328 when taken as plain. */
 const LONG = "c".repeat(199);
 
+/** Two frames whose IDs are ID3v2.2 names, which only ID3v2.3 converts. */
+const INVALID = [text(4, "TCP ", "1"), text(4, "TS2\0", "Sort")];
+
 interface Case {
   name: string;
   tag: Uint8Array;
@@ -405,6 +408,105 @@ const CASES: readonly Case[] = [
       text(4, "TALB", "Album"),
     ),
     album: "Album",
+  },
+  ...(
+    [
+      [4, "Txyz", "lower case"],
+      [4, "TS2\0", "an ID3v2.2 name, which only ID3v2.3 converts"],
+      [3, "T-X1", "a hyphen"],
+      [2, "T-X", "a hyphen"],
+    ] as const
+  ).map(([version, id, what]) => ({
+    name: `a frame behind an ID3v2.${version} one with an invalid ID: ${what}`,
+    tag: tag(
+      version,
+      0,
+      text(version, version === 2 ? "TT2" : "TIT2", "T"),
+      frame(version, id, enc.encode("\0Value")),
+      text(version, version === 2 ? "TAL" : "TALB", "Album"),
+      padding,
+    ),
+    album: "Album",
+  })),
+  {
+    name: "a frame behind two ID3v2.4 ones with an invalid ID",
+    tag: tag(4, 0, title(4), ...INVALID, text(4, "TALB", "Album"), padding),
+    album: "Album",
+  },
+  {
+    name: "a frame behind an invalid ID and an ID3v2.2 name in ID3v2.3",
+    tag: tag(
+      3,
+      0,
+      title(3),
+      text(3, "Txyz", "Value"),
+      text(3, "TCP\0", "1"),
+      text(3, "TALB", "Album"),
+      padding,
+    ),
+    album: "Album",
+  },
+  {
+    name: "a last picture with a plain size behind an invalid ID",
+    tag: tag(
+      4,
+      0,
+      title(4),
+      ...INVALID,
+      text(4, "TALB", "Album"),
+      pictureWithPlainSize(noise),
+      padding,
+    ),
+    album: "Album",
+    picture: noise,
+  },
+  {
+    name: "a short last frame behind an invalid ID, in front of a footer",
+    tag: tag(4, FOOTER, title(4), ...INVALID, text(4, "TALB", "Album")),
+    album: "Album",
+  },
+  {
+    name: "a short last ID3v2.2 frame behind an invalid ID",
+    tag: tag(2, 0, title(2), text(2, "T-X", "Value"), text(2, "TAL", "Al")),
+    album: "Al",
+  },
+  {
+    name: "a frame behind an invalid ID with a plain size",
+    tag: tag(
+      4,
+      0,
+      title(4),
+      frame(4, "Txyz", noise.subarray(0, 300), { size: plain(300) }),
+      text(4, "TALB", "Album"),
+      padding,
+    ),
+    album: "Album",
+  },
+  {
+    name: "a frame between an invalid ID and damage",
+    tag: tag(
+      4,
+      0,
+      title(4),
+      ...INVALID,
+      text(4, "TALB", "Album"),
+      enc.encode("junk that is no frame"),
+      text(4, "TPE1", "Artist"),
+      padding,
+    ),
+    album: "Album",
+  },
+  {
+    // BASELINE: nothing says where the junk ends, so the reading stops there.
+    name: "no frame behind junk that leads to none",
+    tag: tag(
+      4,
+      0,
+      title(4),
+      enc.encode("junk that is no frame"),
+      text(4, "TALB", "Album"),
+      padding,
+    ),
   },
 ];
 
@@ -816,6 +918,7 @@ const UNTOUCHED: readonly Uint8Array[] = [
   frame(4, "COMM", enc.encode("\0engd\0first\0second")),
   frame(4, "TYER", enc.encode("\x001999")),
   frame(4, "XYZW", enc.encode("unknown")),
+  ...INVALID,
   frame(4, "APIC", cat(enc.encode("\0JPG\0\u0003front\0"), noise)),
   frame(4, "APIC", cat(syncsafe(20_013), deflateSync(picture(FLAT))), {
     format: V24_COMPRESSED,

@@ -743,6 +743,24 @@ describe("the frames inside an ID3v2 chapter", () => {
       }
     });
 
+    it(`[${backend}] a frame with an invalid ID in a chapter hides none behind it`, async () => {
+      const inside = cat(
+        frame(4, "TIT2", enc.encode("\0One")),
+        frame(4, "Txyz", enc.encode("\0Value")),
+        frame(4, "WXXX", enc.encode("\0link\0https://example.com")),
+      );
+      const source = await mp3With(4, [["CHAP", cat(bare("c1", 0), inside)]]);
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const file = await tl.open(source);
+      try {
+        file.save({ id3v2Version: 3 });
+        const saved = Buffer.from(file.getFileBuffer()).toString("latin1");
+        expect(saved.includes("https://example.com")).toStrictEqual(true);
+      } finally {
+        file.dispose();
+      }
+    });
+
     it(`[${backend}] a chapter with neither an ID nor a frame keeps its times`, async () => {
       const source = await mp3With(4, [["CHAP", bare("", 5000)]]);
       const { chapters } = await edited(backend, source);
