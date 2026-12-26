@@ -25,7 +25,7 @@
  * fails the gate if the bad call is not detected — so a broken harness cannot
  * silently bless everything.
  *
- * Usage:   pnpm run docs:snippets
+ * Usage:   pnpm run docs:snippets [path of another tsc.js]
  * Exit:    0 when every checked snippet compiles (or is allowlisted); 1 otherwise.
  */
 
@@ -46,7 +46,8 @@ import { ALLOWLIST } from "./docs-snippet-allowlist.ts";
 const REPO = process.cwd();
 // Spawned through Node: pnpm's .cmd shim cannot be spawned without a shell on
 // Windows (Node >=18.20.2 refuses .cmd without shell: true).
-const TSC = join(REPO, "node_modules", "typescript", "lib", "tsc.js");
+const TSC =
+  process.argv[2] ?? join(REPO, "node_modules", "typescript", "lib", "tsc.js");
 const DOC_ROOTS = ["README.md", "AGENTS.md", "docs"];
 const SKIP_DIRS = new Set(["node_modules", ".vitepress", "dist", "cache"]);
 

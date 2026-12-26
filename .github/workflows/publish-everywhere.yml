@@ -33,8 +33,9 @@ concurrency:
 #    so only a CI/Linux build is valid; taglib-yk7j), which is why the publish
 #    workflow is the one place that produces the copy the package ships.
 #    Then exercise the finished npm package, before any registry write.
-# 2. test-windows: Run the Windows Vitest suite before any registry write (the
-#    per-push CI is ubuntu-only; nightly runs cover drift)
+# 2. test-windows: Run the Windows Vitest suite, and the oldest Bun, Deno and
+#    TypeScript that the docs promise, before any registry write (the per-push CI
+#    has neither; nightly runs cover drift)
 # 3. publish-jsr: Publish to JSR first (fail-fast if JSR OIDC is not working)
 # 4. verify-jsr: Instantiate both wasm backends from the published JSR package —
 #    the only check that can catch Deno's publish-time wasm import unfurl
@@ -379,11 +380,12 @@ jobs:
           retention-days: 1
 
   # Pre-publish Windows gate: ci.yml's per-push leg is ubuntu-only, so the
-  # Windows suite runs here before any registry write (and nightly for drift).
+  # Windows suite runs here before any registry write (and nightly for drift),
+  # with the minimum versions that the docs promise.
   # It needs nothing from prepare-and-build, so both run at the same time, and
   # publish-jsr, the first registry write, waits for both.
   test-windows:
-    name: Test (Windows)
+    name: Test (Windows, minimum versions)
     uses: ./.github/workflows/windows-tests.yml
 
   publish-jsr:
@@ -885,7 +887,7 @@ jobs:
           FAILURES=""
 
           for entry in \
-            "Windows tests:${TEST_WINDOWS_RESULT}" \
+            "Windows and minimum-version tests:${TEST_WINDOWS_RESULT}" \
             "JSR:${JSR_RESULT}" \
             "JSR verification:${VERIFY_JSR_RESULT}" \
             "npm:${NPM_RESULT}" \

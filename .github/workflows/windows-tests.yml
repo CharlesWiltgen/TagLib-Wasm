@@ -1,10 +1,13 @@
-name: Windows Tests
+name: Windows and Minimum-Version Tests
 
 # The Windows leg of the Vitest suite. It is deliberately not in ci.yml's
 # per-push matrix: Windows minutes are 2x priced, and the leg cost ~5 billed
 # minutes on every push and PR. It runs nightly (schedule), on demand, and as a
 # hard pre-publish gate called by publish-everywhere.yml before any registry
 # write, so a Windows regression cannot ship while push/PR CI stays cheap.
+#
+# The second leg runs the oldest Bun, Deno and TypeScript that the docs promise;
+# ci.yml has the current ones. (ci.yml's Node is the oldest one already.)
 on:
   schedule:
     - cron: "0 5 * * *" # Nightly at 05:00 UTC
@@ -72,3 +75,73 @@ jobs:
         # committed (ci.yml's Build (Embind) byte-verifies them before a
         # publish). --expose-gc comes from vite.config.ts `test.execArgv`.
         run: pnpm exec vp test --coverage
+
+  minimum-versions:
+    name: Test (minimum versions)
+    needs: build-wasi
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24.24.0
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Download WASI artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: wasi-build
+          path: build
+
+      - name: Read the minimum versions
+        id: minimum
+        # From where each one is decided, so that this job cannot test another.
+        run: |
+          {
+            sed -nE 's/^  (Bun|Deno): "([0-9.]+)",$/\1=\2/p' src/runtime/detector.ts
+            sed -nE 's/^TypeScript ([0-9.]+) or higher:$/TypeScript=\1/p' docs/guide/installation.md
+          } > "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+          test "$(wc -l < "$GITHUB_OUTPUT")" -eq 3
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: ${{ steps.minimum.outputs.Bun }}
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@22d081ff2d3a40755e97629de92e3bcbfa7cf2ed # v2
+        with:
+          deno-version: ${{ steps.minimum.outputs.Deno }}
+
+      - name: Build the package
+        run: pnpm run build:copy-wasm && pnpm run build:ts && pnpm run postbuild
+
+      - name: Bun and Deno
+        run: |
+          bun --version
+          deno --version
+          bash tests/cross-runtime/run.sh
+          pnpm run test:bun
+          pnpm run test:deno
+
+      - name: TypeScript - the documented examples and the published types
+        env:
+          TYPESCRIPT: ${{ steps.minimum.outputs.TypeScript }}
+        run: |
+          npm install --prefix "$RUNNER_TEMP/minimum" "typescript@$TYPESCRIPT"
+          tsc="$RUNNER_TEMP/minimum/node_modules/typescript/lib/tsc.js"
+          node "$tsc" --version
+          pnpm run docs:snippets "$tsc"
+          node "$tsc" --noEmit --strict --target es2022 --module nodenext \
+            --lib es2022,dom,esnext.disposable \
+            dist/{index,simple,folder,disc-folder,web,rating}.d.ts \
+            dist/{index,simple}.workerd.d.ts dist/{index,simple,web}.browser.d.ts
