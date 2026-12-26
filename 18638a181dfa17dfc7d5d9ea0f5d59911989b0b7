@@ -1,0 +1,1 @@
+Reviewed: independent Opus reviewer (high effort), three rounds. The first found that ?module breaks older Wrangler and others: fixed with the condition unwasm. The last round confirmed the final edits; nothing blocking. Known and accepted: Nitro 2 without Wasm support, webpack with the condition workerd, SvelteKit's dev server without nodejs_compat.
