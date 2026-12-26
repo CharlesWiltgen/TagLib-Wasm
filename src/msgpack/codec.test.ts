@@ -1,4 +1,4 @@
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import { isTagLibError } from "../errors.ts";
 import { decodeMessagePack } from "./decoder.ts";
@@ -14,7 +14,7 @@ const codeOf = (run: () => unknown) => {
 };
 
 describe("the MessagePack codec", () => {
-  it("gives every value back as it was", () => {
+  it("gives every value back as it was", async () => {
     // Long texts take another path in the package, which dropped a BOM.
     const text = fc.oneof(
       fc.string({ unit: "grapheme" }),
@@ -40,7 +40,7 @@ describe("the MessagePack codec", () => {
           ),
       ),
     })).value;
-    fc.assert(
+    await fc.assert(
       fc.property(value, (given) => {
         expect(decodeMessagePack(encodeMessagePack(given))).toEqual(given);
       }),

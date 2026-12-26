@@ -20,8 +20,7 @@ const version: string | undefined = theme.value.prerelease;
             A plain install gives the last stable version. For this one, use
             <code>npm install taglib-wasm@beta</code> or, in Deno,
             <code>npm:taglib-wasm@beta</code> or
-            <code>jsr:@charlesw/taglib-wasm@^{{ version }}</code
-            >.
+            <code>jsr:@charlesw/taglib-wasm@^{{ version }}</code>.
           </p>
         </div>
       </div>

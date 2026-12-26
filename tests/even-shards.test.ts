@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { evenShard } from "../scripts/even-shards.ts";
 
 const shards = (files: { name: string; size: number }[], count: number) =>
@@ -13,8 +13,8 @@ const filesOf = fc.uniqueArray(
 );
 
 describe("evenShard", () => {
-  it("puts every file in exactly one shard, whatever order they are found in", () => {
-    fc.assert(
+  it("puts every file in exactly one shard, whatever order they are found in", async () => {
+    await fc.assert(
       fc.property(filesOf, fc.integer({ min: 1, max: 5 }), (files, count) => {
         const names = shards(files, count)
           .flat()

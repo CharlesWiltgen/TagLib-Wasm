@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vite-plus/test";
 import { expectThrows } from "./_assert-helpers.ts";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { TagLib } from "../src/taglib.ts";
 import type { Chapter, SetChaptersOptions } from "../src/index.ts";
 

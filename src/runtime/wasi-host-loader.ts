@@ -107,6 +107,8 @@ async function startWasiHost(
   const fs = await resolveFs(config.fs);
 
   const wasmBytes = await loadWasmBinary(wasmPath, fs);
+  // Deno's TypeScript needs the type, 7.1 does not.
+  // oxlint-disable-next-line typescript/no-unnecessary-type-assertion
   const wasmModule = await WebAssembly.compile(wasmBytes as BufferSource);
 
   // We need a Memory object before creating imports, but Wasm defines its own.

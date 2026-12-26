@@ -9,7 +9,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { cpuTime, expectThrows } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import { deflateSync } from "node:zlib";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import type { Picture, SaveOptions } from "../src/types.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";

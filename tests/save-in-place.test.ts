@@ -20,7 +20,7 @@ import {
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
 import { getNodeFsSync } from "../src/utils/node-fs.ts";

@@ -14,7 +14,7 @@
  * Requires: a built dist/ (pnpm run build:js && pnpm run build:copy-wasm).
  */
 import assert from "node:assert/strict";
-import { readFile, rm, writeFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
@@ -23,19 +23,19 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const WORKER = fileURLToPath(
   new URL("../tests/workers/smoke-worker.mjs", import.meta.url),
 );
-const BUNDLE = fileURLToPath(
-  new URL("../tests/workers/.smoke-worker.bundle.mjs", import.meta.url),
-);
 const FIXTURE = new URL(
   "../tests/test-files/mp3/kiss-snippet.mp3",
   import.meta.url,
 );
 
 const fixture = await readFile(FIXTURE);
+const wasm = await readFile(
+  new URL("../dist/taglib-web.wasm", import.meta.url),
+);
 
 // Miniflare cannot follow the browser bundle's dynamic `import()` of
 // taglib-wrapper.js, so bundle the JS into one module. The static wasm import
-// stays external: Miniflare's CompiledWasm rule turns it into a Module.
+// stays external: as a module of the type "wasm" it becomes a WebAssembly.Module.
 // Nothing else is external or stubbed: a user's `wrangler deploy` has no stub.
 const bundled = await build({
   entryPoints: [WORKER],
@@ -50,8 +50,6 @@ const bundled = await build({
   logLevel: "silent",
 });
 
-await writeFile(BUNDLE, bundled.outputFiles[0].text);
-
 const CONFIGURATIONS = [
   { compatibilityDate: "2024-01-01" },
   { compatibilityDate: "2026-06-01", compatibilityFlags: ["nodejs_compat"] },
@@ -59,12 +57,27 @@ const CONFIGURATIONS = [
 
 async function readTagInWorker(configuration) {
   const mf = new Miniflare({
-    modules: true,
-    modulesRoot: ROOT,
-    scriptPath: BUNDLE,
-    modulesRules: [{ type: "CompiledWasm", include: ["**/*.wasm"] }],
-    bindings: { FIXTURE_B64: fixture.toString("base64") },
-    ...configuration,
+    workers: [
+      {
+        config: {
+          name: "smoke",
+          ...configuration,
+          manifest: {
+            mainModule: "tests/workers/smoke-worker.mjs",
+            modules: {
+              "tests/workers/smoke-worker.mjs": {
+                type: "esm",
+                contents: bundled.outputFiles[0].text,
+              },
+              "dist/taglib-web.wasm": { type: "wasm", contents: wasm },
+            },
+          },
+          env: {
+            FIXTURE_B64: { type: "text", value: fixture.toString("base64") },
+          },
+        },
+      },
+    ],
   });
   try {
     const response = await mf.dispatchFetch("http://localhost/");
@@ -74,17 +87,13 @@ async function readTagInWorker(configuration) {
   }
 }
 
-try {
-  for (const configuration of CONFIGURATIONS) {
-    const name = JSON.stringify(configuration);
-    const data = await readTagInWorker(configuration);
-    assert.deepEqual(
-      { ok: data.ok, title: data.title },
-      { ok: true, title: "Kiss" },
-      `Workers read failed with ${name}: ${JSON.stringify(data)}`,
-    );
-    console.log(`Workers smoke passed with ${name}`);
-  }
-} finally {
-  await rm(BUNDLE, { force: true });
+for (const configuration of CONFIGURATIONS) {
+  const name = JSON.stringify(configuration);
+  const data = await readTagInWorker(configuration);
+  assert.deepEqual(
+    { ok: data.ok, title: data.title },
+    { ok: true, title: "Kiss" },
+    `Workers read failed with ${name}: ${JSON.stringify(data)}`,
+  );
+  console.log(`Workers smoke passed with ${name}`);
 }

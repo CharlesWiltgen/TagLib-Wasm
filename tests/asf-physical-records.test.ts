@@ -11,7 +11,7 @@
 
 import { describe, expect, it } from "vite-plus/test";
 import { readFile } from "node:fs/promises";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { TagLib } from "../src/taglib.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 import { FIXTURE_PATH } from "./shared-fixtures.ts";

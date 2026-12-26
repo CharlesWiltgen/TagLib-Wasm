@@ -4,7 +4,7 @@
  * Public-API parity scenarios on both backends.
  */
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { describe, expect, it } from "vite-plus/test";
 import { encode } from "@msgpack/msgpack";
 import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";

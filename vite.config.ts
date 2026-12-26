@@ -176,6 +176,9 @@ export default defineConfig({
     //     `no-wrapper-object-types` and `no-empty-object-type`, which are
     //     already on via the category.
     rules: {
+      // oxlint 1.99 has this on by default. This repo writes `void x` to mark a value
+      // or a type that is only checked, not used (see no-unused-vars above).
+      "typescript/no-meaningless-void-operator": "off",
       "typescript/await-thenable": "error",
       "typescript/no-array-delete": "error",
       "typescript/no-base-to-string": "error",

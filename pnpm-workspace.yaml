@@ -21,7 +21,3 @@
 allowBuilds:
   esbuild: true
   workerd: true
-# knip 6.42.0 carries the smol-toml >=1.9.0 fix for GHSA-r4xh-jqrq-34v2 but is
-# newer than pnpm's default release-age window; drop this once it has aged.
-minimumReleaseAgeExclude:
-  - knip@6.42.0

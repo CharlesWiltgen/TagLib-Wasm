@@ -9,7 +9,7 @@
  */
 
 import { withCode } from "./_assert-helpers.ts";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { randomUUID } from "node:crypto";
 import { readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";

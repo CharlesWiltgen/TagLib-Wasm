@@ -3,7 +3,7 @@
  */
 
 import { expect, it } from "vite-plus/test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { decodeBext, encodeBext } from "../src/bwf/bext.ts";
 import type { BroadcastAudioExtension } from "../src/types/bwf.ts";
 
@@ -219,7 +219,7 @@ function bigintReplacer(_k: string, v: unknown) {
   return typeof v === "bigint" ? `${v}n` : v;
 }
 
-it("property: decodeBext(encodeBext(b)) === b for arbitrary valid structs", () => {
+it("property: decodeBext(encodeBext(b)) === b for arbitrary valid structs", async () => {
   const ascii = (max: number) =>
     fc
       .string({ maxLength: max })
@@ -227,7 +227,7 @@ it("property: decodeBext(encodeBext(b)) === b for arbitrary valid structs", () =
   // Exclude 0x7FFF (32767) — that's the EBU "not set" sentinel, which round-trips
   // to `undefined`, not to a numeric value (covered by dedicated tests above).
   const cents = fc.integer({ min: -32768, max: 32766 }).map((n) => n / 100);
-  fc.assert(
+  await fc.assert(
     fc.property(
       fc.record({
         description: ascii(256),
