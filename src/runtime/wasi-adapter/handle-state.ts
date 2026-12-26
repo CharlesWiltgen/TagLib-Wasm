@@ -279,7 +279,7 @@ export function save(state: HandleState, options?: SaveOptions): void {
   state.edited = false;
 }
 
-export function getBuffer(state: HandleState): Uint8Array {
+export function getBuffer(state: HandleState): Uint8Array<ArrayBuffer> {
   // Path mode keeps the bytes on disk, matching the previous contract: a
   // pre-save checksum must not copy the whole file out of the guest. A window
   // holds two regions with an opaque middle, never a complete file.

@@ -150,10 +150,25 @@ export async function readBlob(blob: Blob): Promise<Uint8Array<ArrayBuffer>> {
 }
 
 /** Bytes acquired from a path descriptor together with its generation. */
-export type FileDataAcquisition = {
-  readonly data: Uint8Array;
+export type FileDataAcquisition<Data extends Uint8Array = Uint8Array> = {
+  readonly data: Data;
   readonly identity: FileIdentity | undefined;
 };
+
+/** All of the file at `path`, which must be the one of `expectedIdentity` if that is given. */
+export async function readPath(
+  path: string,
+  expectedIdentity?: FileIdentity,
+): Promise<FileDataAcquisition<Uint8Array<ArrayBuffer>>> {
+  try {
+    return await getPlatformIO().readFile(path, expectedIdentity);
+  } catch (error) {
+    if (expectedIdentity !== undefined && isFileNotFound(error)) {
+      throw fileChanged(path, "It is no longer there", "read");
+    }
+    throw fileError(error, { operation: "read", path });
+  }
+}
 
 /**
  * Acquire bytes and their descriptor identity as one result. For path inputs
@@ -171,16 +186,7 @@ export async function readFileAcquisition(
   if (typeof File !== "undefined" && file instanceof File) {
     return { data: await readBlob(file), identity: undefined };
   }
-  if (typeof file === "string") {
-    try {
-      return await getPlatformIO().readFile(file, expectedIdentity);
-    } catch (error) {
-      if (expectedIdentity !== undefined && isFileNotFound(error)) {
-        throw fileChanged(file, "It is no longer there", "read");
-      }
-      throw fileError(error, { operation: "read", path: file });
-    }
-  }
+  if (typeof file === "string") return readPath(file, expectedIdentity);
 
   throw invalidArgument(
     "file",

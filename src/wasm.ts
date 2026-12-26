@@ -13,9 +13,9 @@ import type { FileIdentity } from "./utils/file-identity.ts";
 import type { FileContent } from "./utils/publish.ts";
 
 /** Raw picture with numeric type as received from/sent to C++ boundary */
-export interface RawPicture {
+export interface RawPicture<Data extends Uint8Array = Uint8Array> {
   mimeType: string;
-  data: Uint8Array;
+  data: Data;
   type: number;
   description?: string;
 }
@@ -63,7 +63,7 @@ export interface RawId3v2Frame {
   /** 4-character frame ID, e.g. "TIT2", "TXXX", "RGAD" */
   id: string;
   /** Frame body bytes (no header) */
-  data: Uint8Array;
+  data: Uint8Array<ArrayBuffer>;
   /** Frame header flags (v2.4 bytes 8-9), when present on read */
   flags?: number;
 }
@@ -167,10 +167,10 @@ export interface FileHandle {
   getMP4FreeformItems?(): RawMP4FreeformItem[];
   setMP4FreeformItems?(items: readonly RawMP4FreeformItem[]): void;
   getAudioProperties(): import("./types.ts").AudioProperties | null;
-  getBuffer(): Uint8Array;
+  getBuffer(): Uint8Array<ArrayBuffer>;
   /** Byte length of the extractable buffer; a native size query for save(). */
   getBufferSize(): number;
-  getPictures(): RawPicture[];
+  getPictures(): RawPicture<Uint8Array<ArrayBuffer>>[];
   setPictures(pictures: RawPicture[]): void;
   addPicture(picture: RawPicture): void;
   replacePictureByType(picture: RawPicture): void;
@@ -183,7 +183,7 @@ export interface FileHandle {
   getEventTimingCodes(): RawEventTimingCodes | undefined;
   /** Replace the ETCO frame; null removes it. */
   setEventTimingCodes(codes: RawEventTimingCodes | null): void;
-  getBextData(): Uint8Array | undefined;
+  getBextData(): Uint8Array<ArrayBuffer> | undefined;
   setBextData(data: Uint8Array | null): void;
   getIxml(): string | undefined;
   setIxml(data: string | null): void;

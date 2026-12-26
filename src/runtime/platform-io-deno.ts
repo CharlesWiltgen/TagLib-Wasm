@@ -46,7 +46,7 @@ function denoPlatformStat(s: DenoStat): PlatformStat {
   });
 }
 
-async function readAll(file: Deno.FsFile): Promise<Uint8Array> {
+async function readAll(file: Deno.FsFile): Promise<Uint8Array<ArrayBuffer>> {
   const chunks: Uint8Array[] = [];
   let total = 0;
   while (true) {

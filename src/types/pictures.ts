@@ -1,3 +1,5 @@
+import type { OpenList } from "./open-list.ts";
+
 /**
  * Picture/artwork data embedded in audio files.
  * Represents album art, artist photos, or other images.
@@ -11,17 +13,23 @@
  *   description: "Album cover"
  * };
  * ```
+ *
+ * `Data` is the type of the image data: `Uint8Array<ArrayBuffer>` in a picture that the library gives,
+ * any `Uint8Array` in one that you give.
  */
-export interface Picture {
+export interface Picture<Data extends Uint8Array = Uint8Array> {
   /** MIME type of the image */
   readonly mimeType: string;
   /** Image data */
-  readonly data: Uint8Array;
+  readonly data: Data;
   /** Picture type (front cover, back cover, etc.) */
   readonly type: PictureType;
   /** Description */
   readonly description?: string;
 }
+
+/** The list of `Picture` that the library gives, which also takes your own. */
+export type PictureList = OpenList<Picture<Uint8Array<ArrayBuffer>>, Picture>;
 
 /**
  * Picture types as defined by ID3v2 APIC frame.

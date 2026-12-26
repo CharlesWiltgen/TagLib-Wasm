@@ -228,11 +228,11 @@ export class TagLib {
   async edit(
     input: Uint8Array | ArrayBuffer | File | NamedAudioInput,
     fn: (file: AudioFile) => void | Promise<void>,
-  ): Promise<Uint8Array>;
+  ): Promise<Uint8Array<ArrayBuffer>>;
   async edit(
     input: AudioFileInput,
     fn: (file: AudioFile) => void | Promise<void>,
-  ): Promise<void | Uint8Array> {
+  ): Promise<void | Uint8Array<ArrayBuffer>> {
     // A path is saved back through saveToFile(), which re-reads and replays a
     // partial load from disk; any other input returns its bytes, so it must
     // load in full.

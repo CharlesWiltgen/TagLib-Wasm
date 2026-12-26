@@ -50,7 +50,7 @@ export async function readTags(
 /** The edited file of {@link applyTags}, and what it could not take. */
 export interface AppliedTags extends TagWriteResult {
   /** The whole audio file with the updated tags. */
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
 }
 
 /**
@@ -244,7 +244,9 @@ function userTextName(data: Uint8Array): string {
  * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
-export async function clearTags(file: AudioFileInput): Promise<Uint8Array> {
+export async function clearTags(
+  file: AudioFileInput,
+): Promise<Uint8Array<ArrayBuffer>> {
   return withAudioFileSave(bindPath(file), (audioFile) => {
     // Clear every writable property, one without text included. An empty value
     // list removes the key on both backends, whose setProperties merges

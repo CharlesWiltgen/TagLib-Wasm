@@ -48,7 +48,7 @@ export function dataURLToPicture(
   dataURL: string,
   type: PictureType = "FrontCover",
   description?: string,
-): Picture {
+): Picture<Uint8Array<ArrayBuffer>> {
   const regex = /^data:([^;]+);base64,(.+)$/;
   const matches = regex.exec(dataURL);
   if (!matches) {

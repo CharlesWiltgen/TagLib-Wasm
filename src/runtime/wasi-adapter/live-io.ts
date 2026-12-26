@@ -79,7 +79,7 @@ function nativeBytes(
   wasi: WasiModule,
   call: NativeCall,
   run: (outSizePtr: number) => number,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   using arena = new WasmArena(wasi);
   const outSize = arena.allocUint32();
   const ptr = nativeResult(
@@ -376,7 +376,10 @@ export function readLiveBufferSize(wasi: WasiModule, handle: number): number {
   return wasi.tl_live_buffer_size(handle);
 }
 
-export function readLiveBuffer(wasi: WasiModule, handle: number): Uint8Array {
+export function readLiveBuffer(
+  wasi: WasiModule,
+  handle: number,
+): Uint8Array<ArrayBuffer> {
   // A borrowed native view, never a second guest allocation. Copy it directly
   // into JS-owned storage before any mutation of the handle can invalidate it.
   //

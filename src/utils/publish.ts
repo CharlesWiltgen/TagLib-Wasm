@@ -94,7 +94,7 @@ export function bytesContent(bytes: Uint8Array): FileContent {
 }
 
 /** All of `content` in memory. */
-export function contentBytes(content: FileContent): Uint8Array {
+export function contentBytes(content: FileContent): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(content.size);
   using reader = content.reader(Math.min(CHUNK_SIZE, content.size));
   for (const { from, to } of forwards(0, content.size)) {

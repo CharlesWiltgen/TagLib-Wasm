@@ -1,3 +1,4 @@
+import type { OpenList } from "./open-list.ts";
 import type { PropertyKey } from "../constants/properties.ts";
 
 /**
@@ -327,7 +328,7 @@ export interface ExtendedTag
   /** Parsed BWF `bext` (Broadcast Audio Extension) chunk. WAV and FLAC only. */
   readonly bext?: import("./bwf.ts").BroadcastAudioExtension;
   /** Raw BWF `bext` chunk bytes. WAV and FLAC only. */
-  readonly bextData?: Uint8Array;
+  readonly bextData?: Uint8Array<ArrayBuffer>;
   /** Raw iXML chunk as a string. WAV and FLAC only. */
   readonly ixml?: string;
   /**
@@ -452,7 +453,7 @@ export type MP4FreeformType =
  * back into one atom. Standard MP4 atoms are not freeform; use
  * `properties()`/`getMP4Item()` for those.
  */
-export interface MP4FreeformItem {
+export interface MP4FreeformItem<Data extends Uint8Array = Uint8Array> {
   /** Freeform mean, e.g. "com.apple.iTunes". */
   readonly mean: string;
   /** Freeform name, exact case, e.g. "Acoustid Fingerprint". */
@@ -465,8 +466,14 @@ export interface MP4FreeformItem {
    * One data value: a string for `utf8`; a number for a 4-byte `integer`;
    * raw bytes for every other type (including `utf16` and `implicit`).
    */
-  readonly value: string | number | Uint8Array;
+  readonly value: string | number | Data;
 }
+
+/** The list of `MP4FreeformItem` that the library gives, which also takes your own. */
+export type MP4FreeformItemList = OpenList<
+  MP4FreeformItem<Uint8Array<ArrayBuffer>>,
+  MP4FreeformItem
+>;
 
 /**
  * Raw freeform entry crossing the FileHandle boundary: one value as bytes and

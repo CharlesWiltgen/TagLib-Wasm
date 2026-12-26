@@ -137,7 +137,7 @@ function assertUnchanged(backing: FullBacking): void {
 export function readPathContent(
   backing: FullBacking,
   content: FileContent,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   assertUnchanged(backing);
   const bytes = contentBytes(content);
   assertUnchanged(backing);
@@ -149,7 +149,7 @@ export function startOfFile(
   handle: WasmFileHandle,
   backing: Backing,
   size: number,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const content = handle.pathContent?.();
   if (content === undefined || backing.kind === "partial") {
     return handle.getBuffer();
@@ -164,7 +164,7 @@ export function startOfFile(
 export function fullFile(
   handle: WasmFileHandle,
   backing: FullBacking,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   const content = handle.pathContent?.();
   return content === undefined
     ? handle.getBuffer()
@@ -231,7 +231,10 @@ export function saveInMemory(
   }
 }
 
-function savedBytes(handle: WasmFileHandle, target: string): Uint8Array {
+function savedBytes(
+  handle: WasmFileHandle,
+  target: string,
+): Uint8Array<ArrayBuffer> {
   try {
     return handle.getBuffer();
   } catch (cause) {
@@ -244,7 +247,7 @@ export function renderSave(
   handle: WasmFileHandle,
   options: SaveOptions | undefined,
   target: string,
-): Uint8Array {
+): Uint8Array<ArrayBuffer> {
   saveInMemory(handle, options, target);
   return savedBytes(handle, target);
 }

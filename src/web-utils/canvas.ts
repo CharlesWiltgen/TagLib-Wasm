@@ -33,7 +33,7 @@ export async function setCoverArtFromCanvas(
     type?: PictureType;
     description?: string;
   } = {},
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const audio = bindPath(file);
   const picture = await canvasToPicture(canvas, {
     ...options,
@@ -69,7 +69,7 @@ export async function canvasToPicture(
     type?: PictureType;
     description?: string;
   } = {},
-): Promise<Picture> {
+): Promise<Picture<Uint8Array<ArrayBuffer>>> {
   const {
     format = "image/jpeg",
     quality = 0.92,
@@ -123,7 +123,7 @@ export async function imageFileToPicture(
   file: File,
   type: PictureType = "FrontCover",
   description?: string,
-): Promise<Picture> {
+): Promise<Picture<Uint8Array<ArrayBuffer>>> {
   return {
     mimeType: file.type,
     data: await readBlob(file),

@@ -4,6 +4,7 @@ import { editInTurn } from "../utils/save-destinations.ts";
 import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import {
   readFileData,
+  readPath,
   requireFileIdentity,
   resolveAbsolutePath,
 } from "../utils/file.ts";
@@ -148,10 +149,10 @@ export async function loadPictureFromFile(
     mimeType?: string;
     description?: string;
   } = {},
-): Promise<Picture> {
+): Promise<Picture<Uint8Array<ArrayBuffer>>> {
   const boundImage = resolveAbsolutePath(imagePath);
   const imageIdentity = requireFileIdentity(boundImage);
-  const data = await readFileData(boundImage, imageIdentity);
+  const { data } = await readPath(boundImage, imageIdentity);
   const mimeType = detectMimeType(boundImage, options.mimeType);
 
   return {

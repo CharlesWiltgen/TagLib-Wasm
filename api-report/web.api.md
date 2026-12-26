@@ -12,7 +12,7 @@ export function canvasToPicture(canvas: HTMLCanvasElement, options?: {
     quality?: number;
     type?: PictureType;
     description?: string;
-}): Promise<Picture>;
+}): Promise<Picture<Uint8Array<ArrayBuffer>>>;
 
 // @public
 export function createPictureDownloadURL(picture: Picture): string;
@@ -25,13 +25,13 @@ export function createPictureGallery(file: string | Uint8Array | ArrayBuffer | F
 }): Promise<void>;
 
 // @public
-export function dataURLToPicture(dataURL: string, type?: PictureType, description?: string): Picture;
+export function dataURLToPicture(dataURL: string, type?: PictureType, description?: string): Picture<Uint8Array<ArrayBuffer>>;
 
 // @public
 export function displayPicture(picture: Picture, imgElement: HTMLImageElement): void;
 
 // @public
-export function imageFileToPicture(file: File, type?: PictureType, description?: string): Promise<Picture>;
+export function imageFileToPicture(file: File, type?: PictureType, description?: string): Promise<Picture<Uint8Array<ArrayBuffer>>>;
 
 // Warning: (ae-forgotten-export) The symbol "TagLibErrorOf" needs to be exported by the entry point web.d.ts
 //
@@ -47,7 +47,7 @@ export function setCoverArtFromCanvas(file: string | Uint8Array | ArrayBuffer | 
     quality?: number;
     type?: PictureType;
     description?: string;
-}): Promise<Uint8Array>;
+}): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export type TagLibErrorCategory =

@@ -157,7 +157,7 @@ export class WasiFileHandle implements FileHandle {
     return this.state.edited;
   }
 
-  getBuffer(): Uint8Array {
+  getBuffer(): Uint8Array<ArrayBuffer> {
     this.checkNotDestroyed();
     return getBuffer(this.state);
   }
@@ -275,7 +275,7 @@ export class WasiFileHandle implements FileHandle {
     });
   }
 
-  getPictures(): RawPicture[] {
+  getPictures(): RawPicture<Uint8Array<ArrayBuffer>>[] {
     this.checkNotDestroyed();
     return fields.getPictures(this.data);
   }
@@ -351,7 +351,7 @@ export class WasiFileHandle implements FileHandle {
     });
   }
 
-  getBextData(): Uint8Array | undefined {
+  getBextData(): Uint8Array<ArrayBuffer> | undefined {
     this.checkNotDestroyed();
     return fields.getBextData(this.data);
   }

@@ -3,7 +3,9 @@ import type {
   AudioProperties,
   FileType,
   MP4FreeformItem,
+  MP4FreeformItemList,
   Picture,
+  PictureList,
   PropertyInput,
   PropertyWriteOptions,
   TagWriteResult,
@@ -12,6 +14,7 @@ import type {
 import type { TypedAudioProperties } from "../types/audio-formats.ts";
 import type {
   Id3v2Frame,
+  Id3v2FrameList,
   Rating,
   UnsyncedLyrics,
 } from "../constants/complex-properties.ts";
@@ -138,7 +141,7 @@ export interface AudioFile {
    *
    * @throws {TagLibError} `UNSUPPORTED_OPERATION` if the file is not MP4/M4A
    */
-  getMP4FreeformItems(): MP4FreeformItem[];
+  getMP4FreeformItems(): MP4FreeformItemList;
 
   /**
    * Replace every representable MP4 freeform item. The native collector
@@ -176,7 +179,7 @@ export interface AudioFile {
    * or a code of the category `file` if it lives on disk (WASI path mode) and cannot
    * be read back. It never returns an empty buffer on failure.
    */
-  getFileBuffer(): Uint8Array;
+  getFileBuffer(): Uint8Array<ArrayBuffer>;
 
   /**
    * SHA-256 of the file's encoded media payload — the bytes that are the audio,
@@ -246,7 +249,7 @@ export interface AudioFile {
    * carries no type or description (reads back `FrontCover`, no description)
    * and supports only JPEG, PNG, GIF and BMP MIME types.
    */
-  getPictures(): Picture[];
+  getPictures(): PictureList;
 
   /**
    * Set pictures/cover art in the audio file (replaces all existing).
@@ -327,7 +330,7 @@ export interface AudioFile {
   setBext(bext: import("../types/bwf.ts").BroadcastAudioExtension): void;
 
   /** Raw `bext` chunk bytes (escape hatch for vendor extensions), or `undefined` if absent. */
-  getBextData(): Uint8Array | undefined;
+  getBextData(): Uint8Array<ArrayBuffer> | undefined;
 
   /** Write raw `bext` chunk bytes; `null` removes the chunk. Throws for non-WAV/FLAC. */
   setBextData(data: Uint8Array | null): void;
@@ -369,7 +372,7 @@ export interface AudioFile {
    * that frame would have to be written anew, for example when the tag changes
    * version.
    */
-  getId3v2Frames(id?: string): Id3v2Frame[];
+  getId3v2Frames(id?: string): Id3v2FrameList;
 
   /**
    * Replace ALL frames carrying `id` with the given bodies (per-ID list

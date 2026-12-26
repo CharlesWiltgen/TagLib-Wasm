@@ -163,11 +163,14 @@ export type {
   FileType,
   LameExtension,
   MP4FreeformItem,
+  MP4FreeformItemList,
   MP4FreeformType,
   MpegAudioProperties,
   NamedAudioInput,
   OpenOptions,
   Picture,
+  OpenList,
+  PictureList,
   PictureType,
   PropertyInput,
   PropertyWriteOptions,
@@ -198,6 +201,7 @@ export type { TypedAudioProperties } from "./types/audio-formats.ts";
 // Complex property TYPES (value exports removed in 2.0.0, taglib-ivq)
 export type {
   Id3v2Frame,
+  Id3v2FrameList,
   Rating,
   UnsyncedLyrics,
   VariantMap,

@@ -5,18 +5,18 @@
 ```ts
 
 // @public
-export function addPicture(file: AudioFileInput, picture: Picture): Promise<Uint8Array>;
+export function addPicture(file: AudioFileInput, picture: Picture): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export interface AppliedTags extends TagWriteResult {
-    bytes: Uint8Array;
+    bytes: Uint8Array<ArrayBuffer>;
 }
 
 // @public
-export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array>;
+export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
-export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array>;
+export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<AppliedTags>;
@@ -32,22 +32,22 @@ export interface AudioFile {
     dispose(): void;
     // Warning: (ae-forgotten-export) The symbol "BroadcastAudioExtension" needs to be exported by the entry point simple.d.ts
     getBext(): BroadcastAudioExtension | undefined;
-    getBextData(): Uint8Array | undefined;
+    getBextData(): Uint8Array<ArrayBuffer> | undefined;
     // Warning: (ae-forgotten-export) The symbol "Chapter" needs to be exported by the entry point simple.d.ts
     getChapters(): Chapter[];
     // Warning: (ae-forgotten-export) The symbol "EventTimingCodes" needs to be exported by the entry point simple.d.ts
     getEventTimingCodes(): EventTimingCodes | null;
-    getFileBuffer(): Uint8Array;
+    getFileBuffer(): Uint8Array<ArrayBuffer>;
     getFormat(): FileType;
-    // Warning: (ae-forgotten-export) The symbol "Id3v2Frame" needs to be exported by the entry point simple.d.ts
-    getId3v2Frames(id?: string): Id3v2Frame[];
+    // Warning: (ae-forgotten-export) The symbol "Id3v2FrameList" needs to be exported by the entry point simple.d.ts
+    getId3v2Frames(id?: string): Id3v2FrameList;
     getIxml(): string | undefined;
     // Warning: (ae-forgotten-export) The symbol "UnsyncedLyrics" needs to be exported by the entry point simple.d.ts
     getLyrics(): UnsyncedLyrics[];
-    // Warning: (ae-forgotten-export) The symbol "MP4FreeformItem" needs to be exported by the entry point simple.d.ts
-    getMP4FreeformItems(): MP4FreeformItem[];
+    // Warning: (ae-forgotten-export) The symbol "MP4FreeformItemList" needs to be exported by the entry point simple.d.ts
+    getMP4FreeformItems(): MP4FreeformItemList;
     getMP4Item(key: string): string | undefined;
-    getPictures(): Picture[];
+    getPictures(): PictureList;
     // Warning: (ae-forgotten-export) The symbol "PropertyKey_2" needs to be exported by the entry point simple.d.ts
     getProperty<K extends PropertyKey_2>(key: K): string[] | undefined;
     getProperty(key: string): string[] | undefined;
@@ -83,6 +83,7 @@ export interface AudioFile {
     setId3v2Frames(id: string, data: Uint8Array[]): void;
     setIxml(data: string | null): void;
     setLyrics(lyrics: UnsyncedLyrics[]): void;
+    // Warning: (ae-forgotten-export) The symbol "MP4FreeformItem" needs to be exported by the entry point simple.d.ts
     setMP4FreeformItems(items: readonly MP4FreeformItem[]): void;
     setMP4Item(key: string, value: string): void;
     setPictures(pictures: Picture[]): void;
@@ -168,10 +169,10 @@ export type ChecksumAlgorithm = MediaChecksum["algorithm"];
 export type ChecksumSource = MediaChecksum["source"];
 
 // @public
-export function clearPictures(file: AudioFileInput): Promise<Uint8Array>;
+export function clearPictures(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
-export function clearTags(file: AudioFileInput): Promise<Uint8Array>;
+export function clearTags(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export function editTagsBatch(files: string[], mutator: (audioFile: AudioFile, path: string) => unknown, options?: BatchOptions): Promise<BatchResult<void, Error>>;
@@ -190,7 +191,7 @@ export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField
     readonly appleSoundCheck?: string[];
     readonly artistSort?: string[];
     readonly bext?: BroadcastAudioExtension;
-    readonly bextData?: Uint8Array;
+    readonly bextData?: Uint8Array<ArrayBuffer>;
     readonly bpm?: number;
     readonly chapters?: Chapter[];
     readonly compilation?: boolean;
@@ -254,6 +255,9 @@ export interface FileMetadata {
 export type FileType = "MP3" | "AAC" | "MP4" | "FLAC" | "OGG" | "OPUS" | "WAV" | "AIFF" | "ASF" | "APE" | "DSF" | "DSDIFF" | "WV" | "MPC" | "TTA" | "SHN" | "MOD" | "S3M" | "IT" | "XM" | "OggFLAC" | "SPEEX" | "MATROSKA" | "unknown";
 
 // @public
+export function findPictureByType(pictures: Picture<Uint8Array<ArrayBuffer>>[], type: PictureType): Picture<Uint8Array<ArrayBuffer>> | undefined;
+
+// @public
 export function findPictureByType(pictures: Picture[], type: PictureType): Picture | undefined;
 
 // @public (undocumented)
@@ -285,8 +289,32 @@ export interface MediaChecksumOptions {
 }
 
 // @public
-export interface Picture {
-    readonly data: Uint8Array;
+export interface OpenList<Item extends Given, Given> extends Array<Item> {
+    // (undocumented)
+    concat(...items: ConcatArray<Item>[]): Item[];
+    // (undocumented)
+    concat(...items: (Given | ConcatArray<Given>)[]): Given[];
+    // (undocumented)
+    fill(value: Given, start?: number, end?: number): this;
+    // (undocumented)
+    includes(item: Given, fromIndex?: number): boolean;
+    // (undocumented)
+    indexOf(item: Given, fromIndex?: number): number;
+    // (undocumented)
+    lastIndexOf(item: Given, fromIndex?: number): number;
+    // (undocumented)
+    push(...items: Given[]): number;
+    // (undocumented)
+    splice(start: number, deleteCount?: number): Item[];
+    // (undocumented)
+    splice(start: number, deleteCount: number, ...items: Given[]): Item[];
+    // (undocumented)
+    unshift(...items: Given[]): number;
+}
+
+// @public
+export interface Picture<Data extends Uint8Array = Uint8Array> {
+    readonly data: Data;
     readonly description?: string;
     readonly mimeType: string;
     readonly type: PictureType;
@@ -299,6 +327,9 @@ export const PICTURE_TYPE_NAMES: Record<number, PictureType>;
 export const PICTURE_TYPE_VALUES: Record<PictureType, number>;
 
 // @public
+export type PictureList = OpenList<Picture<Uint8Array<ArrayBuffer>>, Picture>;
+
+// @public
 export type PictureType = "Other" | "FileIcon" | "OtherFileIcon" | "FrontCover" | "BackCover" | "LeafletPage" | "Media" | "LeadArtist" | "Artist" | "Conductor" | "Band" | "Composer" | "Lyricist" | "RecordingLocation" | "DuringRecording" | "DuringPerformance" | "MovieScreenCapture" | "ColouredFish" | "Illustration" | "BandLogo" | "PublisherLogo";
 
 // @public
@@ -307,7 +338,7 @@ export interface PropertyWriteOptions {
 }
 
 // @public
-export function readCoverArt(file: AudioFileInput): Promise<Uint8Array | undefined>;
+export function readCoverArt(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer> | undefined>;
 
 // @public
 export function readFormat(file: AudioFileInput): Promise<FileType | undefined>;
@@ -332,7 +363,7 @@ export function readPictureMetadata(file: AudioFileInput): Promise<Array<{
 }>>;
 
 // @public
-export function readPictures(file: AudioFileInput): Promise<Picture[]>;
+export function readPictures(file: AudioFileInput): Promise<PictureList>;
 
 // @public
 export function readProperties(file: AudioFileInput): Promise<AudioProperties>;
@@ -349,7 +380,7 @@ export function readTags(file: AudioFileInput, options?: {
 export function readTagsBatch(files: AudioFileInput[], options?: BatchOptions): Promise<BatchResult<ExtendedTag>>;
 
 // @public
-export function replacePictureByType(file: AudioFileInput, newPicture: Picture): Promise<Uint8Array>;
+export function replacePictureByType(file: AudioFileInput, newPicture: Picture): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export interface SerializedTagLibError {
@@ -482,7 +513,7 @@ export class TagLib {
     copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
     edit(input: string, fn: (file: AudioFile) => void | Promise<void>): Promise<void>;
     // (undocumented)
-    edit(input: Uint8Array | ArrayBuffer | File | NamedAudioInput, fn: (file: AudioFile) => void | Promise<void>): Promise<Uint8Array>;
+    edit(input: Uint8Array | ArrayBuffer | File | NamedAudioInput, fn: (file: AudioFile) => void | Promise<void>): Promise<Uint8Array<ArrayBuffer>>;
     // Warning: (ae-forgotten-export) The symbol "LoadTagLibOptions" needs to be exported by the entry point simple.d.ts
     static initialize(options?: LoadTagLibOptions): Promise<TagLib>;
     // Warning: (ae-forgotten-export) The symbol "OpenOptions" needs to be exported by the entry point simple.d.ts

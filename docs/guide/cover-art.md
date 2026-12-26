@@ -255,6 +255,10 @@ I/O).
 
 ```typescript
 function findPictureByType(
+  pictures: Picture<Uint8Array<ArrayBuffer>>[],
+  type: PictureType,
+): Picture<Uint8Array<ArrayBuffer>> | undefined;
+function findPictureByType(
   pictures: Picture[],
   type: PictureType,
 ): Picture | undefined;
@@ -281,7 +285,7 @@ function readPictureMetadata(file: AudioFileInput): Promise<
 Removes all embedded pictures and returns the modified file as a buffer.
 
 ```typescript
-function clearPictures(file: AudioFileInput): Promise<Uint8Array>;
+function clearPictures(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer>>;
 ```
 
 ```typescript

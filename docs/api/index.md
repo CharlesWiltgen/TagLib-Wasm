@@ -128,7 +128,7 @@ function applyTags(
 ): Promise<AppliedTags>;
 
 interface AppliedTags {
-  bytes: Uint8Array;
+  bytes: Uint8Array<ArrayBuffer>;
   notStored: string[];
   leftOut: string[];
 }
@@ -372,7 +372,7 @@ What the file says about its own audio is not metadata, and stays: the fields in
 without which albums that run together get short gaps, and a FLAC's cue sheet.
 
 ```typescript
-function clearTags(file: AudioFileInput): Promise<Uint8Array>;
+function clearTags(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer>>;
 ```
 
 #### Parameters
@@ -1212,7 +1212,7 @@ edit(path: string, fn: (file: AudioFile) => void | Promise<void>): Promise<void>
 edit(
   input: Uint8Array | ArrayBuffer | File | NamedAudioInput,
   fn: (file: AudioFile) => void | Promise<void>,
-): Promise<Uint8Array>
+): Promise<Uint8Array<ArrayBuffer>>
 ```
 
 ##### Parameters
@@ -1226,7 +1226,7 @@ edit(
 ##### Returns
 
 - **File path input**: `Promise<void>` -- changes are saved to disk
-- **Buffer input**: `Promise<Uint8Array>` -- returns the modified audio data
+- **Buffer input**: `Promise<Uint8Array<ArrayBuffer>>` -- returns the modified audio data
 
 ##### Example
 
@@ -1702,18 +1702,32 @@ file.setProperty("albumArtist", "New Album Artist");
 Get all pictures/cover art from the audio file.
 
 ```typescript
-getPictures(): Picture[]
+getPictures(): PictureList
 ```
 
-Returns an array of `Picture` objects:
+Returns an array of `Picture` objects, with their data as `Uint8Array<ArrayBuffer>`:
 
 ```typescript
-interface Picture {
+interface Picture<Data extends Uint8Array = Uint8Array> {
   readonly mimeType: string;
-  readonly data: Uint8Array;
+  readonly data: Data;
   readonly type: PictureType;
   readonly description?: string;
 }
+
+// An array of `Picture<Uint8Array<ArrayBuffer>>` that also takes any `Picture`
+type PictureList = OpenList<Picture<Uint8Array<ArrayBuffer>>, Picture>;
+```
+
+The image data goes into `new Blob([picture.data])` as it is. You can add pictures of your own
+to the list, with their data in any `Uint8Array`, and give it to `setPictures()`. (`OpenList<Item, Given>` is an
+array of `Item` that also takes any `Given`.) What you add
+has the type `Uint8Array<ArrayBuffer>` when you read it back, also if it is on a
+`SharedArrayBuffer`. A copy, such as `filter()` or `[...pictures]`, takes only
+`Uint8Array<ArrayBuffer>`. Name its type to add others:
+
+```typescript
+const pictures: Picture[] = [...file.getPictures(), backCover];
 ```
 
 ##### setPictures()
@@ -2001,7 +2015,7 @@ chunks. `getBextData()` returns `undefined` if absent; `setBextData(null)`
 removes the chunk.
 
 ```typescript
-getBextData(): Uint8Array | undefined
+getBextData(): Uint8Array<ArrayBuffer> | undefined
 setBextData(data: Uint8Array | null): void
 ```
 
@@ -2051,7 +2065,7 @@ Get every frame with the given ID (or, with no argument, every frame in the
 tag).
 
 ```typescript
-getId3v2Frames(id?: string): Id3v2Frame[]
+getId3v2Frames(id?: string): Id3v2FrameList
 ```
 
 ##### setId3v2Frames()
@@ -2214,9 +2228,9 @@ Acoustid fingerprint) that `properties()` would coerce to text. The list has `iT
 the gapless information, too: leave it out when you write the list to other audio.
 
 ```typescript
-getMP4FreeformItems(): MP4FreeformItem[]
+getMP4FreeformItems(): MP4FreeformItemList
 
-interface MP4FreeformItem {
+interface MP4FreeformItem<Data extends Uint8Array = Uint8Array> {
   mean: string;
   name: string;
   type:
@@ -2230,8 +2244,11 @@ interface MP4FreeformItem {
     | "undefined"
     | "other";
   typeCode?: number; // present for "other"
-  value: string | number | Uint8Array;
+  value: string | number | Data;
 }
+
+// An array of `MP4FreeformItem<Uint8Array<ArrayBuffer>>` that also takes any `MP4FreeformItem`
+type MP4FreeformItemList = OpenList<MP4FreeformItem<Uint8Array<ArrayBuffer>>, MP4FreeformItem>;
 ```
 
 The `type` field is the `MP4FreeformType` union shown above; `value` is a
@@ -2479,7 +2496,7 @@ Get the current file data as a buffer, including any modifications. Call this
 after save() to get the updated file data.
 
 ```typescript
-getFileBuffer(): Uint8Array
+getFileBuffer(): Uint8Array<ArrayBuffer>
 ```
 
 Returns the complete audio file with any modifications. Every call returns an
@@ -2673,11 +2690,14 @@ A raw ID3v2 frame, as read/written via `getId3v2Frames()` / `setId3v2Frames()` /
 `removeId3v2Frames()`.
 
 ```typescript
-interface Id3v2Frame {
+interface Id3v2Frame<Data extends Uint8Array = Uint8Array> {
   id: string; // 4-character frame ID, e.g. "TXXX", "RGAD"
-  data: Uint8Array; // frame body, without the 10-byte frame header
+  data: Data; // frame body, without the 10-byte frame header
   flags?: number; // reserved for forward compatibility; never populated today
 }
+
+// An array of `Id3v2Frame<Uint8Array<ArrayBuffer>>` that also takes any `Id3v2Frame`
+type Id3v2FrameList = OpenList<Id3v2Frame<Uint8Array<ArrayBuffer>>, Id3v2Frame>;
 ```
 
 #### AudioCodec

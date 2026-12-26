@@ -137,7 +137,7 @@ export function removeMP4ItemFromHandle(
 export function getMP4FreeformItemsFromHandle(
   handle: WasmFileHandle,
   format: FileType,
-): MP4FreeformItem[] {
+): MP4FreeformItem<Uint8Array<ArrayBuffer>>[] {
   assertMp4(handle, format);
   if (!handle.getMP4FreeformItems) {
     throw taglibError("INTERNAL", "This build has no freeform items", {});

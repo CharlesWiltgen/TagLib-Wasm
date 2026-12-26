@@ -180,11 +180,14 @@ export type {
   FileType,
   LameExtension,
   MP4FreeformItem,
+  MP4FreeformItemList,
   MP4FreeformType,
   MpegAudioProperties,
   NamedAudioInput,
   OpenOptions,
   Picture,
+  OpenList,
+  PictureList,
   PictureType,
   PropertyInput,
   PropertyWriteOptions,
@@ -217,6 +220,7 @@ export type { TypedAudioProperties } from "./types/audio-formats.ts";
 // that was never built; the real API is the typed accessors, taglib-ivq).
 export type {
   Id3v2Frame,
+  Id3v2FrameList,
   Rating,
   UnsyncedLyrics,
   VariantMap,

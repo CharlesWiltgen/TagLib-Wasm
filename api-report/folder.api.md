@@ -138,7 +138,7 @@ export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField
     readonly artistSort?: string[];
     // Warning: (ae-forgotten-export) The symbol "BroadcastAudioExtension" needs to be exported by the entry point folder.d.ts
     readonly bext?: BroadcastAudioExtension;
-    readonly bextData?: Uint8Array;
+    readonly bextData?: Uint8Array<ArrayBuffer>;
     readonly bpm?: number;
     // Warning: (ae-forgotten-export) The symbol "Chapter" needs to be exported by the entry point folder.d.ts
     readonly chapters?: Chapter[];

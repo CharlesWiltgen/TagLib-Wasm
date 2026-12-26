@@ -73,7 +73,9 @@ export function assertFrameBodies(id: string, data: Uint8Array[]): void {
 }
 
 /** Normalize a handle-level frame for the public API (zero flags → absent). */
-export function toPublicFrame(frame: RawId3v2Frame): Id3v2Frame {
+export function toPublicFrame(
+  frame: RawId3v2Frame,
+): Id3v2Frame<Uint8Array<ArrayBuffer>> {
   return {
     id: frame.id,
     data: frame.data,

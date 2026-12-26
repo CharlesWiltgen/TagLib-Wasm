@@ -32,8 +32,11 @@ function cloneReadValue<T>(value: T): T {
 
 export function getPictures(
   tagData: Record<string, unknown> | null,
-): RawPicture[] {
-  return cloneReadValue((tagData?.pictures as RawPicture[] | undefined) ?? []);
+): RawPicture<Uint8Array<ArrayBuffer>>[] {
+  return cloneReadValue(
+    (tagData?.pictures as RawPicture<Uint8Array<ArrayBuffer>>[] | undefined) ??
+      [],
+  );
 }
 
 export function getChapters(
@@ -61,7 +64,7 @@ export function getEventTimingCodes(
 
 export function getBextData(
   tagData: Record<string, unknown> | null,
-): Uint8Array | undefined {
+): Uint8Array<ArrayBuffer> | undefined {
   const value = tagData?.bextData;
   return value instanceof Uint8Array ? new Uint8Array(value) : undefined;
 }

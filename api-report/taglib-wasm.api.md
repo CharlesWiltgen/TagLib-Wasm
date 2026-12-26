@@ -5,7 +5,7 @@
 ```ts
 
 // @public
-export function addPicture(file: AudioFileInput, picture: Picture): Promise<Uint8Array>;
+export function addPicture(file: AudioFileInput, picture: Picture): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public (undocumented)
 export interface AlbumDisc {
@@ -57,14 +57,14 @@ export type AlbumGroupKey = string & {
 
 // @public
 export interface AppliedTags extends TagWriteResult {
-    bytes: Uint8Array;
+    bytes: Uint8Array<ArrayBuffer>;
 }
 
 // @public
-export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array>;
+export function applyCoverArt(file: AudioFileInput, imageData: Uint8Array, mimeType: string): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
-export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array>;
+export function applyPictures(file: AudioFileInput, pictures: Picture[]): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export function applyTags(file: AudioFileInput, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<AppliedTags>;
@@ -91,17 +91,17 @@ export interface AudioFile {
     audioProperties(): AudioProperties | undefined;
     dispose(): void;
     getBext(): BroadcastAudioExtension | undefined;
-    getBextData(): Uint8Array | undefined;
+    getBextData(): Uint8Array<ArrayBuffer> | undefined;
     getChapters(): Chapter[];
     getEventTimingCodes(): EventTimingCodes | null;
-    getFileBuffer(): Uint8Array;
+    getFileBuffer(): Uint8Array<ArrayBuffer>;
     getFormat(): FileType;
-    getId3v2Frames(id?: string): Id3v2Frame[];
+    getId3v2Frames(id?: string): Id3v2FrameList;
     getIxml(): string | undefined;
     getLyrics(): UnsyncedLyrics[];
-    getMP4FreeformItems(): MP4FreeformItem[];
+    getMP4FreeformItems(): MP4FreeformItemList;
     getMP4Item(key: string): string | undefined;
-    getPictures(): Picture[];
+    getPictures(): PictureList;
     getProperty<K extends PropertyKey_2>(key: K): string[] | undefined;
     getProperty(key: string): string[] | undefined;
     getRating(): NormalizedRating | undefined;
@@ -248,7 +248,7 @@ export function canvasToPicture(canvas: HTMLCanvasElement, options?: {
     quality?: number;
     type?: PictureType;
     description?: string;
-}): Promise<Picture>;
+}): Promise<Picture<Uint8Array<ArrayBuffer>>>;
 
 // @public
 export interface Chapter {
@@ -266,10 +266,10 @@ export type ChecksumAlgorithm = MediaChecksum["algorithm"];
 export type ChecksumSource = MediaChecksum["source"];
 
 // @public
-export function clearPictures(file: AudioFileInput): Promise<Uint8Array>;
+export function clearPictures(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
-export function clearTags(file: AudioFileInput): Promise<Uint8Array>;
+export function clearTags(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export type ContainerFormat = "MP3" | "ADTS" | "MP4" | "FLAC" | "OGG" | "WAV" | "AIFF" | "ASF" | "APE" | "DSF" | "DSDIFF" | "WavPack" | "MPC" | "TTA" | "Shorten" | "MOD" | "S3M" | "IT" | "XM" | "Matroska" | "unknown";
@@ -290,7 +290,7 @@ export function createPictureGallery(file: string | Uint8Array | ArrayBuffer | F
 }): Promise<void>;
 
 // @public
-export function dataURLToPicture(dataURL: string, type?: PictureType, description?: string): Picture;
+export function dataURLToPicture(dataURL: string, type?: PictureType, description?: string): Picture<Uint8Array<ArrayBuffer>>;
 
 // @public
 function decodeBext(bytes: Uint8Array): BroadcastAudioExtension | undefined;
@@ -324,7 +324,7 @@ export interface DuplicateGroup {
 }
 
 // @public
-function encodeBext(b: BroadcastAudioExtension): Uint8Array;
+function encodeBext(b: BroadcastAudioExtension): Uint8Array<ArrayBuffer>;
 
 // @public
 export type EtcoEventType = "padding" | "endOfInitialSilence" | "introStart" | "mainPartStart" | "outroStart" | "outroEnd" | "verseStart" | "refrainStart" | "interludeStart" | "themeStart" | "variationStart" | "keyChange" | "timeChange" | "momentaryUnwantedNoise" | "sustainedNoise" | "sustainedNoiseEnd" | "introEnd" | "mainPartEnd" | "verseEnd" | "refrainEnd" | "themeEnd" | "profanity" | "profanityEnd" | "audioEnd" | "audioFileEnds";
@@ -379,7 +379,7 @@ export interface ExtendedTag extends Tag, Readonly<Partial<Record<OtherTextField
     readonly appleSoundCheck?: string[];
     readonly artistSort?: string[];
     readonly bext?: BroadcastAudioExtension;
-    readonly bextData?: Uint8Array;
+    readonly bextData?: Uint8Array<ArrayBuffer>;
     readonly bpm?: number;
     readonly chapters?: Chapter[];
     readonly compilation?: boolean;
@@ -461,6 +461,9 @@ export function findCoverArtFiles(audioPath: string): Promise<{
 
 // @public
 export function findDuplicates(folderPath: string, options?: FolderScanOptions): Promise<DuplicateGroup[]>;
+
+// @public
+export function findPictureByType(pictures: Picture<Uint8Array<ArrayBuffer>>[], type: PictureType): Picture<Uint8Array<ArrayBuffer>> | undefined;
 
 // @public
 export function findPictureByType(pictures: Picture[], type: PictureType): Picture | undefined;
@@ -583,14 +586,17 @@ export interface GroupAlbumsOptions {
 export type Id3v1SaveMode = keyof typeof ID3V1_SAVE_MODES;
 
 // @public
-export interface Id3v2Frame {
-    data: Uint8Array;
+export interface Id3v2Frame<Data extends Uint8Array = Uint8Array> {
+    data: Data;
     flags?: number;
     id: string;
 }
 
 // @public
-export function imageFileToPicture(file: File, type?: PictureType, description?: string): Promise<Picture>;
+export type Id3v2FrameList = OpenList<Id3v2Frame<Uint8Array<ArrayBuffer>>, Id3v2Frame>;
+
+// @public
+export function imageFileToPicture(file: File, type?: PictureType, description?: string): Promise<Picture<Uint8Array<ArrayBuffer>>>;
 
 // @public
 export function importCoverArt(audioPath: string, imagePath: string, options?: {
@@ -652,7 +658,7 @@ export interface LameExtension {
 export function loadPictureFromFile(imagePath: string, type?: PictureType, options?: {
     mimeType?: string;
     description?: string;
-}): Promise<Picture>;
+}): Promise<Picture<Uint8Array<ArrayBuffer>>>;
 
 // @public
 export interface LoadTagLibOptions {
@@ -683,13 +689,16 @@ export interface MediaChecksumOptions {
 }
 
 // @public
-export interface MP4FreeformItem {
+export interface MP4FreeformItem<Data extends Uint8Array = Uint8Array> {
     readonly mean: string;
     readonly name: string;
     readonly type: MP4FreeformType;
     readonly typeCode?: number;
-    readonly value: string | number | Uint8Array;
+    readonly value: string | number | Data;
 }
+
+// @public
+export type MP4FreeformItemList = OpenList<MP4FreeformItem<Uint8Array<ArrayBuffer>>, MP4FreeformItem>;
 
 // @public
 export type MP4FreeformType = "implicit" | "utf8" | "utf16" | "jpeg" | "png" | "integer" | "bmp" | "undefined" | "other";
@@ -738,6 +747,30 @@ export interface NamedAudioInput {
 export type NormalizedRating = Brand<number, "NormalizedRating">;
 
 // @public
+export interface OpenList<Item extends Given, Given> extends Array<Item> {
+    // (undocumented)
+    concat(...items: ConcatArray<Item>[]): Item[];
+    // (undocumented)
+    concat(...items: (Given | ConcatArray<Given>)[]): Given[];
+    // (undocumented)
+    fill(value: Given, start?: number, end?: number): this;
+    // (undocumented)
+    includes(item: Given, fromIndex?: number): boolean;
+    // (undocumented)
+    indexOf(item: Given, fromIndex?: number): number;
+    // (undocumented)
+    lastIndexOf(item: Given, fromIndex?: number): number;
+    // (undocumented)
+    push(...items: Given[]): number;
+    // (undocumented)
+    splice(start: number, deleteCount?: number): Item[];
+    // (undocumented)
+    splice(start: number, deleteCount: number, ...items: Given[]): Item[];
+    // (undocumented)
+    unshift(...items: Given[]): number;
+}
+
+// @public
 export interface OpenOptions {
     maxFooterSize?: number;
     maxHeaderSize?: number;
@@ -745,8 +778,8 @@ export interface OpenOptions {
 }
 
 // @public
-export interface Picture {
-    readonly data: Uint8Array;
+export interface Picture<Data extends Uint8Array = Uint8Array> {
+    readonly data: Data;
     readonly description?: string;
     readonly mimeType: string;
     readonly type: PictureType;
@@ -757,6 +790,9 @@ export const PICTURE_TYPE_NAMES: Record<number, PictureType>;
 
 // @public
 export const PICTURE_TYPE_VALUES: Record<PictureType, number>;
+
+// @public
+export type PictureList = OpenList<Picture<Uint8Array<ArrayBuffer>>, Picture>;
 
 // @public
 export function pictureToDataURL(picture: Picture): string;
@@ -848,7 +884,7 @@ export const RatingUtils: {
 };
 
 // @public
-export function readCoverArt(file: AudioFileInput): Promise<Uint8Array | undefined>;
+export function readCoverArt(file: AudioFileInput): Promise<Uint8Array<ArrayBuffer> | undefined>;
 
 // @public
 export function readFormat(file: AudioFileInput): Promise<FileType | undefined>;
@@ -873,7 +909,7 @@ export function readPictureMetadata(file: AudioFileInput): Promise<Array<{
 }>>;
 
 // @public
-export function readPictures(file: AudioFileInput): Promise<Picture[]>;
+export function readPictures(file: AudioFileInput): Promise<PictureList>;
 
 // @public
 export function readProperties(file: AudioFileInput): Promise<AudioProperties>;
@@ -890,7 +926,7 @@ export function readTags(file: AudioFileInput, options?: {
 export function readTagsBatch(files: AudioFileInput[], options?: BatchOptions): Promise<BatchResult<ExtendedTag>>;
 
 // @public
-export function replacePictureByType(file: AudioFileInput, newPicture: Picture): Promise<Uint8Array>;
+export function replacePictureByType(file: AudioFileInput, newPicture: Picture): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public (undocumented)
 export interface SaveOptions {
@@ -957,7 +993,7 @@ export function setCoverArtFromCanvas(file: string | Uint8Array | ArrayBuffer | 
     quality?: number;
     type?: PictureType;
     description?: string;
-}): Promise<Uint8Array>;
+}): Promise<Uint8Array<ArrayBuffer>>;
 
 // @public
 export const SUPPORTED_FORMATS: readonly ["MP3", "AAC", "MP4", "M4A", "FLAC", "OGG", "OPUS", "OggFLAC", "SPEEX", "WAV", "AIFF", "ASF", "APE", "DSF", "DSDIFF", "WV", "MPC", "TTA", "SHN", "MOD", "S3M", "IT", "XM", "MATROSKA", "MKA"];
@@ -1092,7 +1128,7 @@ export class TagLib {
     copyWithTags(sourcePath: string, destPath: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;
     edit(input: string, fn: (file: AudioFile) => void | Promise<void>): Promise<void>;
     // (undocumented)
-    edit(input: Uint8Array | ArrayBuffer | File | NamedAudioInput, fn: (file: AudioFile) => void | Promise<void>): Promise<Uint8Array>;
+    edit(input: Uint8Array | ArrayBuffer | File | NamedAudioInput, fn: (file: AudioFile) => void | Promise<void>): Promise<Uint8Array<ArrayBuffer>>;
     static initialize(options?: LoadTagLibOptions): Promise<TagLib>;
     open(input: AudioFileInput, options?: OpenOptions): Promise<AudioFile>;
     updateFile(path: string, tags: Partial<TagInput>, options?: PropertyWriteOptions): Promise<TagWriteResult>;

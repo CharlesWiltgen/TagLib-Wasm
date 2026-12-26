@@ -185,7 +185,9 @@ function writeBextScalars(
  * written as the EBU `0x7FFF` "not set" sentinel; UMID is written only for
  * version ≥ 1.
  */
-export function encodeBext(b: BroadcastAudioExtension): Uint8Array {
+export function encodeBext(
+  b: BroadcastAudioExtension,
+): Uint8Array<ArrayBuffer> {
   const codingHistory = b.codingHistory ?? "";
   const bytes = new Uint8Array(FIXED_PREFIX_LEN + codingHistory.length);
   const dv = new DataView(bytes.buffer);

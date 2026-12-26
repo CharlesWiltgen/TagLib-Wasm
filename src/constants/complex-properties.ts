@@ -22,6 +22,8 @@
  * ```
  */
 
+import type { OpenList } from "../types/open-list.ts";
+
 /**
  * Rating metadata representing track popularity/rating.
  * Uses normalized 0.0-1.0 scale for cross-format compatibility.
@@ -48,11 +50,11 @@ export interface Rating {
  * TagLib's canonical rendering, or for a comment, web address and some others
  * that TagLib reads only in part, all that the file has; see the raw-frames docs.
  */
-export interface Id3v2Frame {
+export interface Id3v2Frame<Data extends Uint8Array = Uint8Array> {
   /** 4-character frame ID matching [A-Z0-9]{4}, e.g. "TXXX", "RGAD" */
   id: string;
   /** Frame body bytes (without the 10-byte frame header) */
-  data: Uint8Array;
+  data: Data;
   /**
    * Frame header flags. Reserved for forward compatibility: currently never
    * populated — TagLib blanks frame header flags when rendering, so they
@@ -60,6 +62,12 @@ export interface Id3v2Frame {
    */
   flags?: number;
 }
+
+/** The list of `Id3v2Frame` that the library gives, which also takes your own. */
+export type Id3v2FrameList = OpenList<
+  Id3v2Frame<Uint8Array<ArrayBuffer>>,
+  Id3v2Frame
+>;
 
 /**
  * Unsynchronized lyrics text.

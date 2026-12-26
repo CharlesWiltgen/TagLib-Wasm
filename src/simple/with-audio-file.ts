@@ -56,7 +56,7 @@ export async function withAudioFileSave(
   file: AudioFileInput,
   fn: (audioFile: AudioFile) => unknown,
   expectedIdentity?: FileIdentity,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   // A path is an input here, never a write target (taglib-chrs): these writers
   // promise the modified buffer and nothing else, while a path-mode handle
   // saves in place and rewrites the caller's file. The disk surfaces are

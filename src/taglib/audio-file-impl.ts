@@ -153,7 +153,7 @@ export class AudioFileImpl extends AudioFileSurface implements AudioFile {
     return true;
   }
 
-  getFileBuffer(): Uint8Array {
+  getFileBuffer(): Uint8Array<ArrayBuffer> {
     // The handle holds only the header and footer windows: returning that
     // image as the file would drop every byte of audio in between.
     if (this.backing.kind === "partial") {

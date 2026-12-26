@@ -44,7 +44,7 @@ Wasm file as a module, which Wrangler compiles at upload. See the
 
 ### Runtime Requirements
 
-**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line), Bun 1.2.10 or higher, or Deno 2.4.0 or higher
+**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line), Bun 1.2.10 or higher, or Deno 2.4.0 or higher. The type definitions need TypeScript 5.7 or higher.
 
 Node.js, Bun and Deno use the WASI backend without any flag.
 
@@ -104,7 +104,8 @@ Tested on:
 
 ## TypeScript Configuration
 
-For TypeScript projects, TagLib-Wasm includes complete type definitions:
+For TypeScript projects, TagLib-Wasm includes complete type definitions. They need
+TypeScript 5.7 or higher:
 
 ```json
 {

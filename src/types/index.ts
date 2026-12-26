@@ -12,6 +12,7 @@ export * from "./audio-formats.ts";
 export * from "./tags.ts";
 
 // Picture types and bitrate control modes
+export type * from "./open-list.ts";
 export * from "./pictures.ts";
 
 // Chapter / cue-marker types

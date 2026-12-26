@@ -172,7 +172,7 @@ function decodeUtf8Strictly(bytes: Uint8Array): string {
 function decodeFreeformValue(
   type: MP4FreeformType,
   bytes: Uint8Array,
-): MP4FreeformItem["value"] {
+): MP4FreeformItem<Uint8Array<ArrayBuffer>>["value"] {
   if (type === "utf8") return UTF8_DECODER.decode(bytes);
   if (type === "integer" && bytes.byteLength === 4) {
     return new DataView(bytes.buffer, bytes.byteOffset, 4).getInt32(0, false);
@@ -233,7 +233,9 @@ export function toRawFreeformItem(item: MP4FreeformItem): RawMP4FreeformItem {
 }
 
 /** Raw FileHandle entry -> public item. */
-export function fromRawFreeformItem(raw: RawMP4FreeformItem): MP4FreeformItem {
+export function fromRawFreeformItem(
+  raw: RawMP4FreeformItem,
+): MP4FreeformItem<Uint8Array<ArrayBuffer>> {
   const type = freeformTypeFromCode(raw.type);
   if (type === "integer" && raw.value.byteLength !== 4) {
     // AtomDataType 21 legally carries 1/2/3/8-byte payloads, but the public

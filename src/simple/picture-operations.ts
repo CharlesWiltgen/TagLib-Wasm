@@ -1,4 +1,9 @@
-import type { AudioFileInput, Picture, PictureType } from "../types.ts";
+import type {
+  AudioFileInput,
+  Picture,
+  PictureList,
+  PictureType,
+} from "../types.ts";
 import { replaceAudioFilePictureByType } from "../taglib/audio-file-surface.ts";
 import { bindPath } from "../utils/file.ts";
 import { withAudioFile, withAudioFileSave } from "./with-audio-file.ts";
@@ -11,12 +16,14 @@ import { withAudioFile, withAudioFileSave } from "./with-audio-file.ts";
  * @throws {TagLibError} `INITIALIZATION` if the Wasm module cannot be started
  * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  */
-export async function readPictures(file: AudioFileInput): Promise<Picture[]> {
+export async function readPictures(file: AudioFileInput): Promise<PictureList> {
   return withAudioFile(bindPath(file), (audioFile) => audioFile.getPictures());
 }
 
 /** The picture that stands for the audio: the front cover, or else the first one. */
-export const coverOf = (pictures: readonly Picture[]): Picture | undefined =>
+export const coverOf = <Data extends Uint8Array>(
+  pictures: readonly Picture<Data>[],
+): Picture<Data> | undefined =>
   pictures.find((picture) => picture.type === "FrontCover") ?? pictures[0];
 
 /**
@@ -36,7 +43,7 @@ export const coverOf = (pictures: readonly Picture[]): Picture | undefined =>
 export async function applyPictures(
   file: AudioFileInput,
   pictures: Picture[],
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   return withAudioFileSave(bindPath(file), (audioFile) => {
     audioFile.setPictures(pictures);
   });
@@ -59,7 +66,7 @@ export async function applyPictures(
 export async function addPicture(
   file: AudioFileInput,
   picture: Picture,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   return withAudioFileSave(bindPath(file), (audioFile) => {
     audioFile.addPicture(picture);
   });
@@ -74,7 +81,9 @@ export async function addPicture(
  * @throws {TagLibError} `INVALID_FORMAT` if the file is damaged or no audio
  * @throws {TagLibError} A code of the category `file` or `save` if the file cannot be read or saved
  */
-export async function clearPictures(file: AudioFileInput): Promise<Uint8Array> {
+export async function clearPictures(
+  file: AudioFileInput,
+): Promise<Uint8Array<ArrayBuffer>> {
   return applyPictures(bindPath(file), []);
 }
 
@@ -88,8 +97,9 @@ export async function clearPictures(file: AudioFileInput): Promise<Uint8Array> {
  */
 export async function readCoverArt(
   file: AudioFileInput,
-): Promise<Uint8Array | undefined> {
-  return coverOf(await readPictures(bindPath(file)))?.data;
+): Promise<Uint8Array<ArrayBuffer> | undefined> {
+  return coverOf<Uint8Array<ArrayBuffer>>(await readPictures(bindPath(file)))
+    ?.data;
 }
 
 /**
@@ -108,7 +118,7 @@ export async function applyCoverArt(
   file: AudioFileInput,
   imageData: Uint8Array,
   mimeType: string,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   const picture: Picture = {
     mimeType,
     data: imageData,
@@ -125,6 +135,15 @@ export async function applyCoverArt(
  * @param type - Picture type to find (e.g., `"FrontCover"`, `"BackCover"`)
  * @returns The first matching picture, or `undefined` if none is found
  */
+export function findPictureByType(
+  pictures: Picture<Uint8Array<ArrayBuffer>>[],
+  type: PictureType,
+): Picture<Uint8Array<ArrayBuffer>> | undefined;
+/** Finds the first picture of a given type in a list whose data may be any `Uint8Array`. */
+export function findPictureByType(
+  pictures: Picture[],
+  type: PictureType,
+): Picture | undefined;
 export function findPictureByType(
   pictures: Picture[],
   type: PictureType,
@@ -146,7 +165,7 @@ export function findPictureByType(
 export async function replacePictureByType(
   file: AudioFileInput,
   newPicture: Picture,
-): Promise<Uint8Array> {
+): Promise<Uint8Array<ArrayBuffer>> {
   return withAudioFileSave(bindPath(file), (audioFile) => {
     // One acquired recording and one native targeted operation; untouched
     // native entries keep their geometry, depth and palette fields.

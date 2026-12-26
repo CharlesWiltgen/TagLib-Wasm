@@ -3,6 +3,7 @@ import type {
   AudioProperties,
   FileType,
   MP4FreeformItem,
+  MP4FreeformItemList,
   PropertyInput,
   PropertyMap,
   PropertyWriteOptions,
@@ -187,7 +188,7 @@ export abstract class BaseAudioFileImpl {
     removeMP4ItemFromHandle(this.handle, this.getFormat(), key);
   }
 
-  getMP4FreeformItems(): MP4FreeformItem[] {
+  getMP4FreeformItems(): MP4FreeformItemList {
     return getMP4FreeformItemsFromHandle(this.handle, this.getFormat());
   }
 

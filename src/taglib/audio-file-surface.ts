@@ -14,7 +14,7 @@ import type {
   RawPicture,
   WasmFileHandle,
 } from "../wasm.ts";
-import type { Picture } from "../types.ts";
+import type { Picture, PictureList } from "../types.ts";
 import { PICTURE_TYPE_NAMES, PICTURE_TYPE_VALUES } from "../types.ts";
 import type { AudioFile } from "./audio-file-interface.ts";
 import type { Chapter, SetChaptersOptions } from "../types/chapters.ts";
@@ -32,6 +32,7 @@ import type { BroadcastAudioExtension } from "../types/bwf.ts";
 import * as bwf from "./audio-file-bwf.ts";
 import type {
   Id3v2Frame,
+  Id3v2FrameList,
   Rating,
   UnsyncedLyrics,
 } from "../constants/complex-properties.ts";
@@ -174,7 +175,7 @@ function assertChapterStyle(style: unknown): void {
 
 /** @internal Intermediate base; use AudioFileImpl. */
 export abstract class AudioFileSurface extends BaseAudioFileImpl {
-  getPictures(): Picture[] {
+  getPictures(): PictureList {
     const picturesArray = this.handle.getPictures();
     return picturesArray.map((pic) => ({
       mimeType: pic.mimeType,
@@ -343,7 +344,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     bwf.setBext(this.handle, this.getFormat(), bext);
   }
 
-  getBextData(): Uint8Array | undefined {
+  getBextData(): Uint8Array<ArrayBuffer> | undefined {
     return bwf.getBextData(this.handle);
   }
 
@@ -467,7 +468,7 @@ export abstract class AudioFileSurface extends BaseAudioFileImpl {
     ]);
   }
 
-  getId3v2Frames(id?: string): Id3v2Frame[] {
+  getId3v2Frames(id?: string): Id3v2FrameList {
     assertId3v2Format(this.getFormat());
     if (id !== undefined) assertFrameId(id, "read");
     return this.handle.getId3v2Frames(id ?? "").map(toPublicFrame);

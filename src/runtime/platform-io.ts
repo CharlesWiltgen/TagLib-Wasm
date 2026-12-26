@@ -38,7 +38,7 @@ export function toPlatformStat(info: {
 
 /** Bytes read from a verified descriptor and that descriptor's generation. */
 export type FileReadResult = {
-  readonly data: Uint8Array;
+  readonly data: Uint8Array<ArrayBuffer>;
   readonly identity: FileIdentity | undefined;
 };
 

@@ -45,7 +45,9 @@ async function readExact(
   return out;
 }
 
-async function readWhole(file: NodeFileHandle): Promise<Uint8Array> {
+async function readWhole(
+  file: NodeFileHandle,
+): Promise<Uint8Array<ArrayBuffer>> {
   const data = await file.readFile();
   return new Uint8Array(data);
 }

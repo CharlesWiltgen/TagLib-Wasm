@@ -20,7 +20,9 @@ function requireBwf(format: string): void {
   }
 }
 
-export function getBextData(handle: FileHandle): Uint8Array | undefined {
+export function getBextData(
+  handle: FileHandle,
+): Uint8Array<ArrayBuffer> | undefined {
   const raw = handle.getBextData();
   return raw && raw.length > 0 ? raw : undefined;
 }
