@@ -282,7 +282,7 @@ describe("isDenoCompiled detection (taglib-d6bs)", () => {
     });
   });
 
-  it("prefers Deno.build.standalone: true inside a compiled binary", () => {
+  it("is a compiled binary when Deno says so", () => {
     withDeno(
       {
         build: { standalone: true },
@@ -294,7 +294,7 @@ describe("isDenoCompiled detection (taglib-d6bs)", () => {
     );
   });
 
-  it("prefers Deno.build.standalone: false, even on a deno-compile-* path", () => {
+  it("is none when Deno says so, even on a deno-compile-* path", () => {
     // Measured on Deno 2.9.6: a plain `deno run` from a directory that merely
     // is named deno-compile-* must not be misread as a compiled binary
     // (review finding: the main-module substring alone matched it).
@@ -305,23 +305,6 @@ describe("isDenoCompiled detection (taglib-d6bs)", () => {
       },
       () => {
         expect(isDenoCompiled()).toStrictEqual(false);
-      },
-    );
-  });
-
-  it("falls back to the deno-compile:// scheme without the flag", () => {
-    withDeno({ mainModule: "deno-compile:///app.ts" }, () => {
-      expect(isDenoCompiled()).toStrictEqual(true);
-    });
-  });
-
-  it("falls back to a file:// URL under a deno-compile-<name> path", () => {
-    // Measured on Deno 2.9.6: a compiled binary reports a main module like
-    // file:///var/folders/.../T/deno-compile-<output-name>/<entry>.ts.
-    withDeno(
-      { mainModule: "file:///var/folders/x/T/deno-compile-probe/probe.ts" },
-      () => {
-        expect(isDenoCompiled()).toStrictEqual(true);
       },
     );
   });
@@ -337,7 +320,7 @@ describe("isDenoCompiled detection (taglib-d6bs)", () => {
     withDeno(undefined, () => {
       expect(isDenoCompiled()).toStrictEqual(false);
     });
-    withDeno({ mainModule: 42 }, () => {
+    withDeno({ mainModule: "deno-compile:///app.ts" }, () => {
       expect(isDenoCompiled()).toStrictEqual(false);
     });
     withDeno(

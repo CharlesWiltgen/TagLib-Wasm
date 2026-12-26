@@ -13,7 +13,7 @@ console.log("Preparing WASM file for offline usage...");
 
 try {
   await prepareWasmForEmbedding("./taglib-web.wasm");
-  console.log("\nSuccess! Now compile your app with:");
+  console.log("\nSuccess! Now compile your app with (Deno 2.9+):");
   console.log(
     "deno compile --allow-read --include taglib-web.wasm your-app.ts",
   );

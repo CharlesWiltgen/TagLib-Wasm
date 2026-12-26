@@ -99,7 +99,7 @@ declare global {
     open(path: string | URL, options?: Deno.OpenOptions): Promise<Deno.FsFile>;
     openSync(path: string | URL, options?: Deno.OpenOptions): Deno.FsFile;
     cwd(): string;
-    build: { os: string; arch: string };
+    build: { os: string; arch: string; standalone?: boolean };
     mainModule: string;
     SeekMode: { readonly Start: 0; readonly Current: 1; readonly End: 2 };
     errors: Record<string, typeof Error>;

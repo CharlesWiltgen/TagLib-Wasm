@@ -1,5 +1,6 @@
 #!/usr/bin/env -S deno run --allow-read --allow-net
 /// <reference lib="deno.ns" />
+/// <reference lib="dom" />
 
 /**
  * Simple example of using TagLib-Wasm with Deno compile
@@ -8,7 +9,7 @@
  * and doesn't require complex embedding strategies.
  */
 
-import { readTags, TagLib } from "../../src/index.ts";
+import { readProperties, readTags, TagLib } from "../../src/index.ts";
 import { VERSION } from "../../src/version.ts";
 import { isMainModule } from "../common/is-main.ts";
 
@@ -88,14 +89,9 @@ async function main() {
           console.log("  Album:", tags.album || "(none)");
           console.log("  Year:", tags.year || "(none)");
 
-          if ("audioProperties" in tags && tags.audioProperties) {
-            console.log(
-              "  Duration:",
-              tags.audioProperties.duration,
-              "seconds",
-            );
-            console.log("  Bitrate:", tags.audioProperties.bitrate, "kbps");
-          }
+          const audio = await readProperties(filePath);
+          console.log("  Duration:", audio.duration, "seconds");
+          console.log("  Bitrate:", audio.bitrate, "kbps");
           console.log();
         } catch (error) {
           console.error(

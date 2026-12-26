@@ -149,7 +149,7 @@
     "check:all": "pnpm exec vp check && pnpm run lint:ast && pnpm run docs:coverage && pnpm run docs:snippets && pnpm run knip && pnpm run knip:strict && pnpm run api:check && pnpm exec tsc --noEmit -p tsconfig.check.json && pnpm exec tsc --noEmit -p tsconfig.examples.json && pnpm exec vp test && pnpm run check:examples && pnpm run build:js && pnpm run postbuild && pnpm run smoke:dist && node scripts/check-dist-resolution.mjs && node scripts/check-disc-folder.mjs && bash scripts/check-toolchain-pins.sh",
     "test": "vp test",
     "test:bun": "bun test tests/bun-integration.test.ts",
-    "test:deno": "deno test --allow-read --allow-write --allow-env tests/deno-*.test.ts",
+    "test:deno": "deno check --no-lock examples/deno-compile/*.ts && deno test --allow-read --allow-write --allow-env tests/deno-*.test.ts",
     "test:cross-runtime": "./tests/cross-runtime/run.sh",
     "test:watch": "vp test --watch",
     "test:coverage": "vp test --coverage",

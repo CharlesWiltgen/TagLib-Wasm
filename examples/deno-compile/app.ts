@@ -1,5 +1,6 @@
 #!/usr/bin/env -S deno run --allow-read --allow-net --allow-env
 /// <reference lib="deno.ns" />
+/// <reference lib="dom" />
 
 /**
  * Example: Using TagLib-Wasm with Deno compile
@@ -13,6 +14,7 @@
 import {
   type ExtendedTag,
   isDenoCompiled,
+  readProperties,
   readTags,
   TagLib,
 } from "../../src/index.ts";
@@ -33,8 +35,7 @@ async function initializeTagLib(): Promise<TagLib> {
 
   // Strategy 1: Check if running as compiled binary with included WASM.
   // Use the library's own predicate — a hand-rolled `import.meta.url` test
-  // disagrees with it (src/runtime/deno-detect.ts prefers Deno.build.standalone
-  // and falls back to both mainModule forms).
+  // disagrees with it.
   const isCompiled = isDenoCompiled();
 
   if (isCompiled) {
@@ -92,12 +93,11 @@ async function processAudioFile(data: Uint8Array): Promise<void> {
     console.log("  Album:", tags.album || "(none)");
     console.log("  Year:", tags.year || "(none)");
 
-    if ("audioProperties" in tags && tags.audioProperties) {
-      console.log("\n🎵 Audio Properties:");
-      console.log("  Duration:", tags.audioProperties.duration, "seconds");
-      console.log("  Bitrate:", tags.audioProperties.bitrate, "kbps");
-      console.log("  Sample Rate:", tags.audioProperties.sampleRate, "Hz");
-    }
+    const audio = await readProperties(data);
+    console.log("\n🎵 Audio Properties:");
+    console.log("  Duration:", audio.duration, "seconds");
+    console.log("  Bitrate:", audio.bitrate, "kbps");
+    console.log("  Sample Rate:", audio.sampleRate, "Hz");
   } catch (error) {
     console.error(
       "❌ Error reading tags:",

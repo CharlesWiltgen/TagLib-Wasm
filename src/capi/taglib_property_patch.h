@@ -691,7 +691,8 @@ inline bool is_latin1(const TagLib::StringList& values) {
 
 /**
  * The same, asked of an empty ID3v2 tag: there is a place for any text under any name,
- * but TagLib divides a credit at its commas and reads the genre "17" as Rock.
+ * but TagLib divides a credit at its commas and reads the genre "17" as Rock. A
+ * reopened file reads "(17)" as Rock too, which this tag, never saved, does not show.
  */
 inline Fit id3v2_fit(const TagLib::String& key, const TagLib::StringList& values) {
     TagLib::ID3v2::Tag scratch;
@@ -707,6 +708,10 @@ inline Fit id3v2_fit(const TagLib::String& key, const TagLib::StringList& values
     // PCST is a flag, there or not, and a "T" between a date and a time is read as a
     // space. TagLib does that to any "T", which spoils a date like "The 90s".
     if (key == "PODCAST") return values.size() == 1 ? Fit::All : Fit::Part;
+    if (key == "GENRE" &&
+        std::any_of(values.begin(), values.end(), starts_with_genre_reference)) {
+        return Fit::Part;
+    }
     TagLib::StringList readAs = values;
     if (key == "DATE") {
         for (auto& date : readAs) {

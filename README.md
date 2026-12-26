@@ -4,7 +4,7 @@
 [![npm version](https://img.shields.io/npm/v/taglib-wasm.svg)](https://www.npmjs.com/package/taglib-wasm)
 [![npm downloads](https://img.shields.io/npm/dm/taglib-wasm.svg)](https://www.npmjs.com/package/taglib-wasm)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://github.com/CharlesWiltgen/TagLib-Wasm/blob/main/LICENSE)
-<br>[![Built with](https://img.shields.io/badge/TypeScript-6-3178c6.svg?logo=typescript&logoColor=f5f5f5)](https://www.typescriptlang.org/)
+<br>[![Built with](https://img.shields.io/badge/TypeScript-7-3178c6.svg?logo=typescript&logoColor=f5f5f5)](https://www.typescriptlang.org/)
 [![Built with Emscripten](https://img.shields.io/badge/Built%20with-Emscripten-4B9BFF.svg)](https://emscripten.org/)
 [![Built with WebAssembly](https://img.shields.io/badge/Built%20with-WebAssembly-654ff0.svg?logo=webassembly&logoColor=white)](https://webassembly.org/)
 [![Built with TagLib](https://img.shields.io/badge/Built%20with-TagLib-brightgreen.svg)](https://taglib.org/)
@@ -117,7 +117,7 @@ await prepareWasmForEmbedding("./taglib-web.wasm");
 import { initializeForDenoCompile } from "npm:taglib-wasm";
 const taglib = await initializeForDenoCompile();
 
-// 3. Compile with the embedded WASM
+// 3. Compile with the embedded WASM (Deno 2.9+; the guide has a way for 2.4 to 2.8)
 // deno compile --allow-read --include taglib-web.wasm myapp.ts
 ```
 

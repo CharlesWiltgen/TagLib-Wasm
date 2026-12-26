@@ -36,11 +36,9 @@ export const WASM_EMBED_SEARCH_PATHS: readonly string[] = [
  * Initialize TagLib with automatic handling for Deno compiled binaries.
  *
  * In compiled binaries, this function attempts to load embedded WASM from a
- * specified path relative to the binary. Both that attempt and the detection
- * above are gated on `isDenoCompiled()`, which recognizes both compiled-binary
- * main-module forms (the `deno-compile://` scheme through Deno 2.8, and the
- * `file://` URL under a `deno-compile-<name>` path on Deno 2.9+). When no
- * embedded file is found it falls back to the Wasm resolved from this package.
+ * specified path relative to the binary. `isDenoCompiled()` decides whether it
+ * tries. When no embedded file is found it falls back to the Wasm resolved from
+ * this package.
  * `deno compile` embeds the whole package tree, so that fallback is present
  * inside a compiled binary too: `--include` pins the copy you tested rather
  * than repairing a missing file.
@@ -56,7 +54,7 @@ export const WASM_EMBED_SEARCH_PATHS: readonly string[] = [
  * // Custom embedded WASM path
  * const taglib = await initializeForDenoCompile('./assets/taglib-web.wasm');
  *
- * // Compile command:
+ * // Compile command (Deno 2.9+):
  * // deno compile --allow-read --include taglib-web.wasm myapp.ts
  * ```
  */
@@ -99,6 +97,8 @@ export async function initializeForDenoCompile(
 
 /**
  * Helper function to prepare a WASM file for embedding in a compiled binary.
+ * Deno 2.4 to 2.8 cannot include a `.wasm` file: use another extension there, such
+ * as `.bin`, and give that path to {@link initializeForDenoCompile}.
  * This function copies the WASM file from node_modules to a local path.
  *
  * @param outputPath - Where to save the WASM file (default: './taglib-web.wasm')

@@ -310,7 +310,8 @@ const taglib = await initializeForDenoCompile();
    const taglib = await TagLib.initialize({ wasmBinary });
    ```
 
-3. **Compile with embedded assets:**
+3. **Compile with embedded assets.** Before Deno 2.9, give the file another
+   extension, such as `.bin`:
    ```bash
    deno compile --allow-read --include taglib.wasm your-app.ts
    ```

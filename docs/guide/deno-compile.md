@@ -5,14 +5,11 @@ approach per use case.
 
 ## Overview
 
-`TagLib.initialize()` **auto-detects Deno compile mode**. A compiled binary
-reports `Deno.mainModule` as a `deno-compile://` URL through Deno 2.8 and as a
-`file://` URL under a `deno-compile-<name>` temporary directory on Deno 2.9+;
-detection accepts both, so it fires on every supported Deno release. When it
-fires, initialization switches to Emscripten buffer mode and attempts to load
-the embedded Wasm; when the embedded file is absent it falls back to the Wasm
-shipped inside the package. `initializeForDenoCompile()` shares the same
-detection.
+`TagLib.initialize()` **auto-detects Deno compile mode** by Deno's own
+`Deno.build.standalone` flag. In a compiled binary, initialization switches to
+Emscripten buffer mode and attempts to load the embedded Wasm; when the embedded
+file is absent it falls back to the Wasm shipped inside the package.
+`initializeForDenoCompile()` shares the same detection.
 
 For advanced use cases, explicit helpers are also available:
 
@@ -41,17 +38,16 @@ For offline support, embed the Wasm file at compile time:
 deno run --allow-read --allow-write -e \
   "import { prepareWasmForEmbedding } from 'npm:taglib-wasm'; await prepareWasmForEmbedding();"
 
-# Compile with embedded WASM
+# Compile with embedded WASM (Deno 2.9 or later)
 deno compile --allow-read --include taglib-web.wasm myapp.ts
 ```
 
+For Deno 2.4 to 2.8, see [Embedding WASM Files](#2-embedding-wasm-files).
+
 **How it works:**
 
-1. Detects a compiled binary — Deno's own `Deno.build.standalone` flag when
-   it is exposed, otherwise both `Deno.mainModule` forms (the
-   `deno-compile://` scheme through Deno 2.8, the `file://` URL under a
-   `deno-compile-<name>` path on 2.9+); see [Detection of Compiled
-   Binaries](#1-detection-of-compiled-binaries)
+1. Detects a compiled binary by `Deno.build.standalone`; see [Detection of
+   Compiled Binaries](#1-detection-of-compiled-binaries)
 2. Automatically sets `forceWasmType: "emscripten"` (Emscripten, not WASI)
 3. Tries to load embedded Wasm using the multi-strategy fallback (see
    [Path Resolution](#3-path-resolution))
@@ -129,7 +125,8 @@ await prepareWasmForEmbedding("./taglib-web.wasm");
 deno run --allow-read --allow-write prepare-offline.ts
 ```
 
-**Step 2: Compile with embedded WASM**
+**Step 2: Compile with embedded WASM** (Deno 2.9 or later; for older versions, see
+[Embedding WASM Files](#2-embedding-wasm-files))
 
 ```bash
 deno compile --allow-read --include taglib-web.wasm myapp.ts
@@ -145,8 +142,7 @@ deno compile --allow-read --include taglib-web.wasm myapp.ts
 
 The `initializeForDenoCompile()` function:
 
-1. Detects if running as a compiled binary using `Deno.mainModule` (both
-   compiled-binary URL forms — see the Overview)
+1. Detects if running as a compiled binary by `Deno.build.standalone`
 2. Attempts to load embedded WASM from `./taglib-web.wasm`
 3. Falls back to the Wasm shipped in this package (`dist/taglib-web.wasm`,
    resolved relative to the module). That fallback is why a compiled binary
@@ -163,14 +159,7 @@ For full control over the loading strategy:
 import { TagLib } from "npm:taglib-wasm";
 
 async function initializeTagLib(): Promise<TagLib> {
-  // A hand-rolled check of both compiled-binary mainModule forms; the
-  // library's isDenoCompiled() prefers Deno.build.standalone when the runtime
-  // exposes it and only falls back to these.
-  const isCompiled =
-    Deno.mainModule.includes("deno-compile://") ||
-    Deno.mainModule.includes("/deno-compile-");
-
-  if (isCompiled) {
+  if (Deno.build.standalone) {
     // Try multiple resolution strategies
     const strategies = [
       () => Deno.readFile(new URL("./taglib-web.wasm", Deno.mainModule)),
@@ -278,9 +267,8 @@ if (import.meta.main) {
 
 ### 1. Detection of Compiled Binaries
 
-The `isDenoCompiled()` helper prefers `Deno.build.standalone` — true inside a
-compiled binary, false under `deno run` — and falls back to the two
-`Deno.mainModule` forms when the flag is not exposed:
+The `isDenoCompiled()` helper reads `Deno.build.standalone`, which is true
+inside a compiled binary and false under `deno run`:
 
 ```typescript
 import { isDenoCompiled } from "npm:taglib-wasm";
@@ -288,12 +276,7 @@ import { isDenoCompiled } from "npm:taglib-wasm";
 const isCompiled = isDenoCompiled();
 ```
 
-- Deno through 2.8 marks a compiled binary with the `deno-compile://` scheme.
-- Deno 2.9+ reports a `file://` URL under a `deno-compile-<name>` temporary
-  directory (measured on 2.9.6:
-  `file:///var/folders/…/T/deno-compile-probe/probe.ts`).
-
-Either signal fires the automatic embedded-Wasm search and makes
+The flag fires the automatic embedded-Wasm search and makes
 `initializeForDenoCompile()`'s explicit strategies reachable:
 
 ```typescript
@@ -306,6 +289,24 @@ Use the `--include` flag when compiling:
 
 ```bash
 deno compile --allow-read --include taglib-web.wasm myapp.ts
+```
+
+This needs Deno 2.9 or later. Older versions take an included `.wasm` file for
+code and stop with `Relative import path "tl_…" not prefixed` or `Import "tl_…" not a
+dependency`. With Deno 2.4 to 2.8, embed the file under another extension and name it
+in `initializeForDenoCompile()`; `TagLib.initialize()` looks only for
+`taglib-web.wasm`:
+
+```typescript
+// In the build script
+await prepareWasmForEmbedding("./taglib-web.bin");
+
+// In the application
+const taglib = await initializeForDenoCompile("./taglib-web.bin");
+```
+
+```bash
+deno compile --allow-read --include taglib-web.bin myapp.ts
 ```
 
 ### 3. Path Resolution
@@ -357,7 +358,7 @@ for a resolution strategy of your own.
    pins the copy you tested. Use Method 2 (`wasmUrl`) if it should fetch the
    Wasm at runtime instead.
 2. **Resolve the embedded file relative to `Deno.mainModule`** – Inside a
-   compiled binary that URL points into the binary's filesystem (on Deno 2.9.6 a
+   compiled binary that URL points into the binary's filesystem (a
    `file://` path under `deno-compile-<name>`), so resolve the Wasm relative to
    it (see [Path Resolution](#3-path-resolution)) rather than to your source
    tree.

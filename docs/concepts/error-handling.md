@@ -126,7 +126,7 @@ if (
 | Code             | When                                                                                                                                               |
 | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `INITIALIZATION` | The Wasm module could not be loaded or started. `cause` has the reason.                                                                            |
-| `ENVIRONMENT`    | The environment lacks something, such as a file system in a browser.                                                                               |
+| `ENVIRONMENT`    | The environment lacks something, such as a file system in a browser, or is a version of Node.js, Bun or Deno that is too old.                      |
 | `OUT_OF_MEMORY`  | Dispose of files you no longer need, or open large ones by path. After an edit, reopen the file: the edit may be half done, so it cannot be saved. |
 
 ### `internal`: a defect in TagLib-Wasm

@@ -12,7 +12,3 @@ import { isDenoCompiled } from "../src/runtime/deno-detect.ts";
 Deno.test("isDenoCompiled returns false in regular Deno runtime", () => {
   assertEquals(isDenoCompiled(), false);
 });
-
-Deno.test("Deno.mainModule carries no deno-compile:// prefix", () => {
-  assertEquals(Deno.mainModule.includes("deno-compile://"), false);
-});

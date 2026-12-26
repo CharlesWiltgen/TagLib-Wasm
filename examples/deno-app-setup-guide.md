@@ -215,7 +215,7 @@ console.log("📦 Preparing WASM for offline support...");
 try {
   await prepareWasmForEmbedding("./taglib-web.wasm");
   console.log("✅ WASM file ready for embedding");
-  console.log("\nNext step: Compile with:");
+  console.log("\nNext step: Compile with (Deno 2.9+):");
   console.log("  deno compile --allow-read --include taglib-web.wasm main.ts");
 } catch (error) {
   console.error("❌ Failed to prepare WASM:", error);

@@ -547,7 +547,8 @@ whole file with `{ partial: false }`). No configuration needed.
 
 **Deno compile**: `TagLib.initialize()` auto-detects compiled mode. For custom Wasm
 paths: `import { initializeForDenoCompile } from "taglib-wasm"`. For offline,
-embed with `deno compile --allow-read --include taglib-web.wasm myapp.ts`.
+embed with `deno compile --allow-read --include taglib-web.wasm myapp.ts` (Deno 2.9+; for 2.4 to 2.8,
+embed a copy named `taglib-web.bin` and pass that path to `initializeForDenoCompile()`).
 
 **Memory**: Simple API auto-manages. Full API requires `using` (preferred) or `dispose()`; a best-effort
 FinalizationRegistry also releases a forgotten handle when its wrapper is garbage-collected, but that path

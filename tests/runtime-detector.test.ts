@@ -133,9 +133,7 @@ describe("RuntimeDetector", () => {
     ] as const;
     for (const [runtime, version, minimum] of rejected) {
       expect(checkRuntimeVersion({ runtime, version })).toStrictEqual(
-        `${runtime} v${minimum} or higher is required. ` +
-          `Current version: v${version}. ` +
-          "taglib-wasm is not tested on older versions.",
+        `${runtime} v${minimum} or higher is required. Current version: v${version}`,
       );
     }
   });
@@ -162,8 +160,16 @@ describe("RuntimeDetector", () => {
     });
 
     it.each([
-      ["Bun", { version: "1.2.9" }, /Bun v1\.2\.10 or higher/],
-      ["Deno", { version: { deno: "2.3.7" } }, /Deno v2\.4\.0 or higher/],
+      [
+        "Bun",
+        { version: "1.2.9" },
+        /: Bun v1\.2\.10 or higher is required\. Current version: v1\.2\.9\. Update Bun\.$/,
+      ],
+      [
+        "Deno",
+        { version: { deno: "2.3.7" } },
+        /: Deno v2\.4\.0 or higher is required\. Current version: v2\.3\.7\. Update Deno\.$/,
+      ],
     ])(
       "loadTagLibModule - refuses an old %s",
       async (runtime, api, message) => {

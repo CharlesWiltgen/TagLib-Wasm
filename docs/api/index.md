@@ -1577,6 +1577,8 @@ integer `BARCODE`) survives every property write and clear; use
 When one map names a field under two spellings, the later entry wins, so
 `{ ...file.properties(), UPC: ["2"] }` sets the barcode. An empty entry does
 not erase a value given under an alias, such as `"ALBUM ARTIST"` beside `albumArtist`.
+Names that differ only in form, such as `title` and `TITLE`, count as one spelling, so a
+later empty entry removes the value.
 
 A value containing an embedded NUL throws `INVALID_ARGUMENT` before anything
 changes, as in every method that writes text: no tag can store one. Write

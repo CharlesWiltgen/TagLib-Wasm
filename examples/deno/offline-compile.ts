@@ -7,7 +7,7 @@
  *
  * To prepare and compile:
  * 1. First, copy the WASM file: deno run --allow-read --allow-write prepare-offline.ts
- * 2. Compile with embedded WASM: deno compile --allow-read --include taglib-web.wasm offline-compile.ts
+ * 2. Compile with embedded WASM (Deno 2.9+): deno compile --allow-read --include taglib-web.wasm offline-compile.ts
  * 3. Run the compiled binary: ./offline-compile song.mp3
  */
 

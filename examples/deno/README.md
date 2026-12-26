@@ -26,7 +26,7 @@ require network access.
    deno run --allow-read --allow-write prepare-offline.ts
    ```
 
-2. Compile your application with the embedded WASM:
+2. Compile your application with the embedded WASM (Deno 2.9 or later):
 
    ```bash
    deno compile --allow-read --include taglib-web.wasm offline-compile.ts

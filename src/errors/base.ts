@@ -255,15 +255,23 @@ export type ErrorContext = Omit<ErrorFields, "details">;
 /**
  * The error of `code`, with the catalog's words around `reason`, the sentence of the
  * place that raises it. The only way for library code to make one. A `slug` goes in
- * front: the exact cause, for a program that needs it.
+ * front: the exact cause, for a program that needs it. A `remedy` replaces the
+ * catalog's where that one does not help.
  */
 export function taglibError<C extends TagLibErrorCode>(
   code: C,
   reason: string,
   details: TagLibErrorDetails[C],
-  { slug, ...context }: ErrorContext & { slug?: string | undefined } = {},
+  {
+    slug,
+    remedy = ERROR_CATALOG[code].remedy,
+    ...context
+  }: ErrorContext & {
+    slug?: string | undefined;
+    remedy?: string | undefined;
+  } = {},
 ): TagLibErrorOf<C> {
-  const { category, summary, remedy } = ERROR_CATALOG[code];
+  const { category, summary } = ERROR_CATALOG[code];
   const start = slug === undefined ? "" : `${slug}: `;
   const where = context.path === undefined ? "." : `. Path: ${context.path}`;
   return new TagLibError(

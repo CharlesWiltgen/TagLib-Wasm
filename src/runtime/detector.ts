@@ -119,8 +119,7 @@ export function checkRuntimeVersion(
   if (!isOlder(version, minimum)) return undefined;
   return (
     `${runtime} v${minimum} or higher is required. ` +
-    `Current version: v${version}. ` +
-    `taglib-wasm is not tested on older versions.`
+    `Current version: v${version}`
   );
 }
 

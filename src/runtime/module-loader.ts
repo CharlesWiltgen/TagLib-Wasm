@@ -16,13 +16,14 @@ import { checkRuntimeVersion, runtimeVersion } from "./detector.ts";
 
 /** Validate backend/version preconditions before loading. */
 function validateLoadPreconditions(options?: LoadTagLibOptions): void {
-  const versionError = checkRuntimeVersion(runtimeVersion());
-  if (versionError) {
+  const current = runtimeVersion();
+  const versionError = checkRuntimeVersion(current);
+  if (current && versionError) {
     throw taglibError(
       "ENVIRONMENT",
       versionError,
       {},
-      { operation: "initialize" },
+      { operation: "initialize", remedy: `Update ${current.runtime}` },
     );
   }
   assertWasmSource(options);
@@ -36,7 +37,8 @@ async function loadDenoCompiled(
   if (!wasmBinary) {
     console.warn(
       "[TagLib] Deno compile detected but embedded Wasm not found. " +
-        "Include taglib-web.wasm with: deno compile --include taglib-web.wasm",
+        "Include taglib-web.wasm with: deno compile --include taglib-web.wasm " +
+        "(Deno 2.9+; on older versions, see the Deno compile guide)",
     );
   }
   return loadEmscriptenModule({

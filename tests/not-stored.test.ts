@@ -255,6 +255,11 @@ for (const backend of ["wasi", "emscripten"] as const) {
         credit: await kept(mp3, { engineer: ["Smith, John"] }),
         credits: await kept(mp3, { engineer: ["Ann", "Bob"] }),
         genre: await kept(mp3, { genre: ["17"] }),
+        // In parentheses only the file reads as a number, so shown is what was given.
+        genreCode: await kept(mp3, { genre: ["(17)"] }),
+        genreCodeAndText: await kept(wav, { genre: ["Ska", "(17)Foo"] }),
+        genreRemix: await kept(mp3, { genre: ["(RX)"] }),
+        genreText: await kept(mp3, { genre: ["(Live)", "((Live)"] }),
         genreUnlisted: await kept(mp3, { genre: ["70000"] }),
         // The first of them stands in the number, as "1/12".
         totals: await kept(mp3, { totalTracks: ["12", "13"] }),
@@ -280,6 +285,10 @@ for (const backend of ["wasi", "emscripten"] as const) {
         credit: [["engineer"], [["Smith", " John"]]],
         credits: [[], [["Ann", "Bob"]]],
         genre: [["genre"], [["Rock"]]],
+        genreCode: [["genre"], [["Rock"]]],
+        genreCodeAndText: [["genre"], [["Ska", "Rock", "Foo"]]],
+        genreRemix: [["genre"], [["RX"]]],
+        genreText: [[], [["(Live)", "((Live)"]]],
         genreUnlisted: [[], [["70000"]]],
         totals: [["totalTracks"], [undefined]],
         urlLatin1: [[], [["http://x/é"]]],
@@ -292,6 +301,26 @@ for (const backend of ["wasi", "emscripten"] as const) {
         podcast: [[], [["1"]]],
         noPodcast: [[], [undefined]],
       });
+    });
+
+    // An ID3v2.3 tag can hold the text "(17)Foo", which a default save would change.
+    it("does not write a genre in parentheses back as it was read", async () => {
+      const file = await open(mp3);
+      file.setProperties({ genre: ["(17)Foo"] });
+      file.save({ id3v2Version: 3 });
+      const source = file.getFileBuffer().slice();
+      file.dispose();
+      const saved = await open(source);
+      const read = saved.properties();
+      const { notStored } = saved.setProperties(read, { strict: true });
+      saved.save();
+      const isSame = Buffer.compare(saved.getFileBuffer(), source) === 0;
+      saved.dispose();
+      expect([read.genre, notStored, isSame]).toStrictEqual([
+        ["(17)Foo"],
+        [],
+        true,
+      ]);
     });
 
     it("keeps a WMA identifier when the new one is none", async () => {

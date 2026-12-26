@@ -12,7 +12,7 @@ if [ "$1" = "--embed" ]; then
     cd examples/deno-compile
     
     echo ""
-    echo "🔨 Compiling with embedded WASM..."
+    echo "🔨 Compiling with embedded WASM (needs Deno 2.9+)..."
     echo "  Including WASM file directly in binary..."
     deno compile \
         --no-check \

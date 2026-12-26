@@ -257,11 +257,16 @@ inline std::optional<DescribedContent> described_content(const TagLib::ByteVecto
     return parts;
 }
 
+/** Whether \a genre starts with a reference, "(17)" or "(RX)", which a read replaces. */
+inline bool starts_with_genre_reference(const TagLib::String& genre) {
+    return genre.startsWith("(") &&
+           read_genre_fields(TagLib::StringList(genre), false) !=
+               TagLib::StringList(genre);
+}
+
 /** \a genre as an ID3v2.3 TCON states it as text: a leading "(" is escaped. */
 inline TagLib::String escape_genre_text(const TagLib::String& genre) {
-    const bool text = genre.startsWith("(") &&
-                      read_genre_fields(TagLib::StringList(genre), false) ==
-                          TagLib::StringList(genre);
+    const bool text = genre.startsWith("(") && !starts_with_genre_reference(genre);
     return text ? TagLib::String("(") + genre : genre;
 }
 
