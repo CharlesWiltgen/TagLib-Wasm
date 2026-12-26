@@ -5,14 +5,17 @@
  * optimal WASM binary selection for each environment type.
  */
 
-import { describe, expect, it } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import {
   canLoadWasmType,
-  checkNodeVersion,
+  checkRuntimeVersion,
   detectRuntime,
   getEnvironmentDescription,
   type RuntimeEnvironment,
+  type RuntimeName,
+  runtimeVersion,
 } from "../src/runtime/detector.ts";
+import { loadTagLibModule } from "../src/runtime/module-loader.ts";
 
 describe("RuntimeDetector", () => {
   it("detectRuntime - returns valid result structure", () => {
@@ -94,28 +97,86 @@ describe("RuntimeDetector", () => {
     expect(canLoadWasmType("emscripten")).toStrictEqual(true);
   });
 
-  it("checkNodeVersion - accepts v24.24.0 and later", () => {
-    expect(checkNodeVersion("24.24.0")).toStrictEqual(undefined);
-    expect(checkNodeVersion("24.25.0")).toStrictEqual(undefined);
-    expect(checkNodeVersion("25.0.0")).toStrictEqual(undefined);
+  it("checkRuntimeVersion - accepts the minimum of each runtime and later", () => {
+    const accepted = {
+      "Node.js": ["24.24.0", "24.25.0", "25.0.0", "26.0.0-nightly"],
+      Bun: [
+        "1.2.10",
+        "1.2.10-canary.1",
+        "1.2.23",
+        "1.3.0",
+        "1.4.2",
+        "1.10.0",
+        "2.0.0",
+      ],
+      Deno: ["2.4.0", "2.8.0", "2.10.1", "3.0.0", "unknown", ""],
+    } as const;
+    for (const [runtime, versions] of Object.entries(accepted)) {
+      for (const version of versions) {
+        expect(
+          checkRuntimeVersion({ runtime: runtime as RuntimeName, version }),
+          `${runtime} ${version}`,
+        ).toBeUndefined();
+      }
+    }
   });
 
-  it("checkNodeVersion - rejects versions below 24.24.0", () => {
-    const err = checkNodeVersion("24.23.0");
-    expect(err !== undefined).toStrictEqual(true);
-    expect(err!.includes("24.24.0")).toStrictEqual(true);
-    expect(err!.includes("24.23.0")).toStrictEqual(true);
-    // 24.23 has both: the minimum is what is tested, not what can work.
-    expect(err).not.toMatch(/lack/);
-
-    const err22 = checkNodeVersion("22.6.0");
-    expect(err22 !== undefined).toStrictEqual(true);
-
-    const err20 = checkNodeVersion("20.18.1");
-    expect(err20 !== undefined).toStrictEqual(true);
+  it("checkRuntimeVersion - names the runtime, its minimum and its version", () => {
+    const rejected = [
+      ["Node.js", "24.23.0", "24.24.0"],
+      ["Node.js", "22.6.0", "24.24.0"],
+      ["Bun", "1.2.9", "1.2.10"],
+      ["Bun", "1.2.9-canary.1", "1.2.10"],
+      ["Bun", "1.1.45", "1.2.10"],
+      ["Deno", "2.3.7", "2.4.0"],
+      ["Deno", "1.46.3", "2.4.0"],
+    ] as const;
+    for (const [runtime, version, minimum] of rejected) {
+      expect(checkRuntimeVersion({ runtime, version })).toStrictEqual(
+        `${runtime} v${minimum} or higher is required. ` +
+          `Current version: v${version}. ` +
+          "taglib-wasm is not tested on older versions.",
+      );
+    }
   });
 
-  it("checkNodeVersion - returns undefined for non-Node environments", () => {
-    expect(checkNodeVersion(undefined)).toStrictEqual(undefined);
+  it("checkRuntimeVersion - accepts an environment that states no version", () => {
+    expect(checkRuntimeVersion(undefined)).toBeUndefined();
+  });
+
+  // The Node.js these run on is supported: judged by its version, all start.
+  describe("in Bun and Deno, which imitate a Node.js version", () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it.each([
+      ["Bun", { version: "1.3.10" }, "1.3.10"],
+      ["Deno", { version: { deno: "2.8.0" } }, "2.8.0"],
+    ])("runtimeVersion - states the version of %s", (runtime, api, version) => {
+      vi.stubGlobal(runtime, api);
+      expect(runtimeVersion()).toStrictEqual({ runtime, version });
+    });
+
+    it("runtimeVersion - states none where the runtime does not", () => {
+      vi.stubGlobal("Bun", {});
+      expect(runtimeVersion()).toBeUndefined();
+    });
+
+    it.each([
+      ["Bun", { version: "1.2.9" }, /Bun v1\.2\.10 or higher/],
+      ["Deno", { version: { deno: "2.3.7" } }, /Deno v2\.4\.0 or higher/],
+    ])(
+      "loadTagLibModule - refuses an old %s",
+      async (runtime, api, message) => {
+        vi.stubGlobal(runtime, api);
+        await expect(loadTagLibModule()).rejects.toThrow(message);
+      },
+    );
+  });
+
+  it("runtimeVersion - states the version of Node.js", () => {
+    expect(runtimeVersion()).toStrictEqual({
+      runtime: "Node.js",
+      version: process.versions.node,
+    });
   });
 });

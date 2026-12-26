@@ -85,32 +85,43 @@ export function environmentProfile(
 
 const g = globalThis as Record<string, unknown>;
 
-const MIN_NODE_MAJOR = 24;
-const MIN_NODE_MINOR = 24;
+/** The oldest version of each runtime that taglib-wasm supports. */
+export const MIN_VERSIONS = {
+  "Node.js": "24.24.0",
+  Bun: "1.2.10",
+  Deno: "2.4.0",
+} as const;
+
+export type RuntimeName = keyof typeof MIN_VERSIONS;
+
+export interface RuntimeVersion {
+  runtime: RuntimeName;
+  version: string;
+}
+
+function isOlder(version: string, minimum: string): boolean {
+  const parts = version.split(".").map((part) => Number.parseInt(part, 10));
+  const least = minimum.split(".").map(Number);
+  const at = least.findIndex((part, i) => parts[i] !== part);
+  return at >= 0 && parts[at] < least[at];
+}
 
 /**
- * Check if a Node.js version meets the minimum requirement (v24.24.0+, the
- * Node 24 LTS release). Returns an error message string if the version is too
- * old, or undefined if OK. Pass undefined for non-Node environments (always
- * returns undefined).
+ * Why taglib-wasm does not start on the version that `current` states, or
+ * undefined where it does.
  */
-export function checkNodeVersion(
-  nodeVersion: string | undefined,
+export function checkRuntimeVersion(
+  current: RuntimeVersion | undefined,
 ): string | undefined {
-  if (!nodeVersion) return undefined;
-  const parts = nodeVersion.split(".").map(Number);
-  const [major, minor] = parts;
-  if (
-    major < MIN_NODE_MAJOR ||
-    (major === MIN_NODE_MAJOR && minor < MIN_NODE_MINOR)
-  ) {
-    return (
-      `Node.js v${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0 or higher is required. ` +
-      `Current version: v${nodeVersion}. ` +
-      `taglib-wasm is not tested on older versions.`
-    );
-  }
-  return undefined;
+  if (!current) return undefined;
+  const { runtime, version } = current;
+  const minimum = MIN_VERSIONS[runtime];
+  if (!isOlder(version, minimum)) return undefined;
+  return (
+    `${runtime} v${minimum} or higher is required. ` +
+    `Current version: v${version}. ` +
+    `taglib-wasm is not tested on older versions.`
+  );
 }
 
 function hasWASISupport(): boolean {
@@ -199,6 +210,32 @@ export function detectRuntime(): RuntimeDetectionResult {
     ...environmentProfile("browser"),
     performanceTier: 3,
   };
+}
+
+/**
+ * The version of the current runtime, or undefined where it states none, as a
+ * browser. Bun and Deno also state the Node.js version they imitate, which says
+ * nothing about what they support.
+ */
+export function runtimeVersion(): RuntimeVersion | undefined {
+  const { Bun, Deno, process } = globalThis as {
+    Bun?: { version?: unknown };
+    Deno?: { version?: { deno?: unknown } };
+    process?: { versions?: { node?: unknown } };
+  };
+  const stated = (
+    runtime: RuntimeName,
+    version: unknown,
+  ): RuntimeVersion | undefined =>
+    typeof version === "string" ? { runtime, version } : undefined;
+  switch (detectRuntime().environment) {
+    case "deno-wasi":
+      return stated("Deno", Deno?.version?.deno);
+    case "bun-wasi":
+      return stated("Bun", Bun?.version);
+    default:
+      return stated("Node.js", process?.versions?.node);
+  }
 }
 
 const EXNREF_PROBE = new Uint8Array([

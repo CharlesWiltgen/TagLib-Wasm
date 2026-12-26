@@ -44,9 +44,9 @@ Cloudflare Workers cannot compile Wasm at runtime, so its tab imports the
 packaged module and Wrangler compiles it at upload. See the
 [Workers guide](/advanced/cloudflare-workers).
 
-### Node.js Requirements
+### Runtime Requirements
 
-**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line)
+**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line), Bun 1.2.10 or higher, or Deno 2.4.0 or higher
 
 Node.js, Bun and Deno use the WASI backend without any flag.
 

@@ -14,7 +14,7 @@ software together.
 
 - **Node.js 24.24.0+** - Primary development runtime (Node 24 LTS; the version CI runs)
 - **pnpm 12+** - The package manager; run `pnpm install` before any `vp` command
-- **Deno 2.x** - Needed for the Deno runtime test leg (`pnpm run test:deno`; the Deno arm of `tests/cross-runtime/run.sh`) and for the JSR publish/verify legs (`publish-jsr`, `verify-jsr` in `publish-everywhere.yml`); the build and default gates run on `node`/`pnpm exec tsx`
+- **Deno 2.4+** - Needed for the Deno runtime test leg (`pnpm run test:deno`; the Deno arm of `tests/cross-runtime/run.sh`) and for the JSR publish/verify legs (`publish-jsr`, `verify-jsr` in `publish-everywhere.yml`); the build and default gates run on `node`/`pnpm exec tsx`
 - **Emscripten SDK** - For building the Emscripten Wasm backend
 - **WASI SDK 34** - For building the WASI Wasm backend. The binary is not committed, so the full test suite needs a local build (`pnpm run build:wasm:wasi`); without it the WASI tests skip and `check:all` fails.
 - **Git** - With submodule support

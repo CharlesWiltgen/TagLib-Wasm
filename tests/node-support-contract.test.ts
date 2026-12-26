@@ -10,10 +10,13 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkNodeVersion } from "../src/runtime/detector.ts";
+import { checkRuntimeVersion, MIN_VERSIONS } from "../src/runtime/detector.ts";
 
 const FLOOR = "24.24.0";
 const ROOT = process.cwd();
+
+const checkNodeVersion = (version: string) =>
+  checkRuntimeVersion({ runtime: "Node.js", version });
 
 function read(path: string): string {
   return readFileSync(resolve(ROOT, path), "utf8");
@@ -63,6 +66,19 @@ describe("Node.js support contract (taglib-t5z4)", () => {
     }));
     expect(stated).toStrictEqual(
       stated.map(({ path }) => ({ path, versions: [FLOOR] })),
+    );
+  });
+
+  it.each([
+    "docs/concepts/runtime-compatibility.md",
+    "docs/guide/installation.md",
+  ])("%s states the floors of Bun and Deno", (path) => {
+    const stated = Array.from(
+      read(path).matchAll(/(Bun|Deno) (\d[\d.]*)(?:\+| or higher)/g),
+      ([, runtime, version]) => `${runtime} ${version}`,
+    );
+    expect(new Set(stated)).toStrictEqual(
+      new Set([`Bun ${MIN_VERSIONS.Bun}`, `Deno ${MIN_VERSIONS.Deno}`]),
     );
   });
 

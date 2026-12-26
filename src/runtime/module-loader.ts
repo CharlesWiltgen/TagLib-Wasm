@@ -12,18 +12,11 @@ import type { TagLibModule } from "../wasm.ts";
 import { taglibError } from "../errors/base.ts";
 import { startupError } from "../errors/unexpected-error.ts";
 import { isDenoCompiled } from "./deno-detect.ts";
-import { checkNodeVersion } from "./detector.ts";
+import { checkRuntimeVersion, runtimeVersion } from "./detector.ts";
 
 /** Validate backend/version preconditions before loading. */
 function validateLoadPreconditions(options?: LoadTagLibOptions): void {
-  // Browsers have no `process`; Node's global type is not available in the
-  // browser build, so model the optional field explicitly.
-  const runtime = globalThis as {
-    process?: { versions?: { node?: unknown } };
-  };
-  const node = runtime.process?.versions?.node;
-  const nodeVersion = typeof node === "string" ? node : undefined;
-  const versionError = checkNodeVersion(nodeVersion);
+  const versionError = checkRuntimeVersion(runtimeVersion());
   if (versionError) {
     throw taglibError(
       "ENVIRONMENT",

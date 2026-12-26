@@ -25,7 +25,7 @@ const audioData = await readFile("song.mp3");
 using file = await taglib.open(audioData);
 ```
 
-### ✅ Bun 1.0+
+### ✅ Bun 1.2.10+
 
 - **Status**: Fully supported
 - **Installation**: `bun add taglib-wasm`
@@ -44,7 +44,7 @@ const audioData = await Bun.file("song.mp3").arrayBuffer();
 using file = await taglib.open(new Uint8Array(audioData));
 ```
 
-### ✅ Deno 2.0+
+### ✅ Deno 2.4.0+
 
 - **Status**: Fully supported via npm specifier
 - **Installation**: `import { TagLib } from "npm:taglib-wasm"`
@@ -252,11 +252,13 @@ pnpm test
 
 #### Bun
 
+- Requires Bun 1.2.10 or higher
 - Relatively new runtime, ecosystem still developing
 - Some npm packages may have compatibility issues
 
 #### Deno
 
+- Requires Deno 2.4.0 or higher
 - Requires `--allow-read` permission for file access
 - Some Node.js modules may not be compatible
 - **Offline Support**: Compiled binaries can embed WASM for offline usage (see
