@@ -94,17 +94,19 @@ describe("RuntimeDetector", () => {
     expect(canLoadWasmType("emscripten")).toStrictEqual(true);
   });
 
-  it("checkNodeVersion - accepts v24.23.0 and later", () => {
-    expect(checkNodeVersion("24.23.0")).toStrictEqual(undefined);
+  it("checkNodeVersion - accepts v24.24.0 and later", () => {
     expect(checkNodeVersion("24.24.0")).toStrictEqual(undefined);
+    expect(checkNodeVersion("24.25.0")).toStrictEqual(undefined);
     expect(checkNodeVersion("25.0.0")).toStrictEqual(undefined);
   });
 
-  it("checkNodeVersion - rejects versions below 24.23.0", () => {
-    const err = checkNodeVersion("24.22.3");
+  it("checkNodeVersion - rejects versions below 24.24.0", () => {
+    const err = checkNodeVersion("24.23.0");
     expect(err !== undefined).toStrictEqual(true);
+    expect(err!.includes("24.24.0")).toStrictEqual(true);
     expect(err!.includes("24.23.0")).toStrictEqual(true);
-    expect(err!.includes("24.22.3")).toStrictEqual(true);
+    // 24.23 has both: the minimum is what is tested, not what can work.
+    expect(err).not.toMatch(/lack/);
 
     const err22 = checkNodeVersion("22.6.0");
     expect(err22 !== undefined).toStrictEqual(true);

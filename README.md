@@ -66,9 +66,8 @@ npm package too.
 npm install taglib-wasm
 ```
 
-> **Note:** Requires Node.js v24.23.0 or higher (the Node 24 LTS line) for WASI and
-> WebAssembly exception handling support. To consume the package as TypeScript source
-> (e.g., via `tsx`), see the
+> **Note:** Requires Node.js v24.24.0 or higher (the Node 24 LTS line). To consume the
+> package as TypeScript source (e.g., via `tsx`), see the
 > [installation guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/installation.html).
 
 ### Bun
@@ -699,7 +698,7 @@ TypeScript reads the browser's types only if `tsconfig.json` names the condition
 
 | Runtime                | Status  | Installation              | Notes                                                                                                                                                                                                        |
 | ---------------------- | ------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Node.js**            | Full    | `npm install taglib-wasm` | TypeScript via tsx                                                                                                                                                                                           |
+| **Node.js**            | Full    | `npm install taglib-wasm` | Native TypeScript                                                                                                                                                                                            |
 | **Bun**                | Partial | `bun add taglib-wasm`     | Import + init verified; covered by `pnpm run test:bun` and the cross-runtime smoke                                                                                                                           |
 | **Deno**               | Full    | `npm:taglib-wasm`         | Native TypeScript                                                                                                                                                                                            |
 | **Browser**            | Full    | Via bundler               | Full API support                                                                                                                                                                                             |

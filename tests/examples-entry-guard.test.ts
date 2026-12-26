@@ -1,7 +1,7 @@
 /**
- * The examples' entry guard must behave on every supported runtime: Node
- * >= 24.2, Deno and Bun expose `import.meta.main`, while the declared Node
- * floor (24.0/24.1) does not, and an example must not exit silently there
+ * The examples' entry guard must behave on every runtime: Node >= 24.2, Deno
+ * and Bun expose `import.meta.main`, while an older Node does not, and an
+ * example must not exit silently there
  * (taglib-xh2s.12).
  */
 

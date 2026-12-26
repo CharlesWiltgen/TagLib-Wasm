@@ -364,7 +364,7 @@ export default defineConfig({
       failOnWarn: true,
       // Syntax floor: the retired esbuild build passed `--target=es2020` in
       // every mode, and tsdown would otherwise default to package.json's
-      // `engines.node` (>=24.0.0). The browser entries inherited that Node
+      // `engines.node`. The browser entries inherited that Node
       // default too, so every config sets this.
       //
       // Lowering to ES2020 makes oxc route class fields/private members through

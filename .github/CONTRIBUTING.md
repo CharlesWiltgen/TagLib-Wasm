@@ -12,7 +12,7 @@ software together.
 
 ### Prerequisites
 
-- **Node.js 24+** - Primary development runtime (Active LTS; matches the CI matrix)
+- **Node.js 24.24.0+** - Primary development runtime (Node 24 LTS; the version CI runs)
 - **pnpm 12+** - The package manager; run `pnpm install` before any `vp` command
 - **Deno 2.x** - Needed for the Deno runtime test leg (`pnpm run test:deno`; the Deno arm of `tests/cross-runtime/run.sh`) and for the JSR publish/verify legs (`publish-jsr`, `verify-jsr` in `publish-everywhere.yml`); the build and default gates run on `node`/`pnpm exec tsx`
 - **Emscripten SDK** - For building the Emscripten Wasm backend
@@ -50,7 +50,7 @@ simulate an npm consumer in a scratch directory.
 4. **Build the project**
 
    ```bash
-   pnpm install                  # Install dependencies (Node 24+, pnpm)
+   pnpm install                  # Install dependencies (Node 24.24.0+, pnpm)
    pnpm run build:wasm            # Rebuild both Wasm backends
    pnpm run build:wasm:emscripten # Rebuild Emscripten Wasm only
    pnpm run build:wasm:wasi       # Rebuild WASI Wasm only

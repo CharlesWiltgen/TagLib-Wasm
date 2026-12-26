@@ -86,10 +86,10 @@ export function environmentProfile(
 const g = globalThis as Record<string, unknown>;
 
 const MIN_NODE_MAJOR = 24;
-const MIN_NODE_MINOR = 23;
+const MIN_NODE_MINOR = 24;
 
 /**
- * Check if a Node.js version meets the minimum requirement (v24.23.0+, the
+ * Check if a Node.js version meets the minimum requirement (v24.24.0+, the
  * Node 24 LTS release). Returns an error message string if the version is too
  * old, or undefined if OK. Pass undefined for non-Node environments (always
  * returns undefined).
@@ -107,7 +107,7 @@ export function checkNodeVersion(
     return (
       `Node.js v${MIN_NODE_MAJOR}.${MIN_NODE_MINOR}.0 or higher is required. ` +
       `Current version: v${nodeVersion}. ` +
-      `Older versions lack WASI and Wasm exception handling support.`
+      `taglib-wasm is not tested on older versions.`
     );
   }
   return undefined;

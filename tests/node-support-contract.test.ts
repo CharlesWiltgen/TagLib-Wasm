@@ -3,7 +3,7 @@
  *
  * The floor used to be declared four different ways: package.json engines
  * (>=24.0.0), README/docs (24.0.0+), the runtime gate (22.6+), and CI (24 only).
- * One policy is now recorded — Node.js v24.23.0+, the Node 24 LTS release — and
+ * One policy is now recorded — Node.js v24.24.0+, the Node 24 LTS release — and
  * this test keeps every declaration in lock-step so they cannot drift again.
  */
 
@@ -12,7 +12,7 @@ import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
 import { checkNodeVersion } from "../src/runtime/detector.ts";
 
-const FLOOR = "24.23.0";
+const FLOOR = "24.24.0";
 const ROOT = process.cwd();
 
 function read(path: string): string {
@@ -22,12 +22,12 @@ function read(path: string): string {
 describe("Node.js support contract (taglib-t5z4)", () => {
   it(`runtime gate accepts v${FLOOR} and later`, () => {
     expect(checkNodeVersion(FLOOR)).toBeUndefined();
-    expect(checkNodeVersion("24.24.0")).toBeUndefined();
+    expect(checkNodeVersion("24.25.0")).toBeUndefined();
     expect(checkNodeVersion("25.0.0")).toBeUndefined();
   });
 
   it("runtime gate rejects versions below the documented floor", () => {
-    for (const version of ["24.22.3", "22.6.0", "20.18.1"]) {
+    for (const version of ["24.23.0", "22.6.0", "20.18.1"]) {
       const error = checkNodeVersion(version);
       expect(error, `${version} must be rejected`).toBeDefined();
       expect(error!.includes(FLOOR), error).toStrictEqual(true);
@@ -42,15 +42,28 @@ describe("Node.js support contract (taglib-t5z4)", () => {
     expect(pkg.engines?.node).toStrictEqual(`>=${FLOOR}`);
   });
 
-  it("README and installation docs state the same floor", () => {
-    for (const path of [
+  it("every document that states a floor states the same one", () => {
+    const stated = [
       "README.md",
+      ".github/CONTRIBUTING.md",
       "docs/guide/installation.md",
+      "docs/guide/migrating-to-3.md",
       "docs/guide/platform-examples.md",
       "docs/concepts/runtime-compatibility.md",
-    ]) {
-      expect(read(path), `${path} is missing v${FLOOR}`).toContain(FLOOR);
-    }
+    ].map((path) => ({
+      path,
+      versions: [
+        ...new Set(
+          Array.from(
+            read(path).matchAll(/Node(?:\.js)?\D{0,20}(24\.\d+(?:\.\d+)?)/g),
+            (match) => match[1],
+          ),
+        ),
+      ],
+    }));
+    expect(stated).toStrictEqual(
+      stated.map(({ path }) => ({ path, versions: [FLOOR] })),
+    );
   });
 
   it("every workflow tests the documented floor", () => {

@@ -39,7 +39,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
           # Cache the pnpm store (content-addressed), not node_modules:
           # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
           # would install.
@@ -176,7 +176,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
           cache: pnpm
 
       - name: Install dependencies
@@ -213,7 +213,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
           # Cache the pnpm store (content-addressed), not node_modules:
           # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
           # would install.
@@ -383,7 +383,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
           # Cache the pnpm store (content-addressed), not node_modules:
           # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
           # would install.
@@ -432,7 +432,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
           # Cache the pnpm store (content-addressed), not node_modules:
           # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
           # would install.
@@ -486,7 +486,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: 24.23.0
+          node-version: 24.24.0
           # Cache the pnpm store (content-addressed), not node_modules:
           # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
           # would install.

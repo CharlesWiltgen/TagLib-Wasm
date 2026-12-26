@@ -6,7 +6,7 @@ each runtime.
 
 ## 🟢 Supported Runtimes
 
-### ✅ Node.js 24.23.0+
+### ✅ Node.js 24.24.0+
 
 - **Status**: Fully supported
 - **Installation**: `npm install taglib-wasm`
@@ -129,7 +129,7 @@ the optimal one for your environment:
 
 | Environment            | Implementation | Reason                                 |
 | ---------------------- | -------------- | -------------------------------------- |
-| **Node.js 24.23+**     | WASI           | Native filesystem                      |
+| **Node.js 24.24.0+**   | WASI           | Native filesystem                      |
 | **Bun**                | WASI           | Native filesystem via node:fs provider |
 | **Deno**               | WASI           | Native filesystem, best performance    |
 | **Browsers**           | Emscripten     | Required for web compatibility         |
@@ -246,9 +246,9 @@ pnpm test
 
 #### Node.js
 
-- Requires Node.js 24.23.0 or higher (the Node 24 LTS release)
+- Requires Node.js 24.24.0 or higher (the Node 24 LTS release)
 - WASI works without any flag
-- Requires TypeScript loader for direct .ts execution
+- Runs TypeScript files directly: `node script.ts`
 
 #### Bun
 

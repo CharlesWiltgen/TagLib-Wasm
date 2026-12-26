@@ -46,7 +46,7 @@ packaged module and Wrangler compiles it at upload. See the
 
 ### Node.js Requirements
 
-**Requirements:** Node.js v24.23.0 or higher (the Node 24 LTS line)
+**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line)
 
 Node.js, Bun and Deno use the WASI backend without any flag.
 

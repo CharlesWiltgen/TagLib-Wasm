@@ -151,7 +151,7 @@ jobs:
 
       - uses: actions/setup-node@v7
         with:
-          node-version: "24.23.0"
+          node-version: "24.24.0"
           # Cache the pnpm store (content-addressed), not node_modules:
           # restoring a stale tree can mask what `pnpm install --frozen-lockfile`
           # would install.
@@ -505,7 +505,7 @@ jobs:
       # release path's OIDC trusted publishing is verified against the npm CLI.
       - uses: actions/setup-node@v7
         with:
-          node-version: "24.23.0"
+          node-version: "24.24.0"
           registry-url: "https://registry.npmjs.org"
 
       - name: Download the npm package
@@ -645,7 +645,7 @@ jobs:
       # is retained as the registry client, not as the package manager.
       - uses: actions/setup-node@v7
         with:
-          node-version: "24.23.0"
+          node-version: "24.24.0"
           registry-url: "https://npm.pkg.github.com"
 
       - name: Download the npm package
@@ -860,13 +860,13 @@ jobs:
 
       - name: Setup Node
         # The artifact verification below instantiates the published package,
-        # which enforces Node >= 22.6 at runtime (engines: >=24). The runner's
+        # which enforces its minimum Node version (engines) at runtime. The runner's
         # default `node` is older, so relying on it would fail the step for an
         # environment reason and block a legitimate release. Every other job in
         # this repo pins the version the same way.
         uses: actions/setup-node@v7
         with:
-          node-version: "24.23.0"
+          node-version: "24.24.0"
 
       - name: Check publication status
         id: status
