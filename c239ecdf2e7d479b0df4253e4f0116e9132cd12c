@@ -1,0 +1,1 @@
+Reviewed: independent review (Opus, high effort) on 2026-12-26, no findings: webpack with the setting and Turbopack without it read tags, also moved away from node_modules.
