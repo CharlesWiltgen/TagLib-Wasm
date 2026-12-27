@@ -1,1 +1,3 @@
 Reviewed: independent Opus reviewer, 2026-12-26, three times (a first approach with TagLib #1483, dropped; this one; the fixes of its findings): nothing that must be fixed. After the last review only two sentences in docs changed.
+
+Reviewed: the docs sentences changed after the last round, independent review (Opus, high effort) on 2026-12-26, no findings.
