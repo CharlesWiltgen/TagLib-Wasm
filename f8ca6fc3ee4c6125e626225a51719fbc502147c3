@@ -1,0 +1,1 @@
+Reviewed: independent review (Opus, high effort) on 2026-12-26: Deno compile cases as in 3.0.2, Turbopack passes all cases. Its finding (webpack can fail at run time) is documented in c239ecdf and filed as taglib-z8jl.
