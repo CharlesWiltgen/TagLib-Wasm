@@ -1,1 +1,3 @@
 No review needed: docs only. Both settings were tested on real builds.
+
+Reviewed: independent review (Opus, high effort) on 2026-12-26, no findings: Nuxt and Nitro 2 built with and without the setting.
