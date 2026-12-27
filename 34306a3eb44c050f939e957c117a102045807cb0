@@ -1,0 +1,1 @@
+Reviewed: independent review (Opus, high effort) on 2026-12-26 found the fault and checked this fix: 12,000 random valid tags on the built package and 4.8 million in a port of the frame walk are divided as by 3.0.2. Its one remark, 21 of 24,000 tags with an invalid ID read as by 3.0.2 and no better, is filed.
