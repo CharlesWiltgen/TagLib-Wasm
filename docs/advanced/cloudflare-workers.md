@@ -119,6 +119,10 @@ export default defineNitroConfig({
 });
 ```
 
+Without it, the build stops with `Unexpected character '\0'` in `taglib-web.wasm`. That also
+happens in an app that uses TagLib-Wasm only in the browser, when a component or composable that
+is rendered on the server imports it.
+
 The Wasm file is then part of the Worker, also if the Worker never starts TagLib-Wasm. One that
 needs only the pure functions can import them from `taglib-wasm/rating` or
 `taglib-wasm/disc-folder`, which bring no Wasm.
