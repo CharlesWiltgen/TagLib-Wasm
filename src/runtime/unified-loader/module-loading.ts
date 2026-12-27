@@ -85,8 +85,9 @@ async function loadWasiModuleWithFallback(
       const g = globalThis as { process?: { versions?: { node?: string } } };
       const nodeVersion = g.process?.versions?.node ?? "";
       console.warn(
-        `[taglib-wasm] WASI unavailable: Node.js ${nodeVersion} requires --experimental-wasm-exnref. ` +
-          `Falling back to Emscripten. Run with: node --experimental-wasm-exnref your-script.js`,
+        `[taglib-wasm] WASI unavailable: Node.js ${nodeVersion} is too old for it. ` +
+          `Falling back to Emscripten, which reads whole files into memory. ` +
+          `Update Node.js to use WASI.`,
       );
     } else if (options.debug) {
       console.warn(`[UnifiedLoader] WASI host failed:`, hostError);

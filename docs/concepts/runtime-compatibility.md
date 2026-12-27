@@ -245,10 +245,9 @@ pnpm test
 
 #### Node.js
 
-- Tested on Node.js 24.24.0 (the Node 24 LTS release); older versions start from Node.js 20.16.0,
-  untested
-- WASI works without any flag
-- Runs TypeScript files directly: `node script.ts`
+- Tested on Node.js 24.24.0 (the Node 24 LTS release), where WASI works without any flag and
+  TypeScript files run directly: `node script.ts`
+- Also starts, untested, on Node.js 22.3.0 or higher, and in the 20 line on Node.js 20.16.0 or higher
 
 #### Bun
 

@@ -7,7 +7,8 @@ name: Windows and Minimum-Version Tests
 # write, so a Windows regression cannot ship while push/PR CI stays cheap.
 #
 # The second leg runs the oldest Bun, Deno and TypeScript that the docs promise;
-# ci.yml has the current ones. (ci.yml's Node is the oldest one already.)
+# ci.yml has the current ones. No leg runs a Node.js older than the one ci.yml has:
+# such a version is allowed, not tested.
 on:
   schedule:
     - cron: "0 5 * * *" # Nightly at 05:00 UTC

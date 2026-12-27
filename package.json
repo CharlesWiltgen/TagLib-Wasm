@@ -204,7 +204,7 @@
     }
   },
   "engines": {
-    "node": ">=20.16.0"
+    "node": "^20.16.0 || >=22.3.0"
   },
   "packageManager": "pnpm@12.31.0",
   "knip": {

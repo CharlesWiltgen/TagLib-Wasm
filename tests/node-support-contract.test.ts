@@ -10,7 +10,11 @@
 import { describe, expect, it } from "vite-plus/test";
 import { readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-import { checkRuntimeVersion, MIN_VERSIONS } from "../src/runtime/detector.ts";
+import {
+  checkRuntimeVersion,
+  MIN_NODE_20,
+  MIN_VERSIONS,
+} from "../src/runtime/detector.ts";
 
 const TESTED = "24.24.0";
 const ROOT = process.cwd();
@@ -32,7 +36,9 @@ describe("Node.js support contract (taglib-t5z4)", () => {
     const pkg = JSON.parse(read("package.json")) as {
       engines?: { node?: string };
     };
-    expect(pkg.engines?.node).toStrictEqual(`>=${MIN_VERSIONS["Node.js"]}`);
+    expect(pkg.engines?.node).toStrictEqual(
+      `^${MIN_NODE_20} || >=${MIN_VERSIONS["Node.js"]}`,
+    );
   });
 
   it("every document names the tested version", () => {
@@ -64,18 +70,14 @@ describe("Node.js support contract (taglib-t5z4)", () => {
     "docs/guide/installation.md",
   ])("%s states the oldest version of each runtime that starts", (path) => {
     const stated = Array.from(
-      read(path).matchAll(
-        /(Bun|Deno) (\d[\d.]*)(?:\+| or higher)|(Node\.js) (20[\d.]*\d)/g,
-      ),
-      ([, runtime, version, node, nodeVersion]) =>
-        `${runtime ?? node} ${version ?? nodeVersion}`,
-    );
+      read(path).matchAll(/(Bun|Deno|Node\.js) (\d[\d.]*)(?:\+| or higher)/g),
+      ([, runtime, version]) => `${runtime} ${version}`,
+    ).filter((text) => text !== `Node.js ${TESTED}`);
     expect(new Set(stated)).toStrictEqual(
-      new Set(
-        Object.entries(MIN_VERSIONS).map(
-          ([runtime, version]) => `${runtime} ${version}`,
-        ),
-      ),
+      new Set([
+        `Node.js ${MIN_NODE_20}`,
+        ...Object.entries(MIN_VERSIONS).map((entry) => entry.join(" ")),
+      ]),
     );
   });
 

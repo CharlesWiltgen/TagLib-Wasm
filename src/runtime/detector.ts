@@ -91,10 +91,13 @@ const g = globalThis as Record<string, unknown>;
  * recommend and the tests run on: not tested is no reason to refuse to start.
  */
 export const MIN_VERSIONS = {
-  "Node.js": "20.16.0",
+  "Node.js": "22.3.0",
   Bun: "1.2.10",
   Deno: "2.4.0",
 } as const;
+
+/** Node.js 20 got `process.getBuiltinModule` in a later release, and 21 never. */
+export const MIN_NODE_20 = "20.16.0";
 
 export type RuntimeName = keyof typeof MIN_VERSIONS;
 
@@ -121,6 +124,13 @@ export function checkRuntimeVersion(
   const { runtime, version } = current;
   const minimum = MIN_VERSIONS[runtime];
   if (!isOlder(version, minimum)) return undefined;
+  if (
+    runtime === "Node.js" &&
+    version.startsWith("20.") &&
+    !isOlder(version, MIN_NODE_20)
+  ) {
+    return undefined;
+  }
   return (
     `${runtime} v${minimum} or higher is required. ` +
     `Current version: v${version}`

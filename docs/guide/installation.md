@@ -48,9 +48,13 @@ Wasm file as a module, which Wrangler compiles at upload. See the
 
 These versions of Node.js, Bun and Deno use the WASI backend without any flag.
 
-Older versions of Node.js are not refused, but the tests do not run on them. TagLib-Wasm starts
-from Node.js 20.16.0, and in the 22 line from 22.3. Where such a version cannot run the WASI
-backend, the Emscripten backend takes over, which reads whole files into memory.
+Older versions of Node.js are not blocked, but the tests do not run on them. TagLib-Wasm starts on
+Node.js 22.3.0 or higher, and in the 20 line on Node.js 20.16.0 or higher. On such a version:
+
+- Where the WASI backend cannot run, the Emscripten backend takes over. It reads whole files into
+  memory, and refuses files over 2 GiB.
+- The `using` keyword of the examples may need TypeScript or a build tool. In plain JavaScript,
+  call `dispose()` instead.
 
 #### Running TypeScript
 

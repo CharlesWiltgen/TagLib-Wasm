@@ -101,7 +101,8 @@ describe("RuntimeDetector", () => {
     const accepted = {
       "Node.js": [
         "20.16.0",
-        "22.6.0",
+        "20.19.5",
+        "22.3.0",
         "24.23.0",
         "24.24.0",
         "25.0.0",
@@ -130,8 +131,10 @@ describe("RuntimeDetector", () => {
 
   it("checkRuntimeVersion - names the runtime, its minimum and its version", () => {
     const rejected = [
-      ["Node.js", "20.15.1", "20.16.0"],
-      ["Node.js", "18.20.8", "20.16.0"],
+      ["Node.js", "18.20.8", "22.3.0"],
+      ["Node.js", "20.15.1", "22.3.0"],
+      ["Node.js", "21.7.3", "22.3.0"],
+      ["Node.js", "22.2.0", "22.3.0"],
       ["Bun", "1.2.9", "1.2.10"],
       ["Bun", "1.2.9-canary.1", "1.2.10"],
       ["Bun", "1.1.45", "1.2.10"],
@@ -185,24 +188,32 @@ describe("RuntimeDetector", () => {
       },
     );
 
-    it("loadTagLibModule - in a worker of a compiled Deno program, looks for the Wasm file beside the module", async () => {
-      const read: string[] = [];
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-      vi.stubGlobal("Deno", {
-        build: { standalone: true },
-        // A worker has no Deno.mainModule.
-        readFile: (path: string | URL) => {
-          read.push(String(path));
-          return Promise.reject(new Error("not embedded"));
-        },
-      });
-      await loadTagLibModule().catch(() => {}); // the glue refuses this Deno
-      expect(read.slice(0, 2)).toStrictEqual([
-        new URL("../src/runtime/taglib-web.wasm", import.meta.url).href,
-        "taglib-web.wasm",
-      ]);
-      vi.restoreAllMocks();
-    });
+    it.each([
+      ["file:///app/main.ts", ["file:///app/taglib-web.wasm"]],
+      [undefined, []], // in a worker
+    ])(
+      "loadTagLibModule - in a compiled Deno program with the main module %s, looks for the Wasm file there and beside its own module",
+      async (mainModule, first) => {
+        const read: string[] = [];
+        vi.spyOn(console, "warn").mockImplementation(() => {});
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        vi.stubGlobal("Deno", {
+          build: { standalone: true },
+          mainModule,
+          readFile: (path: string | URL) => {
+            read.push(String(path));
+            return Promise.reject(new Error("not embedded"));
+          },
+        });
+        await loadTagLibModule().catch(() => {}); // the glue refuses this Deno
+        expect(read.slice(0, first.length + 2)).toStrictEqual([
+          ...first,
+          new URL("../src/runtime/taglib-web.wasm", import.meta.url).href,
+          "taglib-web.wasm",
+        ]);
+        vi.restoreAllMocks();
+      },
+    );
   });
 
   it("runtimeVersion - states the version of Node.js", () => {
