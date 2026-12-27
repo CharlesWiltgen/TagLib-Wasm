@@ -1,0 +1,1 @@
+Reviewed: independent review (Opus, high effort) on 2026-12-26, no findings against the fix: the publish job's tree rebuilt from its real artifacts passes with Deno 2.9.10 and 2.9.9, the captured upload works on Deno 2.4.0 to 2.9.10, and the later publish steps pass as dry runs.
