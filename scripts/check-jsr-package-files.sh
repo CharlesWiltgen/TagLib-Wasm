@@ -19,7 +19,8 @@ cd "$ROOT"
 # cleanliness of the tree.
 # Here-strings below, not pipes: grep -q stops at the match, and with pipefail a printf
 # that still writes then fails the pipeline, as if nothing had matched.
-DRYRUN="$(deno publish --dry-run --allow-dirty --allow-slow-types 2>&1 || true)"
+# Without colors, which would hide an error from the pattern.
+DRYRUN="$(NO_COLOR=1 deno publish --dry-run --allow-dirty --allow-slow-types 2>&1 || true)"
 if grep -Eq '^(error|[A-Z]+[0-9]+ \[ERROR\])' <<< "$DRYRUN"; then
   echo "::error::deno publish --dry-run failed:"
   grep -m 5 -E '^(error|[A-Z]+[0-9]+ \[ERROR\])' <<< "$DRYRUN"
@@ -43,7 +44,7 @@ STRAY="$(printf '%s\n' "$FILES" | while IFS= read -r f; do
     jsr.json | README.md | LICENSE | NOTICE) ;;
     legal/COPYING.LGPL) ;;
     build/taglib-web.wasm | build/taglib-wasi.wasm | build/taglib-wrapper.js | build/taglib-wrapper.d.ts) ;;
-    dist/taglib-wrapper.js) ;;
+    dist/taglib-wrapper.js | dist/taglib-wrapper.d.ts) ;;
     *) echo "$f" ;;
   esac
 done)"
@@ -64,7 +65,7 @@ for f in \
   README.md LICENSE NOTICE legal/COPYING.LGPL; do
   grep -qxF "$f" <<< "$FILES" || MISSING="$MISSING $f"
 done
-# build/taglib-wasi.wasm and dist/taglib-wrapper.js are build outputs
+# build/taglib-wasi.wasm and dist/taglib-wrapper.{js,d.ts} are build outputs
 # (gitignored): a bare checkout has neither, while the publish job stages both
 # via its build artifacts. The rule is that each ships when the tree has it —
 # running this guard on a clean tree must not demand files the checkout cannot
@@ -74,10 +75,11 @@ if [ -f build/taglib-wasi.wasm ] &&
   ! grep -qxF "build/taglib-wasi.wasm" <<< "$FILES"; then
   MISSING="$MISSING build/taglib-wasi.wasm"
 fi
-if [ -f dist/taglib-wrapper.js ] &&
-  ! grep -qxF "dist/taglib-wrapper.js" <<< "$FILES"; then
-  MISSING="$MISSING dist/taglib-wrapper.js"
-fi
+for f in dist/taglib-wrapper.js dist/taglib-wrapper.d.ts; do
+  if [ -f "$f" ] && ! grep -qxF "$f" <<< "$FILES"; then
+    MISSING="$MISSING $f"
+  fi
+done
 if [ -n "$MISSING" ]; then
   echo "::error::JSR publish would omit required files:${MISSING}"
   exit 1

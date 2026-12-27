@@ -23,6 +23,7 @@
       "coverage/",
       "dist/*",
       "!dist/taglib-wrapper.js",
+      "!dist/taglib-wrapper.d.ts",
       "docs/",
       "examples/",
       "lib/",

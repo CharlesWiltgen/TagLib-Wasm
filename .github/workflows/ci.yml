@@ -543,6 +543,11 @@ jobs:
       - name: Run postbuild
         run: pnpm run postbuild
 
+      - name: Verify the JSR file set again, with the build outputs in place
+        # The publish job runs it with them. Deno 2.9.10 refuses to publish when
+        # a file next to them is left out, which a bare checkout cannot show.
+        run: bash scripts/check-jsr-package-files.sh
+
       - name: Smoke the emitted dist tree (both backends)
         # Nothing else executes dist/: every test and both smoke-*.ts scripts
         # import src/, so a bundler/lowering/postbuild regression that only
