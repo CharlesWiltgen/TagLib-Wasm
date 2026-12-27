@@ -111,11 +111,16 @@ export async function loadTagLibModule(
 
 /** @internal Try to load embedded Wasm from the default path. */
 async function tryLoadEmbeddedWasm(): Promise<Uint8Array | null> {
+  // The base is a parameter to hide it from bundlers: Next.js resolves each
+  // `new URL("…", import.meta.url)` when it builds, and this file is seldom
+  // there (scripts/next-smoke.mjs).
+  const beside = (base: string) =>
+    Deno.readFile(new URL("./taglib-web.wasm", base));
   const strategies: Array<() => Promise<Uint8Array>> = [
     // Relative to user's entry point (where --include embeds files)
-    () => Deno.readFile(new URL("./taglib-web.wasm", Deno.mainModule)),
-    // Relative to this library module
-    () => Deno.readFile(new URL("./taglib-web.wasm", import.meta.url)),
+    () => beside(Deno.mainModule),
+    // Relative to this library module: a worker has no Deno.mainModule
+    () => beside(import.meta.url),
     // CWD fallback (last resort — depends on where the binary is invoked)
     () => Deno.readFile("taglib-web.wasm"),
   ];

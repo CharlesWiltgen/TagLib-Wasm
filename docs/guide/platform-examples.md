@@ -262,21 +262,6 @@ export default {
 See [Cloudflare Workers Guide](../advanced/cloudflare-workers.md) for detailed
 configuration.
 
-## Next.js
-
-Next.js 16 cannot bundle TagLib-Wasm into its server code, which also holds the client
-components it renders on the server. The build stops with `Module not found: Can't resolve
-'./taglib-web.wasm'`. Tell it to load the package from `node_modules` instead:
-
-```javascript
-// next.config.mjs
-export default {
-  serverExternalPackages: ["taglib-wasm"],
-};
-```
-
-Route handlers and client components then import `taglib-wasm` and `taglib-wasm/simple` as usual.
-
 ## Electron
 
 > **Note:** Electron's main process is Node.js. TagLib-Wasm works via the

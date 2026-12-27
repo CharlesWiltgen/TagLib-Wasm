@@ -184,6 +184,25 @@ describe("RuntimeDetector", () => {
         await expect(loadTagLibModule()).rejects.toThrow(message);
       },
     );
+
+    it("loadTagLibModule - in a worker of a compiled Deno program, looks for the Wasm file beside the module", async () => {
+      const read: string[] = [];
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      vi.stubGlobal("Deno", {
+        build: { standalone: true },
+        // A worker has no Deno.mainModule.
+        readFile: (path: string | URL) => {
+          read.push(String(path));
+          return Promise.reject(new Error("not embedded"));
+        },
+      });
+      await loadTagLibModule().catch(() => {}); // the glue refuses this Deno
+      expect(read.slice(0, 2)).toStrictEqual([
+        new URL("../src/runtime/taglib-web.wasm", import.meta.url).href,
+        "taglib-web.wasm",
+      ]);
+      vi.restoreAllMocks();
+    });
   });
 
   it("runtimeVersion - states the version of Node.js", () => {

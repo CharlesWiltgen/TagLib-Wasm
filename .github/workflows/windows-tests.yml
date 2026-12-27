@@ -133,6 +133,9 @@ jobs:
           pnpm run test:bun
           pnpm run test:deno
 
+      - name: Next.js builds an app that uses the package
+        run: node scripts/next-smoke.mjs
+
       - name: TypeScript - the documented examples and the published types
         env:
           TYPESCRIPT: ${{ steps.minimum.outputs.TypeScript }}
