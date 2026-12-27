@@ -64,9 +64,9 @@ const tags = await readTags("song.mp3");
 await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
 ```
 
-**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line). Older versions
+**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line).
+It runs TypeScript files directly: `node script.ts`. Older versions
 [start too](/guide/installation#runtime-requirements), untested.
-It runs TypeScript files directly: `node script.ts`.
 
 ## Bun
 
@@ -261,6 +261,21 @@ export default {
 
 See [Cloudflare Workers Guide](../advanced/cloudflare-workers.md) for detailed
 configuration.
+
+## Next.js
+
+Next.js 16 builds an app that uses TagLib-Wasm without a setting, with Turbopack, its default.
+With webpack (`next build --webpack`), tell it to load the package from `node_modules`:
+
+```javascript
+// next.config.mjs
+export default {
+  serverExternalPackages: ["taglib-wasm"],
+};
+```
+
+Without this, the webpack build succeeds, but a route handler can fail when it runs, with
+`ENOENT: no such file or directory, open '/_next/static/media/taglib-web.….wasm'`.
 
 ## Electron
 

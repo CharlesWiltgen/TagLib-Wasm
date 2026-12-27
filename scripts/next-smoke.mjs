@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 /**
- * Next.js smoke: install the built package in a new app, build it with
- * Turbopack and with webpack, and read a tag in a route handler.
+ * Next.js smoke: install the built package in a new app, build it as the docs
+ * say with Turbopack and with webpack, and read a tag in a route handler.
  *
  * Next.js resolves each `new URL("…", import.meta.url)` in the package when it
  * builds, also one that only Deno runs, and stops at a file that is missing.
  * `check-dist-resolution.mjs` finds the plain form; Turbopack also follows a
  * constant, which only a build shows (taglib-bm7m).
+ *
+ * The versions are exact, so that a new Next.js cannot stop a release.
  *
  * Usage: node scripts/next-smoke.mjs
  * Requires: a built dist/, and the network to install Next.js.
@@ -67,6 +69,7 @@ async function titles(next) {
     cwd: app,
     stdio: ["ignore", "pipe", "inherit"],
   });
+  const limit = setTimeout(() => server.kill(), 60_000);
   try {
     let output = "";
     let url;
@@ -84,7 +87,8 @@ async function titles(next) {
     assert.equal(response.status, 200, await response.clone().text());
     return await response.json();
   } finally {
-    if (server.exitCode === null) {
+    clearTimeout(limit);
+    if (server.exitCode === null && server.signalCode === null) {
       server.kill();
       await once(server, "exit");
     }
@@ -107,13 +111,21 @@ try {
     "install",
     "--no-audit",
     "--no-fund",
-    "next@16",
-    "react@19",
-    "react-dom@19",
+    "next@16.5.3",
+    "react@19.3.1",
+    "react-dom@19.3.1",
     `./${filename}`,
   ]);
   const next = join(app, "node_modules/next/dist/bin/next");
-  for (const bundler of ["--turbopack", "--webpack"]) {
+  const configurations = {
+    "--turbopack": {},
+    "--webpack": { serverExternalPackages: ["taglib-wasm"] },
+  };
+  for (const [bundler, config] of Object.entries(configurations)) {
+    writeFileSync(
+      join(app, "next.config.mjs"),
+      `export default ${JSON.stringify(config)};`,
+    );
     run(process.execPath, [next, "build", bundler]);
     assert.deepEqual(await titles(next), { full: "Kiss", simple: ["Kiss"] });
     console.log(`Next.js ${bundler.slice(2)}: OK`);
