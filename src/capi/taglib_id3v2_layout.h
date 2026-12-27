@@ -141,16 +141,18 @@ inline std::optional<unsigned int> unnamed_frame_end(const FrameArea& area,
 
 /**
  * Whether a frame may end at \a at: in front of \a following more, at least
- * one, or of fewer and then only padding. One whose ID is not valid is enough, as
- * it leads to another itself.
+ * one, or of fewer and then only padding. Where \a unnamed counts, one whose ID is not
+ * valid is enough, as it leads to another itself.
  */
 inline bool is_frame_end(const FrameArea& area, unsigned int at,
-                         unsigned int following) {
+                         unsigned int following, bool unnamed) {
     if (area.ends(at)) return true;
-    if (!is_frame_id(area, at)) return unnamed_frame_end(area, at).has_value();
+    if (!is_frame_id(area, at)) {
+        return unnamed && unnamed_frame_end(area, at).has_value();
+    }
     const auto next = stated_ends(area, at);
     return std::any_of(next.begin(), next.end(), [&](unsigned int end) {
-        return following == 1 || is_frame_end(area, end, following - 1);
+        return following == 1 || is_frame_end(area, end, following - 1, unnamed);
     });
 }
 
@@ -160,22 +162,25 @@ inline bool is_frame_end(const FrameArea& area, unsigned int at,
  * further frames is the right one. The standard one needs two: a picture can
  * hold what looks like one frame, hardly one that leads to another. The plain
  * one needs more, as it can end at the end of the tag by chance, over frames
- * in front of damage. One frame is enough where nothing better is found.
+ * in front of damage. One frame is enough where nothing better is found, and one
+ * whose ID is not valid only after that: any content can look like it.
  */
 inline std::optional<unsigned int> frame_end(const FrameArea& area,
                                              unsigned int at) {
     if (!is_frame_id(area, at)) return unnamed_frame_end(area, at);
     const auto ends = stated_ends(area, at);
-    for (const unsigned int needed : {2U, 1U}) {
-        for (const unsigned int end : ends) {
-            const unsigned int following = end == ends.front() ? needed : needed * 2;
-            if (!is_frame_end(area, end, following)) continue;
-            // With junk behind the frame the standard reading leads nowhere,
-            // and the other one into the padding by chance. TagLib then reads
-            // the exceptions.
-            const bool chance = end != ends.front() && end < area.size() &&
-                                end >= area.padding + kChance;
-            if (!chance) return end;
+    for (const bool unnamed : {false, true}) {
+        for (const unsigned int needed : {2U, 1U}) {
+            for (const unsigned int end : ends) {
+                const unsigned int following = end == ends.front() ? needed : needed * 2;
+                if (!is_frame_end(area, end, following, unnamed)) continue;
+                // With junk behind the frame the standard reading leads nowhere,
+                // and the other one into the padding by chance. TagLib then reads
+                // the exceptions.
+                const bool chance = end != ends.front() && end < area.size() &&
+                                    end >= area.padding + kChance;
+                if (!chance) return end;
+            }
         }
     }
     return std::nullopt;

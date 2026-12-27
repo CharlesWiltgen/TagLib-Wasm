@@ -483,6 +483,30 @@ const CASES: readonly Case[] = [
     album: "Album",
   },
   {
+    // Read as syncsafe, the size of 300 is 172.
+    name: "frames behind one with a plain size, whose content holds what looks like an invalid ID and a valid one at the standard size",
+    tag: tag(
+      4,
+      0,
+      title(4),
+      frame(
+        4,
+        "PRIV",
+        cat(
+          enc.encode("o\0"),
+          noise.subarray(0, 170),
+          text(4, "abcd", ""),
+          text(4, "ABCD", ""),
+          noise.subarray(0, 106),
+        ),
+        { size: plain(300) },
+      ),
+      text(4, "TALB", "Album"),
+      padding,
+    ),
+    album: "Album",
+  },
+  {
     name: "a frame between an invalid ID and damage",
     tag: tag(
       4,
