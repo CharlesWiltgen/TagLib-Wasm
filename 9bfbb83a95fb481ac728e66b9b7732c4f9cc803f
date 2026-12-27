@@ -1,0 +1,1 @@
+Reviewed: independent review (Opus, high effort) on 2026-12-26: 12 older Node.js versions give the results of 24.24.0 over 55 files. Its findings (21.x and 22.0-22.2 pass the check, wrong flag advice, docs) are fixed in 6c39a936.
