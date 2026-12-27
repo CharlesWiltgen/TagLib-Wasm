@@ -245,7 +245,8 @@ pnpm test
 
 #### Node.js
 
-- Requires Node.js 24.24.0 or higher (the Node 24 LTS release)
+- Tested on Node.js 24.24.0 (the Node 24 LTS release); older versions start from Node.js 20.16.0,
+  untested
 - WASI works without any flag
 - Runs TypeScript files directly: `node script.ts`
 

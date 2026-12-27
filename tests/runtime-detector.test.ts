@@ -99,7 +99,14 @@ describe("RuntimeDetector", () => {
 
   it("checkRuntimeVersion - accepts the minimum of each runtime and later", () => {
     const accepted = {
-      "Node.js": ["24.24.0", "24.25.0", "25.0.0", "26.0.0-nightly"],
+      "Node.js": [
+        "20.16.0",
+        "22.6.0",
+        "24.23.0",
+        "24.24.0",
+        "25.0.0",
+        "26.0.0-nightly",
+      ],
       Bun: [
         "1.2.10",
         "1.2.10-canary.1",
@@ -123,8 +130,8 @@ describe("RuntimeDetector", () => {
 
   it("checkRuntimeVersion - names the runtime, its minimum and its version", () => {
     const rejected = [
-      ["Node.js", "24.23.0", "24.24.0"],
-      ["Node.js", "22.6.0", "24.24.0"],
+      ["Node.js", "20.15.1", "20.16.0"],
+      ["Node.js", "18.20.8", "20.16.0"],
       ["Bun", "1.2.9", "1.2.10"],
       ["Bun", "1.2.9-canary.1", "1.2.10"],
       ["Bun", "1.1.45", "1.2.10"],

@@ -46,7 +46,11 @@ Wasm file as a module, which Wrangler compiles at upload. See the
 
 **Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line), Bun 1.2.10 or higher, or Deno 2.4.0 or higher. The type definitions need TypeScript 5.7 or higher.
 
-Node.js, Bun and Deno use the WASI backend without any flag.
+These versions of Node.js, Bun and Deno use the WASI backend without any flag.
+
+Older versions of Node.js are not refused, but the tests do not run on them. TagLib-Wasm starts
+from Node.js 20.16.0, and in the 22 line from 22.3. Where such a version cannot run the WASI
+backend, the Emscripten backend takes over, which reads whole files into memory.
 
 #### Running TypeScript
 

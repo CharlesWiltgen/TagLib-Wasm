@@ -85,9 +85,13 @@ export function environmentProfile(
 
 const g = globalThis as Record<string, unknown>;
 
-/** The oldest version of each runtime that taglib-wasm supports. */
+/**
+ * The oldest version of each runtime that can run taglib-wasm. For Node.js it is
+ * the first with `process.getBuiltinModule`, older than the version the docs
+ * recommend and the tests run on: not tested is no reason to refuse to start.
+ */
 export const MIN_VERSIONS = {
-  "Node.js": "24.24.0",
+  "Node.js": "20.16.0",
   Bun: "1.2.10",
   Deno: "2.4.0",
 } as const;

@@ -64,7 +64,8 @@ const tags = await readTags("song.mp3");
 await applyTagsToFile("song.mp3", { title: "New Title", artist: "New Artist" });
 ```
 
-**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line).
+**Requirements:** Node.js v24.24.0 or higher (the Node 24 LTS line). Older versions
+[start too](/guide/installation#runtime-requirements), untested.
 It runs TypeScript files directly: `node script.ts`.
 
 ## Bun
@@ -280,8 +281,8 @@ Route handlers and client components then import `taglib-wasm` and `taglib-wasm/
 
 > **Note:** Electron's main process is Node.js. TagLib-Wasm works via the
 > Node.js WASI path — there is no Electron-specific runtime detection or
-> testing. The Node.js requirement applies to the version built into Electron,
-> which 43.10, 44.13 and 45.8 are the first of their lines to meet.
+> testing. The Node.js version that counts is the one built into Electron: 43.10,
+> 44.13 and 45.8 are the first of their lines with the version we test on.
 
 The **main process** has filesystem access and runs the Node.js backend; the
 **renderer process** has no filesystem access (unless `nodeIntegration` is

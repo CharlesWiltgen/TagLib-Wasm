@@ -66,7 +66,8 @@ npm package too.
 npm install taglib-wasm
 ```
 
-> **Note:** Requires Node.js v24.24.0 or higher (the Node 24 LTS line). To consume the
+> **Note:** Use Node.js v24.24.0 or higher (the Node 24 LTS line), which is what the tests run
+> on. Older versions [start too](https://charleswiltgen.github.io/TagLib-Wasm/guide/installation.html#runtime-requirements), untested. To consume the
 > package as TypeScript source (e.g., via `tsx`), see the
 > [installation guide](https://charleswiltgen.github.io/TagLib-Wasm/guide/installation.html).
 

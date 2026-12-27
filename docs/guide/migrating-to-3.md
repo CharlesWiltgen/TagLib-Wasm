@@ -9,7 +9,7 @@ paths are the same as in 2.x.
 1. Run your tests on 2.x and note the result, so that you can tell old failures from new ones.
 2. Install 3.0 with `npm install taglib-wasm@3`, `pnpm add taglib-wasm@3` or
    `bun add taglib-wasm@3`. In Deno, import `npm:taglib-wasm@3` or
-   `jsr:@charlesw/taglib-wasm@3`. Node.js must be 24.24.0 or later. Deno can refuse a version
+   `jsr:@charlesw/taglib-wasm@3`. Use Node.js 24.24.0 or later. Deno can refuse a version
    that is less than a day old: `--minimum-dependency-age=0` allows it.
 3. Run the TypeScript compiler, and fix what it finds with the first table.
 4. Search the code for each row of the second table. The compiler reports nothing new there:
