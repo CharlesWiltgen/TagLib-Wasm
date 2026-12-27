@@ -1,1 +1,3 @@
 Reviewed: independent Opus reviewer (high effort), four rounds; the last one approved it as one commit. Added after that, as the reviewer proposed: type tests for the remaining list methods and one sentence in the API docs; checked by breaking each method.
+
+Reviewed: the type tests and docs added after the last round, independent review (Opus, high effort) on 2026-12-26: nothing that must be fixed.
