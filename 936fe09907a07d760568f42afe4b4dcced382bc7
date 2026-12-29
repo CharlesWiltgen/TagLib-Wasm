@@ -1,0 +1,1 @@
+Reviewed: five independent reviews (Opus, xhigh, the last one high) on 2026-12-29, each on the build of its round and compared with 3.0.3. Findings fixed with tests seen failing first, and those fixes reviewed again; the last review found nothing blocking. Left: taglib-18ph, taglib-8g9o (small), taglib-3mbf (older, Matroska).
