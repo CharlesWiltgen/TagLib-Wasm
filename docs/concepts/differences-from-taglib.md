@@ -1273,6 +1273,38 @@ nothing.
 
 ## Matroska
 
+### Matroska: an edit deletes nested chapters and tags
+
+**TagLib.** Each save writes all chapters and tags anew, from what TagLib has read of them. It does
+not read:
+
+- chapters inside other chapters, and whether a chapter is switched off;
+- tags inside other tags, such as `SORT_WITH` or `INSTRUMENTS` inside `ARTIST`, and a tag that
+  holds others but no value of its own, such as `ORIGINAL`;
+- languages such as `de-CH` (it keeps the older `ger`);
+- more than one track, chapter or edition that a tag is for.
+
+A new title, or a picture, deletes all of these. MKVToolNix writes them.
+
+**TagLib-Wasm.** A save changes the fields that were edited. Chapters and all other tags keep their
+bytes. A changed value keeps what stands inside its field, except for `SORT_WITH`, which would
+sort the new value by the old name. A value that only moves takes along what stands inside it.
+Removing all text, as `clearTags()` does, also removes a tag that has no value of its own.
+`properties()` does not show nested tags.
+
+**Tests.** `tests/matroska-nested-parts.test.ts`.
+
+### Matroska: a save reports success, but what is new cannot be read
+
+**TagLib.** Without an index, TagLib reads a file from the start up to what it cannot get past:
+damage, or a part of a live recording that does not state its size. New tags and pictures at the
+end of the file are not found again, but `save()` returns true.
+
+**TagLib-Wasm.** The tags and pictures are read again after the save. It fails if they are missing.
+
+**Tests.** `tests/matroska-nested-parts.test.ts` ("a save fails that would leave tags or pictures
+that cannot be read").
+
 ### Matroska: a small file with many fields loses them all
 
 **TagLib.** TagLib 2.3.3 reads at most 1,024 elements in a Matroska file, or one for each 32 bytes

@@ -81,6 +81,7 @@
 #include <xiphcomment.h>
 
 #include <algorithm>
+#include <deque>
 #include <map>
 #include <optional>
 #include <string>
@@ -369,38 +370,92 @@ inline TagLib::Matroska::SimpleTag matroska_with_value(
         simple.chapterUid(), simple.attachmentUid());
 }
 
+/** A new SimpleTag with \a value for what \a simple is for, in no stated language. */
+inline TagLib::Matroska::SimpleTag matroska_beside(
+    const TagLib::Matroska::SimpleTag& simple, const TagLib::String& value) {
+    return TagLib::Matroska::SimpleTag(
+        simple.name(), value, simple.targetTypeValue(), "und", true,
+        simple.trackUid(), simple.editionUid(), simple.chapterUid(),
+        simple.attachmentUid());
+}
+
+/**
+ * The SimpleTags of \a key with \a values, from those it \a had. A value that is
+ * still there keeps its SimpleTag, wherever it stands now. A new value takes over
+ * the one in its place, unless that has moved.
+ */
+inline TagLib::Matroska::SimpleTagsList matroska_edited(
+    const TagLib::String& key, const std::vector<TagLib::Matroska::SimpleTag>& had,
+    const TagLib::StringList& values) {
+    using TagLib::Matroska::SimpleTag;
+    std::vector<std::optional<SimpleTag>> edited(values.size());
+    std::vector<bool> isUsed(had.size());
+    const auto take = [&](size_t to, size_t from) {
+        edited[to] = had[from];
+        isUsed[from] = true;
+    };
+    const size_t both = std::min(had.size(), edited.size());
+    // A StringList is a linked list, slow to go through by number.
+    const std::vector<TagLib::String> wanted(values.begin(), values.end());
+    for (size_t at = 0; at < both; ++at) {
+        if (had[at].toString() == wanted[at]) take(at, at);
+    }
+    std::map<TagLib::String, std::deque<size_t>> moved;
+    for (size_t from = 0; from < had.size(); ++from) {
+        if (!isUsed[from]) moved[had[from].toString()].push_back(from);
+    }
+    for (size_t at = 0; at < edited.size(); ++at) {
+        if (edited[at]) continue;
+        const auto found = moved.find(wanted[at]);
+        if (found == moved.end() || found->second.empty()) continue;
+        take(at, found->second.front());
+        found->second.pop_front();
+    }
+    for (size_t at = 0; at < both; ++at) {
+        if (edited[at] || isUsed[at]) continue;
+        edited[at] = matroska_with_value(had[at], wanted[at]);
+        isUsed[at] = true;
+    }
+    // From the end: one in front of another is for the same as that one.
+    TagLib::Matroska::SimpleTagsList fields;
+    for (size_t at = edited.size(); at-- > 0;) {
+        if (edited[at]) {
+            fields.prepend(*edited[at]);
+        } else if (!fields.isEmpty()) {
+            fields.prepend(matroska_beside(fields.front(), wanted[at]));
+        } else {
+            fields.prepend(matroska_created(key, TagLib::StringList(wanted[at])));
+        }
+    }
+    return fields;
+}
+
 /**
  * Apply \a delta to Matroska SimpleTag by SimpleTag. Matroska::Tag::
  * setProperties() recreates every projected SimpleTag with language "und" and
  * the default flag set (matroskatag.cpp:519-549); here a matching SimpleTag
- * keeps its metadata and spelling and takes the new value in place.
+ * keeps its metadata and spelling.
  */
 inline void apply_matroska_delta(TagLib::Matroska::Tag* tag,
                                  const TagLib::PropertyMap& delta) {
     for (const auto& [key, values] : delta) {
-        std::vector<unsigned int> matches;
+        std::vector<unsigned int> places;
+        std::vector<TagLib::Matroska::SimpleTag> had;
         const TagLib::Matroska::SimpleTagsList& existing = tag->simpleTagsList();
         for (unsigned int i = 0; i < existing.size(); ++i) {
-            if (matroska_projects(existing[i], key)) matches.push_back(i);
+            if (!matroska_projects(existing[i], key)) continue;
+            places.push_back(i);
+            had.push_back(existing[i]);
         }
-        const auto reuse = static_cast<unsigned int>(
-            std::min<size_t>(matches.size(), values.size()));
-        for (unsigned int j = 0; j < reuse; ++j) {
-            const TagLib::Matroska::SimpleTag old =
-                tag->simpleTagsList()[matches[j]];
-            tag->removeSimpleTag(matches[j]);
-            tag->insertSimpleTag(matches[j], matroska_with_value(old, values[j]));
+        const auto edited = matroska_edited(key, had, values);
+        const auto reuse = std::min<size_t>(places.size(), edited.size());
+        for (size_t j = 0; j < reuse; ++j) {
+            tag->removeSimpleTag(places[j]);
+            tag->insertSimpleTag(places[j], edited[static_cast<unsigned int>(j)]);
         }
-        for (auto j = static_cast<unsigned int>(matches.size()); j > reuse; --j) {
-            tag->removeSimpleTag(matches[j - 1]);
-        }
-        if (values.size() <= reuse) continue;
-        TagLib::StringList extra;
-        for (unsigned int j = reuse; j < values.size(); ++j) {
-            extra.append(values[j]);
-        }
-        for (const auto& simple : matroska_created(key, extra)) {
-            tag->addSimpleTag(simple);
+        for (size_t j = places.size(); j > reuse; --j) tag->removeSimpleTag(places[j - 1]);
+        for (size_t j = reuse; j < edited.size(); ++j) {
+            tag->addSimpleTag(edited[static_cast<unsigned int>(j)]);
         }
     }
 }

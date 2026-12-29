@@ -52,6 +52,7 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_matroska_tags.h"
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
 #include "taglib_mp4_keyed.h"
@@ -345,7 +346,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
              "The comment of the Speex file cannot be found, as there are other bytes between "
              "its pages. A save would store nothing"});
     }
-    if (taglib_wasm::exceeds_matroska_limits(established)) {
+    taglib_wasm::MatroskaPlan matroska = taglib_wasm::plan_matroska(established);
+    if (taglib_wasm::exceeds_matroska_limits(matroska)) {
         return refuse(
             {"too-many-fields",
              "The Matroska file has more fields than can be read in a file of its size, or "
@@ -383,10 +385,10 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     const int asfStandIn = asf != nullptr ? taglib_wasm::arrange_asf_values(asf) : 0;
     Kept kept;
     taglib_wasm::StackedId3v2Save stacked;
-    if (!save_with_options(*ref, options, id3v1.holds_track_byte(), version,
-                           kept, stacked)) {
-        return outcome;
-    }
+    taglib_wasm::hold_matroska(matroska);
+    const bool isSaved = save_with_options(*ref, options, id3v1.holds_track_byte(), version,
+                                           kept, stacked);
+    if (!taglib_wasm::settle_matroska(matroska, isSaved)) return outcome;
     taglib_wasm::settle_stacked_id3v2(established, stacked);
     taglib_wasm::settle_ogg_streams(established, streams);
     taglib_wasm::settle_ape_tag(established, ape);
@@ -403,6 +405,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     // writer: an ambiguous reparse is a failed save, not a silent switch.
     if (typeid(*reparsed) != establishedClass) return outcome;
     if (!taglib_wasm::settle_mp4_positions(reparsed, positions)) return outcome;
+    if (!taglib_wasm::holds_matroska(reparsed, matroska)) return outcome;
     outcome.status = LiveSaveStatus::Saved;
     return outcome;
 }
