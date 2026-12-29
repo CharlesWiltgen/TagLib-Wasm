@@ -1,0 +1,1 @@
+Reviewed: four independent reviews (Opus; the first two xhigh, the last two high) on 2026-12-29, each on the build of its round and compared with 3.0.3. Findings fixed with tests seen failing first, and those fixes reviewed again; the last review found nothing. Left: order of another property in damaged files, taglib-dcny, chapters of unknown size (constructed).
