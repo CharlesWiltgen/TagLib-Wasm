@@ -378,7 +378,8 @@ inline bool prepare_mp4_atom_edit(const MP4AtomEdit& edit,
     const TagLib::String atom(edit.key, TagLib::String::UTF8);
     if (edit.key.size() >= 4 && edit.key.compare(0, 4, "----") == 0) {
         // TagLib routes every name starting with "----" to renderFreeForm,
-        // which splits on ':' and requires exactly three segments. Reserve the
+        // which splits on ':'. The name can have more of those, but not here: the
+        // API takes one name for one atom (taglib-dr3e). Reserve the
         // bare "----" marker (and any non-freeform "----x" name): it vanishes
         // at render. A "----:mean:name" key keeps the historical empty-part
         // tolerance for atoms already present in real files.

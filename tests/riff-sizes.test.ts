@@ -301,6 +301,74 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expect(tags.artist).toStrictEqual(["Artist"]);
     });
 
+    it("keeps the tags of a last chunk that states more than there is", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const id3 = Buffer.from(ODD_CHUNKS["ID3 "]);
+      const seen = [];
+      for (const [isBig, name, tag, over] of [
+        [false, "id3 ", id3, 8],
+        [false, "id3 ", id3, 1],
+        [false, "id3 ", Buffer.concat([id3, Buffer.alloc(40)]), 20],
+        [false, "LIST", ODD_CHUNKS.LIST, 8],
+        [false, "LIST", ODD_CHUNKS.LIST, 1],
+        [true, "ID3 ", id3, 8],
+        [true, "ID3 ", id3, 1],
+      ] as const) {
+        const chunk = (id: string, data: Buffer, size = data.length) =>
+          Buffer.concat([
+            text(id),
+            u32(size, isBig),
+            data,
+            Buffer.alloc(size === data.length ? size % 2 : 0),
+          ]);
+        const body = Buffer.concat([
+          text(isBig ? "AIFF" : "WAVE"),
+          isBig ? COMM : FORMAT,
+          chunk(isBig ? "SSND" : "data", AUDIO),
+          chunk(name, tag, tag.length + over),
+        ]);
+        const source = new Uint8Array(
+          Buffer.concat([
+            text(isBig ? "FORM" : "RIFF"),
+            u32(body.length, isBig),
+            body,
+          ]),
+        );
+        const { artist } = await readTags(source);
+        const { bytes } = await applyTags(source, { title: "New" });
+        const saved = await readTags(bytes);
+        const audio = chunksOf(bytes, isBig)[1].body;
+        seen.push([artist, saved.artist, saved.title, audio.equals(AUDIO)]);
+      }
+      const isKept = (artist: string) => [[artist], [artist], ["New"], true];
+      expect(seen).toStrictEqual([
+        ...Array.from({ length: 3 }, () => isKept("Artist")),
+        ...Array.from({ length: 2 }, () => isKept("Someone")),
+        ...Array.from({ length: 2 }, () => isKept("Artist")),
+      ]);
+    });
+
+    it("reads a last chunk with the format that lacks its end", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const body = Buffer.concat([
+        text("WAVE"),
+        oddChunk("data", AUDIO, true),
+        // The longer form of it, without the last of its two bytes for an extension.
+        text("fmt "),
+        u32(18),
+        FORMAT.subarray(8),
+        Buffer.alloc(1),
+      ]);
+      const source = new Uint8Array(
+        Buffer.concat([text("RIFF"), u32(body.length), body]),
+      );
+      const { bytes } = await applyTags(source, { title: "New" });
+      expect([
+        (await readProperties(source)).sampleRate,
+        (await readProperties(bytes)).sampleRate,
+      ]).toStrictEqual([44100, 44100]);
+    });
+
     // TagLib took the first byte of its name for padding where the three behind it and the
     // first one of its size could be a name.
     it("keeps the chunk behind the audio, whatever its size", async () => {
@@ -623,7 +691,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
           isBig ? "COMM" : "fmt ",
           ...names,
           "ID3 ",
-          ...(isBig ? [] : ["LIST"]),
+          ...(isBig ? [] : ["LIST", "CSET"]),
         ]);
         expect(after.includes(note.subarray(8, -cut))).toBe(true);
         expect((await readTags(bytes)).title).toStrictEqual(["T"]);

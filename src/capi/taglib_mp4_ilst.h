@@ -79,19 +79,13 @@ public:
 };
 
 /**
- * The bytes of \a atom, one of those in \a ilst. A size of 0 is "up to the end": the
- * list's, where TagLib takes the file's. With only zeros there it is no atom.
+ * The bytes of \a atom, one of those in the list. One of size 0, "up to the end" of the
+ * list, gets its size stated, as others can follow it. With only zeros there it is no atom.
  */
-inline TagLib::ByteVector atom_bytes(TagLib::File* file,
-                                     const TagLib::MP4::Atom* ilst,
-                                     const TagLib::MP4::Atom* atom) {
+inline TagLib::ByteVector atom_bytes(TagLib::File* file, const TagLib::MP4::Atom* atom) {
     file->seek(atom->offset());
-    const bool sized = file->readBlock(4).toUInt() != 0;
-    const auto end = ilst->offset() + ilst->length();
-    file->seek(atom->offset());
-    const TagLib::ByteVector bytes = file->readBlock(
-        static_cast<size_t>(sized ? atom->length() : end - atom->offset()));
-    if (sized) return bytes;
+    const TagLib::ByteVector bytes = file->readBlock(static_cast<size_t>(atom->length()));
+    if (bytes.toUInt() != 0) return bytes;
     const bool zeros = std::all_of(bytes.begin(), bytes.end(),
                                    [](char byte) { return byte == 0; });
     return zeros ? TagLib::ByteVector()
@@ -106,7 +100,7 @@ inline void prefer_text_genre(TagLib::File* file, const TagLib::MP4::Atoms& atom
     for (const auto* atom : ilst->children()) {
         if (atom->name() != "\251gen") continue;
         const auto [name, genre] = Mp4ItemFactory::instance()->parseItem(
-            atom, atom_bytes(file, ilst, atom).mid(8));
+            atom, atom_bytes(file, atom).mid(8));
         if (genre.isValid()) return tag->setItem(name, genre);
     }
 }
@@ -149,7 +143,7 @@ inline TagLib::ByteVector hold_mp4_atoms(TagLib::MP4::File* mp4) {
     TagLib::ByteVector ready;
     if (const auto* ilst = atoms.find("moov", "udta", "meta", "ilst")) {
         for (const auto* atom : ilst->children()) {
-            const TagLib::ByteVector bytes = atom_bytes(mp4, ilst, atom);
+            const TagLib::ByteVector bytes = atom_bytes(mp4, atom);
             before.append(bytes);
             if (!edited.contains(factory->parseItem(atom, bytes.mid(8)).first)) {
                 ready.append(bytes);
@@ -165,9 +159,9 @@ inline TagLib::ByteVector hold_mp4_atoms(TagLib::MP4::File* mp4) {
     return ready;
 }
 
-/** After TagLib's save, on \a mp4 read anew: make \a ready its list of atoms. */
-inline bool settle_mp4_atoms(TagLib::MP4::File* mp4, const TagLib::ByteVector& ready) {
-    TagLib::MP4::Atoms atoms(mp4);
+/** After TagLib's save, on \a mp4 read anew, which has \a atoms: make \a ready its list. */
+inline bool settle_mp4_atoms(TagLib::MP4::File* mp4, TagLib::MP4::Atoms& atoms,
+                             const TagLib::ByteVector& ready) {
     if (auto* udta = atoms.find("moov", "udta")) {
         const std::unique_ptr<TagLib::MP4::Atom> stem(udta->find("stem"));
         udta->removeChild(stem.get());

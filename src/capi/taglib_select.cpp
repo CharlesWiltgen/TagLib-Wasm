@@ -19,7 +19,8 @@
 #include "taglib_id3v23_text.h"
 #include "taglib_id3v2_file.h"
 #include "taglib_later_id3v2.h"
-#include "taglib_mp4_ilst.h"
+#include "taglib_mp4_keyed.h"
+#include "taglib_ogg_streams.h"
 #include "taglib_pictures_support.h"
 #include "taglib_riff_sizes.h"
 #include "taglib_shim_common.h"
@@ -197,25 +198,26 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     if (!ogg_codec_marker(format).isEmpty() && tags_shadow_ogg(stream)) return {};
     std::unique_ptr<TagLib::File> file = parse_as(format, stream);
     auto* live = dynamic_cast<taglib_wasm::LiveStream*>(stream);
-    // Each round finds one thing, or all in a FLAC. A real file takes three at most.
+    // Each round finds one thing, or all in a FLAC or Ogg. A real file takes three at most.
     std::vector<taglib_wasm::LiveStream::Reading> readings;
     for (int round = 0; live != nullptr && round < 16; round++) {
-        const auto more = readings.empty() && format == TL_FORMAT_FLAC
-                              ? taglib_wasm::flac_readings(file.get())
-                              : taglib_wasm::riff_readings(file.get());
+        auto more = taglib_wasm::riff_readings(file.get());
+        if (round == 0 && more.empty()) more = taglib_wasm::flac_readings(file.get());
+        if (round == 0 && more.empty()) more = taglib_wasm::ogg_readings(file.get());
         if (more.empty()) break;
         readings.insert(readings.end(), more.begin(), more.end());
         const taglib_wasm::LiveStream::Rereading rereading(*live, readings);
         file = parse_as(format, stream);
     }
     if (file == nullptr || !file->isValid()) return {};
+    taglib_wasm::read_named_mp4_atoms(file.get());
     taglib_wasm::resolve_mp4_genre_precedence(file.get());
     taglib_wasm::recover_ape_items(file.get());
     taglib_wasm::read_whole_id3v2_tag(file.get());
     taglib_wasm::restore_id3v23_text(file.get());
     taglib_wasm::fold_later_id3v2_tags(file.get());
     taglib_wasm::keep_unread_xiph_fields(file.get());
-    taglib_wasm::note_opened_wav(file.get());
+    taglib_wasm::note_opened_riff(file.get());
     taglib_wasm::settle_legacy_cover_art(file.get());
     taglib_wasm::note_opened_flac(file.get());
     SelectedFile out;

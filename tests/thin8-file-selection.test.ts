@@ -126,7 +126,7 @@ async function mp4WithTrailingMoovBeyond4096(): Promise<Uint8Array> {
   const base = new Uint8Array(
     await readFile("tests/test-files/mp4/synth-multi-mdat.mp4"),
   );
-  const moovAt = 0x88;
+  const moovAt = 0x80;
   const freeSize = 5000;
   const free = new Uint8Array(freeSize);
   new DataView(free.buffer).setUint32(0, freeSize, false);

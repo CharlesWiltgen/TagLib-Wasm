@@ -155,7 +155,7 @@ const DAMAGED: [string, string, Buffer][] = [
       Buffer.concat([id3v2(50, FRAME_AREA + over), id3v2(50), ttaAudio]),
     ],
   ]),
-  ...[wmaSize + 4096, wmaSize + 1, wmaSize - 1, 30, 0].map(
+  ...[wmaSize + 4096, wmaSize + 1, wmaSize - 1, 30].map(
     (size): [string, string, Buffer] => [
       `a WMA header of ${size} bytes in place of ${wmaSize}`,
       "wma",
@@ -164,24 +164,28 @@ const DAMAGED: [string, string, Buffer][] = [
   ),
   ["Matroska tags that take in the audio", "mka", endlessTags],
   [
-    "MP4 tags longer than what holds them",
-    "m4a",
-    atomSize("ilst", (n) => n + 3000),
-  ],
-  ["MP4 tags of size 0", "m4a", atomSize("ilst", () => 0)],
-  [
     "a moov that takes in the audio behind it",
     "m4a",
     atomSize("moov", (n) => n + 4104),
   ],
+];
+
+/** Those that TagLib does not open at all, so that a save cannot do harm. */
+const NOT_OPENED: [string, Buffer][] = [
+  [
+    "a WMA header of 0 bytes",
+    changed(wma, (copy) => copy.writeBigUInt64LE(0n, 16)),
+  ],
+  ...["udta", "meta", "ilst"].map((name): [string, Buffer] => [
+    `an MP4 whose ${name} is longer than what holds it`,
+    atomSize(name, (n) => n + 3000),
+  ]),
   [
     "a DSF tag inside the audio",
-    "dsf",
     changed(dsf, (copy) => copy.writeBigUInt64LE(4096n, 20)),
   ],
   [
     "a DSF of half its size",
-    "dsf",
     changed(dsf, (copy) => copy.writeBigUInt64LE(BigInt(dsf.length >> 1), 12)),
   ],
 ];
@@ -305,6 +309,15 @@ DAMAGED.push(
   ...(
     [
       ["padding up to the second frame", flacEndingWith(PADDING, SECOND_FRAME)],
+      // A FLAC without audio: TagLib does not save one with other bytes in its place.
+      [
+        "a TAG in place of the audio",
+        flacEndingWith(PADDING, 0, endTag("TAG")),
+      ],
+      [
+        "an APETAGEX in place of the audio",
+        flacEndingWith(PADDING, 0, endTag("APETAGEX")),
+      ],
       [
         "a picture that takes in the text",
         flacSwallowing(picture(500), COMMENT),
@@ -338,13 +351,8 @@ DAMAGED.push(
 
 /** Unusual files that are right, or where nothing shows that they are not. */
 const INTACT: [string, string, Buffer, Buffer][] = [
-  // The atoms inside are right, so a save takes in nothing else.
-  ...["udta", "meta"].map((name): [string, string, Buffer, Buffer] => [
-    `an MP4 whose ${name} states too much`,
-    "m4a",
-    atomSize(name, (n) => n + 3000),
-    audioAtom,
-  ]),
+  // Up to the end of the meta, which they reach.
+  ["MP4 tags of size 0", "m4a", atomSize("ilst", () => 0), audioAtom],
   ...(
     [
       ["a FLAC", flacEndingWith(PADDING, 0), flacAudio],
@@ -395,11 +403,6 @@ const INTACT: [string, string, Buffer, Buffer][] = [
         ),
         flacAudio.subarray(SECOND_FRAME),
       ],
-      ...["TAG", "APETAGEX"].map((tag): [string, Buffer, Buffer] => [
-        `a FLAC without audio that ends with ${tag}`,
-        flacEndingWith(PADDING, 0, endTag(tag)),
-        endTag(tag),
-      ]),
       [
         "a FLAC with zeros behind its text",
         flacStarting({
@@ -494,6 +497,12 @@ for (const backend of ["wasi", "emscripten"] as const) {
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
+    });
+
+    it.each(NOT_OPENED)("%s is not opened", async (_, file) => {
+      await expect(open(new Uint8Array(file))).rejects.toMatchObject({
+        code: "INVALID_FORMAT",
+      });
     });
 
     it.each(INTACT)("%s is saved", async (_, __, file, behind) => {

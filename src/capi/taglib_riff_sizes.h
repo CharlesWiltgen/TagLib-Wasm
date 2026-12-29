@@ -6,11 +6,10 @@
  * 0xFFFFFFFF, or with SoX 0x7FFFF000 (AIFF: 0x7F000000) cut to whole samples.
  *   - TagLib takes a size at its word where the file has as much. The chunk then ends inside
  *     the audio, and save() puts the tag there.
- *   - Where the size is more than the file has, TagLib reads the chunk up to the end of the
- *     file (rifffile.cpp, read()), and save() adds the tag behind it. But the chunk goes on
- *     to state the old size, so the tag is part of the audio.
- *   - Whatever stands behind the last chunk (an ID3v1 tag, text) is one more chunk to TagLib
- *     where its first bytes can be a name.
+ *   - Where the size of the audio is more than the file has, TagLib reads it up to the end of
+ *     the file (rifffile.cpp, read()). Any other chunk like that ends the chunks.
+ *   - An ID3v1 tag behind the last chunk is a part of it to TagLib where the size of that chunk
+ *     says so.
  *   - A name with other bytes than ASCII text ends the chunks. In front of all others, save()
  *     then writes nothing and returns true.
  *
@@ -40,7 +39,8 @@
  * its list of the chunks behind is then wrong by one: the save fails, or puts the tag where
  * no program finds it. pad_chunks gives every chunk its byte before TagLib writes any.
  * TagLib takes the "L" of a "LIST" for that byte if "IST" and the next one could be a name,
- * which depends on the size of the LIST. missed_chunk goes by which of the two leads on.
+ * which depends on the size of the LIST. missed_chunk goes by which of the two leads on. It
+ * takes the "T" of an ID3v1 "TAG" behind the last chunk for one too, and a save makes it a 0.
  *
  * DELETE this file when tests/riff-sizes.test.ts passes without it.
  */
@@ -55,6 +55,8 @@
 #include <tbytevector.h>
 #include <tfile.h>
 
+#include <algorithm>
+#include <array>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -107,6 +109,29 @@ struct RiffChunks : TagLib::RIFF::File {
         file.insert(name, offset_of(file, count_of(file) - 1) - 8, 4);
     }
 
+    using Contents = std::vector<TagLib::ByteVector>;
+
+    /** The chunks that taglib_wav_file.h writes after TagLib's save, as the file had them. */
+    static constexpr std::array kWavKept = {"bext", "iXML", "CSET"};
+    static constexpr std::array kAiffKept = {"NAME", "AUTH", "(c) ", "ANNO"};
+
+    static Contents chunks_named(TagLib::RIFF::File& file, const char* name) {
+        Contents contents;
+        for (unsigned int i = 0; i < count_of(file); ++i) {
+            if ((file.*&RiffChunks::chunkName)(i) == name) contents.push_back(data_of(file, i));
+        }
+        return contents;
+    }
+
+    /** After TagLib's save: make \a contents the chunks \a name of \a file, as it had them. */
+    static void put_back(TagLib::RIFF::File& file, const char* name, const Contents& contents) {
+        if (chunks_named(file, name) == contents) return;
+        constexpr void (TagLib::RIFF::File::*remove)(const TagLib::ByteVector&) =
+            &RiffChunks::removeChunk;
+        (file.*remove)(name);
+        for (const auto& content : contents) add_chunk(file, name, content);
+    }
+
     /** What TagLib has to read, beside what it does already, to come to the rules above. */
     static Readings next_readings(TagLib::RIFF::File& file) {
         const auto audio = first_audio(file);
@@ -121,6 +146,7 @@ struct RiffChunks : TagLib::RIFF::File {
         } else if (unstated) {
             return size_fields(file, *unstated);
         }
+        if (auto cut = cut_chunk(file); !cut.empty()) return cut;
         return no_chunk_behind(file, audio);
     }
 
@@ -245,8 +271,10 @@ private:
      * the file was opened (taglib_wav_file.h, taglib_later_id3v2.h).
      */
     static bool is_put_back(const TagLib::RIFF::File& file, const TagLib::ByteVector& name) {
-        return name == "ID3 " || name == "id3 " ||
-               (!is_big(file) && (name == "bext" || name == "iXML"));
+        const auto is_name = [&name](const char* kept) { return name == kept; };
+        if (name == "ID3 " || name == "id3 ") return true;
+        return is_big(file) ? std::any_of(kAiffKept.begin(), kAiffKept.end(), is_name)
+                            : std::any_of(kWavKept.begin(), kWavKept.end(), is_name);
     }
 
     static TagLib::ByteVector data_of(TagLib::RIFF::File& file, unsigned int i) {
@@ -265,7 +293,7 @@ private:
         return {};
     }
 
-    /** Where a chunk at \a at ends, or nothing if none is there or the file has less. */
+    /** Where a chunk at \a at ends, or nothing if none is there or the file has much less. */
     static std::optional<Size> chunk_end(TagLib::RIFF::File& file, Size at) {
         file.seek(static_cast<TagLib::offset_t>(at));
         const TagLib::ByteVector name = file.readBlock(4);
@@ -276,12 +304,37 @@ private:
         return end <= length + kMaxLack ? std::optional(end) : std::nullopt;
     }
 
-    /** Whether the audio or an ID3v2 tag stands at \a at, of which the file can have less. */
+    /** Whether the audio or a tag stands at \a at, of which the file can have less. */
     static bool can_be_cut(TagLib::RIFF::File& file, Size at) {
         file.seek(static_cast<TagLib::offset_t>(at));
-        const TagLib::ByteVector start = file.readBlock(11);
-        return start.startsWith(audio_name(file)) ||
-               ((start.startsWith("ID3 ") || start.startsWith("id3 ")) && start.mid(8) == "ID3");
+        const TagLib::ByteVector name = file.readBlock(4);
+        const TagLib::ByteVector size = file.readBlock(4);
+        return name == audio_name(file) ||
+               (size.size() == 4 &&
+                begins_tag(file, name, size.toUInt(is_big(file)), file.readBlock(4)));
+    }
+
+    /** The size of a chunk that TagLib stops at, as it is cut off. */
+    static Readings cut_chunk(TagLib::RIFF::File& file) {
+        const Size at = chunks_end(file);
+        const Size length = file.length();
+        if (at + 8 >= length) return {};
+        file.seek(static_cast<TagLib::offset_t>(at));
+        const TagLib::ByteVector name = file.readBlock(4);
+        const Size stated = file.readBlock(4).toUInt(is_big(file));
+        const Size there = length - at - 8;
+        if (!TagLib::RIFF::isValidChunkName(name) || stated <= there) return {};
+        const bool isShort =
+            stated <= there + kMaxLack && trailing_id3v1_block(&file).isEmpty();
+        if (!isShort && !can_be_cut(file, at)) return {};
+        return {{static_cast<TagLib::offset_t>(at) + 4,
+                 TagLib::ByteVector::fromUInt(static_cast<unsigned int>(there), is_big(file))}};
+    }
+
+    /** Whether the last chunk is followed by a byte that TagLib took for its padding. */
+    static bool is_tail_at(TagLib::RIFF::File& file, unsigned int i) {
+        file.seek(static_cast<TagLib::offset_t>(end_of(file, i)));
+        return i + 1 == count_of(file) && file.readBlock(1) != TagLib::ByteVector(1, '\0');
     }
 
     /** Whether a whole chunk stands at \a at, and the end of the file or another behind it. */
@@ -293,12 +346,13 @@ private:
                chunk_end(file, *end + *end % 2);
     }
 
-    /** One of the first \a end chunks has no padding, but TagLib took the next name for it. */
+    /** One of the first \a end chunks has no padding, but TagLib took what is next for it. */
     static Readings missed_chunk(TagLib::RIFF::File& file, unsigned int end) {
         for (unsigned int i = 0; i < end; i++) {
             const Size at = end_of(file, i);
             if ((file.*&RiffChunks::chunkPadding)(i) == 0 ||
-                !(chunk_end(file, at) || can_be_cut(file, at)) || leads_on(file, at + 1)) {
+                !(chunk_end(file, at) || can_be_cut(file, at) || is_tail_at(file, i)) ||
+                leads_on(file, at + 1)) {
                 continue;
             }
             // TagLib reads these four alone to tell whether the byte before them is padding.
@@ -332,7 +386,7 @@ private:
         return {};
     }
 
-    /** No name for what stands behind the last chunk, where TagLib takes it for another. */
+    /** No name for a last chunk that takes in an ID3v1 tag: it is none. */
     static Readings no_chunk_behind(TagLib::RIFF::File& file,
                                     std::optional<unsigned int> audio) {
         const unsigned int first = audio ? *audio + 1 : 0;
@@ -341,8 +395,7 @@ private:
         const Size end =
             file.length() - (trailing_id3v1_block(&file).isEmpty() ? 0 : kId3v1BlockSize);
         while (next > first && !is_tag(file, next - 1) &&
-               (stated_size(file, next - 1) > size_of(file, next - 1) + kMaxLack ||
-                end_of(file, next - 1) > end)) {
+               end_of(file, next - 1) > end) {
             next--;
         }
         if (next == count_of(file)) return {};
@@ -392,11 +445,14 @@ private:
     static bool is_tag(TagLib::RIFF::File& file, unsigned int i) {
         file.seek(offset_of(file, i));
         const TagLib::ByteVector start = file.readBlock(4);
-        if (is_chunk(file, i, "ID3 ") || is_chunk(file, i, "id3 ")) return start.startsWith("ID3");
+        return begins_tag(file, (file.*&RiffChunks::chunkName)(i), stated_size(file, i), start);
+    }
+    static bool begins_tag(const TagLib::RIFF::File& file, const TagLib::ByteVector& name,
+                           Size stated, const TagLib::ByteVector& start) {
+        if (name == "ID3 " || name == "id3 ") return start.startsWith("ID3");
         if (is_big(file)) return false;
-        return (is_chunk(file, i, "LIST") && start == "INFO") ||
-               (is_chunk(file, i, "iXML") && start.startsWith("<")) ||
-               (is_chunk(file, i, "bext") && stated_size(file, i) >= 602);
+        return (name == "LIST" && start == "INFO") ||
+               (name == "iXML" && start.startsWith("<")) || (name == "bext" && stated >= 602);
     }
 
     static bool is_long_form(TagLib::RIFF::File& file) {

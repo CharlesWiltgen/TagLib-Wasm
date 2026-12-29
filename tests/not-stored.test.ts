@@ -244,7 +244,6 @@ for (const backend of ["wasi", "emscripten"] as const) {
         return [notStored, Object.values(shown)];
       };
       expect({
-        // TagLib writes no freeform atom with a colon in its name.
         colon: await kept(m4a, { "COMMENT:foo": ["note"] }),
         nonAscii: await kept(m4a, { Größe: ["12"] }),
         mp4Total: await kept(m4a, { totalTracks: ["abc"] }),
@@ -276,7 +275,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
         podcast: await kept(mp3, { PODCAST: ["true"] }),
         noPodcast: await kept(mp3, { PODCAST: ["0"] }),
       }).toStrictEqual({
-        colon: [["COMMENT:foo"], [undefined]],
+        colon: [[], [["note"]]],
         nonAscii: [["Größe"], [undefined]],
         mp4Total: [["totalTracks"], [undefined]],
         modTotal: [["totalTracks"], [undefined]],

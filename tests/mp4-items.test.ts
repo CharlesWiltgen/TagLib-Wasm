@@ -1144,7 +1144,7 @@ for (const backend of BACKENDS) {
     }
   });
 
-  it(`[${backend}] a field with a colon in its name can be removed`, async () => {
+  it(`[${backend}] a field with a colon in its name can be removed and changed`, async () => {
     const tl = await TagLib.initialize({ forceWasmType: backend });
     const source = new Uint8Array(
       await readFile("lib/taglib/tests/data/infloop.m4a"),
@@ -1169,14 +1169,13 @@ for (const backend of BACKENDS) {
       await edited((file) => file.removeProperty(key)),
       await edited((file) => file.setProperty(key, "")),
       await left(await clearTags(source)),
-      // TagLib cannot write such a name, so the field stays as it is.
       await edited((file) => file.setProperties({ [key]: ["new"] })),
     ]).toStrictEqual([
       { value: undefined, title: before.title },
       { value: undefined, title: before.title },
       { value: undefined, title: before.title },
       { value: undefined, title: "" },
-      before,
+      { value: ["new"], title: before.title },
     ]);
   });
 
@@ -3378,47 +3377,43 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       }
     });
 
-    it(`[${backend}] exact-atom contract: setRating mirrors the RATING atom`, async () => {
-      // 0.8 and 1e-7 separate %.6g from %f/to_string (0.800000/0.000000); the
-      // 1/3 case is the value where both formats happen to agree.
+    it(`[${backend}] exact-atom contract: setRating mirrors the rate atom`, async () => {
       const cases: Array<[input: number, saved: string]> = [
-        [1 / 3, "0.333333"],
-        [0.8, "0.8"],
-        [1e-7, "1e-07"],
+        [1 / 3, "33"],
+        [0.8, "80"],
+        [0.29, "29"],
+        // A 0 would be no rating.
+        [1e-7, "1"],
+        [0, "0"],
       ];
       for (const [input, saved] of cases) {
         const file = await openFixture(backend);
         try {
           file.setRating(input);
           expect(
-            file.getMP4FreeformItems().find((item) => item.name === "RATING")
-              ?.value,
-            `${backend}: the %.6g rating atom for ${input}`,
+            file.getMP4Item("rate"),
+            `${backend}: the rate atom for ${input}`,
           ).toStrictEqual(saved);
           expect(
             file.getRatings()[0]?.rating,
             `${backend}: getRatings for ${input}`,
-          ).toStrictEqual(Number(saved));
+          ).toStrictEqual(Number(saved) / 100);
           file.save();
           expect(
             freeformAtomsOnDisk(file.getFileBuffer()),
             `${backend}: the saved rating for ${input}`,
-          ).toStrictEqual(
-            withDelta(FIXTURE_ATOMS, {
-              [freeformLineKey("RATING")]: saved,
-            }),
-          );
+          ).toStrictEqual(withDelta(FIXTURE_ATOMS, { rate: saved }));
         } finally {
           file.dispose();
         }
       }
     });
 
-    it(`[${backend}] exact-atom contract: setRating then removeMP4Item(RATING) clears it`, async () => {
+    it(`[${backend}] exact-atom contract: setRating then removeMP4Item(rate) clears it`, async () => {
       const file = await openFixture(backend);
       try {
         file.setRating(0.8);
-        file.removeMP4Item("----:com.apple.iTunes:RATING");
+        file.removeMP4Item("rate");
         expect(
           file.getRatings(),
           `${backend}: getRatings still sees the removed rating`,
@@ -3722,11 +3717,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         expect(
           freeformAtomsOnDisk(file.getFileBuffer()),
           `${backend}: the stale ratings channel overrode the property write`,
-        ).toStrictEqual(
-          withDelta(FIXTURE_ATOMS, {
-            [freeformLineKey("RATING")]: "0.8",
-          }),
-        );
+        ).toStrictEqual(withDelta(FIXTURE_ATOMS, { rate: "80" }));
       } finally {
         file.dispose();
       }
@@ -4053,9 +4044,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
     try {
       file.setRating(0.8);
       expect(file.save(), "first save").toStrictEqual(true);
-      expect(file.getMP4Item("----:com.apple.iTunes:RATING")).toStrictEqual(
-        "0.8",
-      );
+      expect(file.getMP4Item("rate")).toStrictEqual("80");
       expect(file.save(), "second save").toStrictEqual(true);
       bytes = file.getFileBuffer();
     } finally {
@@ -4067,11 +4056,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       expect(
         freeformAtomsOnDisk(bytes),
         "the second save erased the rating",
-      ).toStrictEqual(
-        withDelta(FIXTURE_ATOMS, {
-          [freeformLineKey("RATING")]: "0.8",
-        }),
-      );
+      ).toStrictEqual(withDelta(FIXTURE_ATOMS, { rate: "80" }));
       expect(reopened.getRatings()[0]?.rating).toStrictEqual(0.8);
     } finally {
       reopened.dispose();
@@ -4849,13 +4834,13 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
         file.setRating(0.8);
         file.setMP4Item(`----:com.apple.iTunes:RATING`, "0.50");
       },
-      delta: { [RATING_LABEL]: "0.50" },
+      delta: { rate: "80", [RATING_LABEL]: "0.50" },
     },
     {
       name: "a rating write",
       seed: () => seededAlac(),
       edit: (file) => file.setRating(0.8),
-      delta: { [RATING_LABEL]: "0.8" },
+      delta: { rate: "80" },
     },
     {
       name: "a rating list write",
@@ -5017,6 +5002,8 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       (file) => file.setMP4Item("tvsn", "3"),
       (file) => file.setMP4Item("cpil", "1"),
       (file) => file.setRating(0.8),
+      (file) => file.removeMP4Item("rate"),
+      (file) => file.setMP4Item(`----:com.apple.iTunes:RATING`, "0.4"),
       (file) => file.removeMP4Item(`----:com.apple.iTunes:RATING`),
       (file) => file.setProperties({ barcode: ["P"] }),
       (file) => file.tag().setYear(1999),
@@ -5045,6 +5032,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       atom("EAN"),
       atom("LABEL", "com.foo"),
       `----:com.apple.iTunes:RATING`,
+      "rate",
       "©nam",
       "trkn",
       "tvsn",
@@ -5061,6 +5049,7 @@ describe("exact-atom contract (taglib-6ubi.19)", () => {
       freeformLineKey("replaygain_track_gain"),
       freeformLineKey("ALBUM ARTIST"),
       freeformLineKey("MusicBrainz Track Id"),
+      "rate",
       "©nam",
       "trkn",
       "tvsn",

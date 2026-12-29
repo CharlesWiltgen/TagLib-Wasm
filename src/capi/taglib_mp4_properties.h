@@ -30,7 +30,8 @@
  *   - a number is stored by the rules of the exact-atom API (make_exact_mp4_item).
  *     The factory reads it with String::toInt() and the atom cuts it to its width:
  *     a BPM of 70000 became 4464, "abc" and track "A1" became 0. An atom that
- *     cannot hold the new number stays as it is, and the edit is reported.
+ *     cannot hold the new number stays as it is, and the edit is reported;
+ *   - RATING is shown from 0 to 1, and stored in `rate` (taglib_rating_scales.h).
  *
  * A save drops a numeric gnre atom when the genre was edited (taglib_mp4_ilst.h).
  *
@@ -41,6 +42,7 @@
 
 #include "taglib_mp4_freeform.h"
 #include "taglib_mp4_items.h"
+#include "taglib_rating_scales.h"
 
 #include <mp4item.h>
 #include <mp4itemfactory.h>
@@ -230,18 +232,24 @@ struct PropertyItem {
 };
 
 /**
- * Whether TagLib writes \a atom for \a key, and reads it again: it leaves out a
- * freeform atom with a colon in its name (renderFreeForm), and garbles other letters
- * than those of ASCII.
+ * Whether TagLib writes \a atom for \a key, and reads it again: in the name of a freeform
+ * atom, it garbles other letters than those of ASCII.
  */
 inline bool is_writable_name(const TagLib::String& key, const TagLib::String& atom) {
-    return !atom.startsWith("----:") || (key.find(":") < 0 && key.isAscii());
+    return !atom.startsWith("----:") || key.isAscii();
 }
 
 inline PropertyItem property_item(const TagLib::String& key,
                                   const TagLib::StringList& values) {
     static const MP4ItemTypeProbe probe;
     PropertyItem out;
+    if (key == "RATING") {
+        out.atom = kMp4RatingAtom;
+        if (const auto rating = property_rating(values)) {
+            out.item = mp4_rating_item(*rating);
+        }
+        return out;
+    }
     if (key == kAdvisory) {
         out.atom = "rtng";
     } else {
@@ -315,7 +323,7 @@ inline void apply_mp4_delta(TagLib::MP4::Tag* tag,
 /**
  * Add what TagLib's MP4 properties() leaves out, the native rtng advisory byte, and
  * correct what it misreads: it takes an unsigned number above INT_MAX for a negative
- * one (mp4_item_string).
+ * one (mp4_item_string), and a rating in its own scale for one from 0 to 1.
  */
 inline void merge_mp4_reads(const TagLib::MP4::Tag* tag, TagLib::PropertyMap& props) {
     if (tag == nullptr) return;
@@ -327,6 +335,12 @@ inline void merge_mp4_reads(const TagLib::MP4::Tag* tag, TagLib::PropertyMap& pr
         if (props.contains(key)) {
             props[key] = TagLib::StringList(TagLib::String(mp4_item_value_string(item)));
         }
+    }
+    for (const char* atom : kMp4RatingAtoms) {
+        const auto rating = mp4_atom_rating(tag, atom);
+        if (!rating) continue;
+        props["RATING"] = TagLib::StringList(TagLib::String(format_rating(*rating)));
+        break;
     }
     if (tag->contains("rtng")) {
         props[mp4_properties_detail::kAdvisory] = TagLib::StringList(

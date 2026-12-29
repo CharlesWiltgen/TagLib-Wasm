@@ -956,6 +956,36 @@ describe("round-8 physical owner precedence", () => {
     { name: "FLAC", path: FIXTURE_PATH.flac },
     { name: "TrueAudio", path: "lib/taglib/tests/data/empty.tta" },
   ];
+  // TagLib strips white space from what it shows, but not in the file.
+  for (const comment30 of [
+    "Recorded live in Paris, 1999. ",
+    " BCDEFGHIJKLMNOPQRSTUVWXYZ0123",
+    "  (c) 1999 Some Label",
+  ]) {
+    for (const format of [
+      ...RENDERING_FORMATS,
+      { name: "MP3", path: FIXTURE_PATH.mp3 },
+    ]) {
+      it(`${format.name}: a title edit keeps the ID3v1.0 comment ${JSON.stringify(comment30)}`, async () => {
+        const seed = cat(
+          new Uint8Array(await readFile(format.path)),
+          id3v1Tag({ title: "V1Title", comment30, genre: 17 }),
+        );
+        for (const backend of BACKENDS) {
+          const tl = await TagLib.initialize({ forceWasmType: backend });
+          using file = await tl.open(seed.slice());
+          file.tag().setTitle("Edited");
+          expect(file.save(), backend).toBe(true);
+          expect(
+            new TextDecoder("latin1").decode(
+              id3v1AtEnd(file.getFileBuffer())?.subarray(97, 127),
+            ),
+            backend,
+          ).toBe(comment30.padEnd(30, "\0"));
+        }
+      });
+    }
+  }
   for (const format of RENDERING_FORMATS) {
     for (const options of [undefined, { id3v1: "keep" as const }]) {
       it(`${format.name}: a title edit keeps the 30-byte ID3v1.0 comment (save options ${JSON.stringify(options)})`, async () => {

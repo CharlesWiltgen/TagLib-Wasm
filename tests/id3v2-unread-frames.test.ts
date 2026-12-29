@@ -1547,6 +1547,17 @@ describe("an edit leaves the bytes of every other ID3v2.4 frame", () => {
       expect(genres).toStrictEqual([17, 17]);
     });
 
+    it(`[${backend}] for a TXXX without any text`, async () => {
+      const bodies = [[0], [3, 0], [3, 0, 0], [1, 0xff, 0xfe, 0, 0]];
+      const frames = bodies.map((body) =>
+        frame(4, "TXXX", Uint8Array.from(body)),
+      );
+      const source = await FILES.mp3(tag(4, 0, ...frames, album));
+      expect(others(framesIn(await saved(source, setAlbum)))).toStrictEqual(
+        frames.map(hex),
+      );
+    });
+
     it(`[${backend}] for any frames`, async () => {
       const ids =
         "TIT2 TPE1 TCON TXXX COMM USLT APIC PRIV GEOB WOAF UFID POPM TDRC TRCK CHAP CTOC TYER TDAT TIPL RVA2 SYLT ETCO XYZW";

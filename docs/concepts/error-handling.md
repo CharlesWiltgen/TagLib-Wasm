@@ -88,25 +88,26 @@ if (
 }
 ```
 
-| Slug                       | What prevents the save                                                                              |
-| -------------------------- | --------------------------------------------------------------------------------------------------- |
-| `encrypted-frame`          | An encrypted ID3v2 frame would have to be written anew. The message says how to keep it, if at all. |
-| `grouped-frame`            | The same, for a frame that belongs to a group of frames.                                            |
-| `unreadable-frame`         | The same, for a frame whose content cannot be read.                                                 |
-| `frames-too-large`         | The same, where the compressed frames of the file unpack to more than 64 MB.                        |
-| `obsolete-frame`           | The same, for an ID3v2.2 frame without a newer name.                                                |
-| `id3v1-conflict`           | `id3v1: "remove"` would put a value of ID3v1 in the place of such a frame.                          |
-| `id3v2-tag-too-large`      | The ID3v2 tag would take more than 256 MB.                                                          |
-| `unclear-ape-tag`          | Where the APEv2 tag starts cannot be determined.                                                    |
-| `too-many-fields`          | The Vorbis comment has more than 50,000 fields and values.                                          |
-| `flac-block-too-large`     | A picture or the text of a FLAC file would take more than 16 MB.                                    |
-| `unreadable-speex-comment` | The comment of a Speex file cannot be found.                                                        |
-| `unreadable-mp4-parts`     | An MP4 file has tracks or tags that cannot be read.                                                 |
-| `unreadable-chunks`        | The first chunk of a WAV or AIFF file cannot be read.                                               |
-| `interleaved-streams`      | A part of another stream of an Ogg file, such as a video, stands inside the text or a picture.      |
-| `audio-too-large`          | A WAV or AIFF file has more than 4 GB of audio and does not state its size.                         |
-| `wrong-size`               | A damaged file states a size or position that takes in other parts of it, such as the audio.        |
-| `content-not-made`         | The new content of a file that was opened in part could not be made. `cause` has the error.         |
+| Slug                       | What prevents the save                                                                                                  |
+| -------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `encrypted-frame`          | An encrypted ID3v2 frame would have to be written anew. The message says how to keep it, if at all.                     |
+| `grouped-frame`            | The same, for a frame that belongs to a group of frames.                                                                |
+| `unreadable-frame`         | The same, for a frame whose content cannot be read.                                                                     |
+| `frames-too-large`         | The same, where the compressed frames of the file unpack to more than 64 MB.                                            |
+| `obsolete-frame`           | The same, for an ID3v2.2 frame without a newer name.                                                                    |
+| `id3v1-conflict`           | `id3v1: "remove"` would put a value of ID3v1 in the place of such a frame.                                              |
+| `id3v2-tag-too-large`      | The ID3v2 tag would take more than 256 MB.                                                                              |
+| `unclear-ape-tag`          | Where the APEv2 tag starts cannot be determined.                                                                        |
+| `too-many-fields`          | The Vorbis comment has more than 50,000 fields and values, or a Matroska file more than can be read in one of its size. |
+| `too-many-values`          | An ID3v2 frame would have more values than TagLib reads, which is 1,024 for short ones.                                 |
+| `flac-block-too-large`     | A picture or the text of a FLAC file would take more than 16 MB.                                                        |
+| `unreadable-speex-comment` | The comment of a Speex file cannot be found.                                                                            |
+| `unreadable-mp4-parts`     | An MP4 file has tracks or tags that cannot be read.                                                                     |
+| `unreadable-chunks`        | The first chunk of a WAV or AIFF file cannot be read.                                                                   |
+| `interleaved-streams`      | A part of another stream of an Ogg file, such as a video, stands inside the text or a picture.                          |
+| `audio-too-large`          | A WAV or AIFF file has more than 4 GB of audio and does not state its size.                                             |
+| `wrong-size`               | A damaged file states a size or position that takes in other parts of it, such as the audio.                            |
+| `content-not-made`         | The new content of a file that was opened in part could not be made. `cause` has the error.                             |
 
 ### `handle`: open the file again
 

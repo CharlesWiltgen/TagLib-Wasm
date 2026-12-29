@@ -52,6 +52,32 @@ for (const backend of ["wasi", "emscripten"] as const) {
     return Buffer.from(file.getFileBuffer());
   };
 
+  // TagLib 2.3.3 reads the length from the last page, and none if that is cut off.
+  it(`[${backend}] an Ogg file that is cut off has the length of what is there`, async () => {
+    const tl = await TagLib.initialize({ forceWasmType: backend });
+    for (const path of [
+      "ogg/kiss-snippet.ogg",
+      "opus/kiss-snippet.opus",
+      "speex/kiss-snippet.spx",
+    ]) {
+      const whole = readFileSync(`tests/test-files/${path}`);
+      const last = whole.lastIndexOf("OggS");
+      const lengthOf = async (bytes: Buffer) => {
+        using file = await tl.open(new Uint8Array(bytes));
+        return file.audioProperties()!.durationMs;
+      };
+      const wanted = await lengthOf(whole.subarray(0, last));
+      expect(wanted, path).toBeGreaterThan(0);
+      expect(
+        [
+          await lengthOf(whole.subarray(0, -1)),
+          await lengthOf(whole.subarray(0, last + 10)),
+        ],
+        path,
+      ).toStrictEqual([wanted, wanted]);
+    }
+  });
+
   describe(`[${backend}] an Ogg file with a second stream`, () => {
     it.each(
       Object.entries(SOURCES).flatMap(([format, packets]) => [

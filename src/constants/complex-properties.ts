@@ -31,7 +31,7 @@ import type { OpenList } from "../types/open-list.ts";
  * Format mappings:
  * - ID3v2 (MP3): POPM frame (0-255 scale, normalized)
  * - Vorbis (FLAC/OGG): RATING field
- * - MP4: Freeform ----:com.apple.iTunes:RATING atom
+ * - MP4: `rate` atom (0-100 scale, normalized)
  */
 export interface Rating {
   /** Normalized rating 0.0-1.0 (0 = unrated, 1.0 = highest) */

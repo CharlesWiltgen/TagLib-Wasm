@@ -332,8 +332,8 @@ int run(const std::string& data) {
         TagLib::PropertyMap edit;
         edit["ARTIST"] = TagLib::StringList("Ann").append("Bob");
         tag.setProperties(edit);
-        check(tag.artist() == "Ann Bob" && tag.attributeListMap().isEmpty(),
-              "joins several ASF artists into one text",
+        check(tag.artist() == "Ann" && tag.attributeListMap().isEmpty(),
+              "stores only the first of several ASF artists",
               "kContentFields in src/capi/taglib_asf_properties.h");
     }
     {
@@ -346,13 +346,13 @@ int run(const std::string& data) {
     {
         TagLib::ASF::Tag tag;
         TagLib::PropertyMap map;
-        map["ISVBR"] = TagLib::StringList("TRUE");
+        map["ISVBR"] = TagLib::StringList("no");
         tag.setProperties(map);
         const auto& attributes = tag.attributeListMap();
         const auto it = attributes.find("IsVBR");
         check(it != attributes.end() && !it->second.isEmpty() &&
-                  it->second.front().toBool() == 0,
-              "stores an ASF boolean written as \"TRUE\" as false",
+                  it->second.front().toBool(),
+              "stores an ASF boolean written as \"no\" as true",
               "bool_value in src/capi/taglib_asf_properties.h");
     }
     return failures == 0 ? 0 : 1;

@@ -187,6 +187,45 @@ describe("an MP4 with parts that TagLib cannot find", () => {
       file.dispose();
     });
 
+    // A part without a size goes up to the end of its parent, and takes in the positions.
+    it(`[${backend}] is refused when a part without a size hides the positions`, async () => {
+      const source = await withMoov(({ name, data }) => {
+        const part = Buffer.from(data);
+        if (name === "trak") part.writeUInt32BE(0, part.indexOf("dinf") - 4);
+        return part;
+      });
+      using file = await open(source);
+      file.setProperty("title", "New".repeat(1000));
+      expect(() => file.save()).toThrow(/^unreadable-mp4-parts: /);
+      expect(Buffer.from(file.getFileBuffer()).equals(source)).toBe(true);
+    });
+
+    it(`[${backend}] is saved when a last part without a size hides nothing`, async () => {
+      const last = atom("free", Buffer.alloc(20));
+      last.writeUInt32BE(0, 0);
+      const source = await withMoov(({ name, data }) =>
+        name === "udta" ? Buffer.concat([data, last]) : data,
+      );
+      using file = await open(source);
+      file.setProperty("title", "New".repeat(1000));
+      expect(file.save()).toBe(true);
+      const saved = Buffer.from(file.getFileBuffer());
+      expect(chunkStarts(saved).equals(chunkStarts(Buffer.from(source)))).toBe(
+        true,
+      );
+    });
+
+    it(`[${backend}] is saved when its moov has nothing but zeros`, async () => {
+      const source = await readFile(
+        join(import.meta.dirname, "test-files/mp4/synth-multi-mdat.mp4"),
+      );
+      using file = await open(source);
+      file.setProperty("title", "New");
+      expect(file.save()).toBe(true);
+      using again = await open(file.getFileBuffer());
+      expect(again.getProperty("title")).toStrictEqual(["New"]);
+    });
+
     it(`[${backend}] is saved when the zeros hide nothing that matters`, async () => {
       const sources = [
         await onlyPaddingHidden(),

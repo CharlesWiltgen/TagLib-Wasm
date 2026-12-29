@@ -6,12 +6,17 @@
  * renumbers the pages behind them, of whatever stream, up to the first that ends one. So
  * a save is refused where it would write over another stream, and the numbers are put
  * right behind it (taglib_live_save.h).
+ *
+ * TagLib takes the length of the audio from the last page, and since 2.3.3 from none where
+ * that page is cut off, as in a download that broke off. ogg_readings hides such a page while
+ * TagLib opens the file, so that it takes the last whole one.
  */
 #pragma once
 
 #include "taglib_flac_save.h"
 
 #include <oggfile.h>
+#include <oggpageheader.h>
 #include <tbytevector.h>
 #include <tfile.h>
 #include <vorbisfile.h>
@@ -108,6 +113,23 @@ inline void renumber(TagLib::File* file, const Page& page, unsigned int number) 
 }
 
 }  // namespace ogg_streams_detail
+
+/** No name for what follows the last whole page of \a file, if it is an Ogg file. */
+inline std::vector<LiveStream::Reading> ogg_readings(TagLib::File* file) {
+    auto* ogg = dynamic_cast<TagLib::Ogg::File*>(file);
+    if (ogg == nullptr) return {};
+    constexpr const char* kPage = "OggS";
+    // Audio can hold the name too.
+    constexpr size_t kMost = 16;
+    std::vector<LiveStream::Reading> readings;
+    TagLib::offset_t at = ogg->rfind(kPage);
+    while (at > 0 && readings.size() < kMost) {
+        if (TagLib::Ogg::PageHeader(ogg, at).isValid()) return readings;
+        readings.push_back({at, TagLib::ByteVector(4, '\0')});
+        at = ogg->rfind(kPage, at - 1);
+    }
+    return {};
+}
 
 /** What a save has to know of an Ogg file with several streams. */
 struct OggStreams {

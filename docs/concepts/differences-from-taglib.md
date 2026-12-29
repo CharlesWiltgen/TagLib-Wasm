@@ -93,16 +93,19 @@ other parts of the file, the save throws `SAVE_REFUSED` and leaves the file as i
   inside its stated size, MPEG or AAC frames, the start of another audio file or the first
   part of another ID3v2 tag are found.
 - FLAC: a FLAC frame with a correct checksum is inside the last metadata block, and the first
-  one is not behind it. Or neither a frame nor a tag is behind it. Or a comment block holds
+  one is not behind it. Or something else than a frame is behind it. Or a comment block holds
   something else than text, or a picture block or RIFF chunk holds text or other blocks. A
   save would delete what is hidden that way. Padding that is not all zeros is kept.
 - WMA: the header does not end where the audio begins.
-- MP4: the tags or a free part beside them end behind the part around them, or the `moov`
-  takes in audio.
+- MP4: the `moov` takes in audio.
 - Matroska: tags, chapters, attachments or an index hold another main part of the file.
-- DSF: the tag stands in front of the end of the audio.
 - Speex: there are other bytes between the first two pages, so TagLib does not find the comment.
   It then stored nothing.
+
+TagLib 2.3.3 does not open some of these files at all: an MP4 in which a part is longer than the
+one that holds it or has a few bytes behind its last part, a DSF whose tag stands inside the audio, a DSF whose audio states more than the file
+has, and a WMA whose header states 0 bytes or that has two content descriptions.
+`open()` throws `INVALID_FORMAT`.
 
 A file whose tag does not show that it is wrong is saved, for example one with unknown bytes
 between the tag and the first MPEG frame.
@@ -356,7 +359,7 @@ an artist on a MOD file, a key that APEv2 or a Vorbis comment does not allow, th
 of two titles on a MOD file.
 
 It returns nothing for a value that it stores as another one: `Größe` on an MP4 file
-gets a garbled name, `COMMENT:foo` there is never written, and Japanese letters in a MOD
+gets a garbled name, and Japanese letters in a MOD
 title or in the web addresses of ID3v2 become others. MOD, S3M, IT and XM files have fields
 of a fixed length: a title over 20 to 27 characters and a long line of a comment are cut, and
 only XM stores `TRACKERNAME`.
@@ -366,6 +369,35 @@ full. When none can hold any of the new value, the old one stays; otherwise as m
 written as fits, such as the first of two titles. With `{ strict: true }` it throws `PROPERTY_NOT_STORED` before it writes anything.
 
 **Tests.** `tests/not-stored.test.ts`.
+
+### More than 1,024 values in one field: a save stores what nobody can read
+
+**TagLib.** Reads an ID3v2 text frame or an APEv2 item with too many values as empty. The limit
+is 1,024, or one value for each 32 bytes of the text where that is more, and at most 50,000. A
+save writes any number of them and reports success.
+
+**TagLib-Wasm.** Reports such a field as not stored. Where a save would put too many credits into
+one ID3v2 frame, it throws `SAVE_REFUSED` (`too-many-values`) and changes nothing. A field that has
+too many already keeps its bytes until you edit that field.
+
+**Tests.** `tests/thin2-property-parity.test.ts` ("an ID3v2 or APE field takes as many values as
+TagLib reads") and `tests/live-edit-model.test.ts` ("a field with more values than TagLib reads").
+
+### Ratings: the same number means something else in each format
+
+**TagLib.** The property `RATING` is the number that the file stores, on the scale of its format.
+Four stars are `80` in an M4A file and `75` in a WMA file, and `0.8` on a WMA file is saved
+as 0, no rating. A WMA rating stored as `POPULARIMETER` has a third scale, and TagLib shows
+neither its email address nor its play counter.
+
+**TagLib-Wasm.** In M4A and WMA, shows and takes a rating from 0 to 1, as `getRating()` does, and
+stores it on the scale of the format: four stars are `0.8`. There a number above 1 is a
+percentage, and text that is no number from 0 to 100 is returned in `notStored`. In all other
+formats the property is a text without a scale, shown and stored as it is; `setRating()` takes 0 to 1
+in each. A WMA's `POPULARIMETER` is shown too. It keeps its email address and counter when the rating
+changes, and goes when the rating is removed.
+
+**Tests.** `tests/rating-api.test.ts` ("a rating of an M4A or WMA file").
 
 ### Copying properties brings what a file says about its own audio
 
@@ -735,14 +767,17 @@ an edit to an unrelated field such as the title:
 
 - TagLib always writes the ID3v1.1 layout: a 28-byte comment followed by a
   track byte. An ID3v1.0 tag's comment can use all 30 bytes, and its last two
-  bytes were cut off.
+  bytes were cut off. TagLib 2.3.3 also strips white space at its start, from any ID3v1.0 comment.
 - TagLib writes the footer only when the tag reads as non-empty, and deletes
   it otherwise. A footer whose only value is one TagLib reads as missing, such
   as genre byte `250` or the year `????`, was deleted.
 
+A character that is not in Latin-1 becomes a question mark in ID3v1 since TagLib 2.3.3. Up to
+2.3.2 such a field was left empty. TagLib-Wasm leaves this as it is: the main tag has the whole text.
+
 **TagLib-Wasm.** After TagLib saves, TagLib-Wasm checks the footer:
 
-- A 30-byte comment is written back in full when neither the comment nor the
+- An ID3v1.0 comment is written back in full when neither the comment nor the
   track number was changed. Setting either one writes TagLib's ID3v1.1 layout,
   as before, and comment bytes 29 and 30 that are only spaces count as
   padding. While such a comment is kept, ID3v1's track is not filled in from
@@ -872,6 +907,21 @@ shown.
 **Tests.** `tests/mp4-untouched-atoms.test.ts` and
 `tests/mp4-genre-precedence.test.ts`.
 
+### MP4: QuickTime's form of tags has room for 12 fields
+
+**TagLib.** Some M4A files have a list of names and a list of values for them, as ffmpeg writes with
+`-movflags use_metadata_tags`. TagLib 2.3.3 reads and writes 12 text fields there, such as the title
+and the artist. It skips an edit to any other field, and the save reports success. TagLib up to 2.3.2
+wrote ordinary MP4 tags into the same list. TagLib 2.3.3 does not read those.
+
+**TagLib-Wasm.** Reads both, and an ordinary tag counts first, as it is newer. A save writes the 12
+fields in QuickTime's form, and all others, such as a track number, a rating or a picture, as
+ordinary tags behind them. Other programs, such as ffmpeg, read both. Names that TagLib does not know
+keep their values and are not shown, for example ffmpeg's `track` and `date`. A date that you set
+stands beside ffmpeg's under Apple's name for it, `creationdate`, and ffprobe shows both.
+
+**Tests.** `tests/mp4-keyed-metadata.test.ts`.
+
 ### MP4: a number that does not fit is stored as another number
 
 **TagLib.** Some MP4 fields are numbers of a fixed size, such as the BPM, the track
@@ -890,12 +940,12 @@ a decimal is stored: 128.5 as 128. `setMP4Item()` has the same limits and throws
 
 **TagLib.** Some MP4 files, often made for streaming, are a row of fragments. Each can
 state where its audio starts, counted from the beginning of the file. A new or longer
-tag moves them all, and TagLib 2.3.2 corrects that in the first fragment only. Players then
+tag moves them all, and TagLib up to 2.3.2 corrects that in the first fragment only. Players then
 read the audio of every other one from the wrong place. The save reports success. The
 index that players use to skip to a point in time is not corrected either.
 
-**TagLib-Wasm.** Built with TagLib's own fix for the fragments (#1510), and corrects the index
-itself: after a save, every such position moves by as much as the part of the
+**TagLib-Wasm.** Built with the code of the coming TagLib 2.3.3, which corrects the fragments, and
+corrects the index itself: after a save, every such position moves by as much as the part of the
 file that it lies in. Ordinary M4A files have no fragments and were not affected.
 
 **Tests.** `tests/mp4-fragments.test.ts` reads the audio from where the file says that it
@@ -903,14 +953,14 @@ is, as a player does.
 
 ### MP4: QuickTime user data hides tracks, and a save breaks their audio
 
-**TagLib.** The user data of a track can end in four zeros, as QuickTime writes it. TagLib
+**TagLib.** The user data of a track can end in four zeros, as QuickTime writes it. TagLib up to
 2.3.2 takes them for an atom up to the end of the file and sees neither the tracks nor the
 tag behind it. Such a file usually shows no tags. When a save moves the audio, the positions of
 the hidden tracks are not corrected: their audio is lost, and the save reports success. The
 same happens to an old QuickTime file whose `moov` atom is compressed (`cmov`).
 
-**TagLib-Wasm.** Built with TagLib's own fix for the zeros (#1511), which TagLib 2.3.2 does
-not have yet, so the tags are shown and a save keeps the audio. A file with a compressed `moov`
+**TagLib-Wasm.** Built with the code of the coming TagLib 2.3.3, which reads past the zeros,
+so the tags are shown and a save keeps the audio. A file with a compressed `moov`
 still shows no tags. A save that would change it throws `SAVE_REFUSED` and writes nothing, and
 `clearTags()` returns it as it is.
 
@@ -964,6 +1014,15 @@ FLAC in Ogg. A save that would delete a page of another stream throws `SAVE_REFU
 the slug `interleaved-streams`, and writes nothing.
 
 **Tests.** `tests/ogg-streams.test.ts`.
+
+### Ogg: a file that is cut off has no length
+
+**TagLib.** TagLib 2.3.3 reads the length of an Ogg file from its last page. Where that page is cut
+off, as in a download that broke off, the duration is 0.
+
+**TagLib-Wasm.** The length is that of the last whole page, in Ogg Vorbis, Opus and Speex.
+
+**Tests.** `tests/ogg-streams.test.ts` ("an Ogg file that is cut off").
 
 ### FLAC: an edit deletes the metadata blocks that TagLib does not read
 
@@ -1053,7 +1112,7 @@ re-adding every attribute it translates. Changing one field that way:
 - could not store a custom attribute (`X-CUSTOM-TAG`), because keys outside
   TagLib's table are ignored;
 - did not report such attributes on read;
-- stored a boolean written as `"TRUE"` as false.
+- stores a boolean written as `"no"` as true.
 
 **TagLib-Wasm.** A property write changes only the attributes of the fields
 it names, in the form TagLib uses for each. A key outside TagLib's table is
@@ -1065,11 +1124,11 @@ the field is updated too: an attribute named after the property (a raw
 **Tests.** `tests/asf-unknown-attributes.test.ts` and
 `tests/asf-physical-records.test.ts`.
 
-### WMA: several artists become one, and a long comment breaks the file
+### WMA: only the first of several artists is saved, and a long comment breaks the file
 
 **TagLib.** Title, artist, comment and copyright have one place each in a WMA file.
-TagLib joins a list there with spaces: the artists `Ann` and `Bob` were saved as
-`Ann Bob`. The length of the text has 16 bits, so with 32767 characters or more the
+TagLib stores the first value of a list there and drops the others: of the artists `Ann` and
+`Bob`, only `Ann` was saved. The length of the text has 16 bits, so with 32767 characters or more the
 file could no longer be opened. Further artists that another program had stored, and the
 second copy of the artist that ffmpeg writes, were not taken for artists: an edit left
 the old name behind.
@@ -1143,22 +1202,37 @@ chunks and the audio that they could not find before.
 
 **Tests.** `tests/riff-sizes.test.ts`.
 
-### WAV: an edit deletes INFO text that is not UTF-8
+### WAV: a save changes or deletes INFO text
 
-**TagLib.** A WAV can have its text in an `INFO` list. TagLib reads it as UTF-8 only, but many
-Windows programs write Latin-1: the artist `Björk` was not shown. TagLib keeps one value for each
-name, stops at a field that states a wrong size, loses the fields behind one without its padding
+**TagLib.** A WAV can have its text in an `INFO` list, and a `CSET` chunk that says which
+characters it is in. Without it, TagLib 2.3.3 reads the text as Latin-1, though
+many programs write UTF-8. A save writes all text as UTF-8 and adds a `CSET` chunk, also when
+nothing was edited. TagLib keeps one value for each name, stops at a field that states a wrong size, loses the fields behind one without its padding
 byte, and reads only the first of several lists. A save replaces all lists with what was read, so
 an edit of the title deleted everything else.
 
-**TagLib-Wasm.** Text that is not UTF-8 is read as Latin-1. Of two values for one name, the last
+**TagLib-Wasm.** Text is read by the `CSET` chunk. Without one, it is read as UTF-8, or as Latin-1
+if it is not that. An edit of the text adds a `CSET` chunk for UTF-8 where all text is that; any
+other save leaves the chunk as it was. Text in the characters that a `CSET` chunk names is written
+as UTF-8 with the first edit of the text. Of two values for one name, the last
 is shown, as with TagLib, and a second list fills in what the first lacks. A field that an edit
 does not concern keeps its bytes, also one that cannot be read. An edited field is written once,
 as UTF-8. All fields end up in one list, except those behind a field with a wrong size: each such
 rest gets a list of its own from the second one on. `clearTags()` removes the fields that TagLib
 has a property for, and what cannot be read. Fields of other programs, such as `IKEY`, stay.
 
-**Tests.** `tests/wav-info.test.ts`.
+**Tests.** `tests/wav-info.test.ts` and `tests/riff-repeated-chunks.test.ts` ("the character set of
+a WAV").
+
+### AIFF: a save cuts old text chunks
+
+**TagLib.** Old AIFF files can have a title, an author, a copyright and notes in chunks of their own.
+TagLib 2.3.3 writes them anew with every save, each only up to a NUL. Where the first of several notes
+is empty, it deletes all of them.
+
+**TagLib-Wasm.** These chunks keep their bytes. No property shows them.
+
+**Tests.** `tests/riff-repeated-chunks.test.ts` ("the text chunks of an AIFF").
 
 ### WAV and AIFF: an edit deletes a second tag or block of broadcast data
 
@@ -1186,28 +1260,42 @@ title "Kiss me" became "Kx", three zero bytes and "me". A chunk whose name has a
 ASCII text, such as a NUL, ends the chunks for TagLib. Where it is the first one, a save writes
 nothing and reports success.
 
+TagLib 2.3.3 also ends the chunks at one that states more than the file has, unless it is the
+audio. A tag there is not shown, and an edit writes a new one without the old fields.
+
 **TagLib-Wasm.** Only what is whole counts as a chunk, and an ID3v1 tag never does. A new tag goes
 behind the last chunk, and all that is behind it stays as it was. A last chunk that lacks up to 8
-bytes counts too, and a save corrects its size. In front of the audio, a chunk with such a name
-counts as any other. Where no chunk can be read at all, a save throws `SAVE_REFUSED` and changes
+bytes counts too, and so does a tag that lacks more. A save corrects their size. In front of the
+audio, a chunk with such a name counts as any other. Where no chunk can be read at all, a save throws `SAVE_REFUSED` and changes
 nothing.
 
 **Tests.** `tests/riff-sizes.test.ts` ("what is no chunk to TagLib").
 
 ## Matroska
 
+### Matroska: a small file with many fields loses them all
+
+**TagLib.** TagLib 2.3.3 reads at most 1,024 elements in a Matroska file, or one for each 32 bytes
+of the file where that is more. A field takes five, so a file under 32 KB has room for about 200
+fields. A file with more reads as one without tags or does not open, and a save reports success.
+
+**TagLib-Wasm.** A save that would write more than can be read throws `SAVE_REFUSED` with the slug
+`too-many-fields` and changes nothing. So does a save of a file that already has more.
+
+**Tests.** `tests/thin2-property-parity.test.ts` ("a save fails that would leave a Matroska file
+without tags").
+
 ### Matroska: an edit that leaves a tag 127 bytes long hides the next one
 
-**TagLib.** In TagLib 2.3.2, a Matroska element whose size is exactly 127 bytes (or
+**TagLib.** In TagLib up to 2.3.2, a Matroska element whose size is exactly 127 bytes (or
 16,383, and so on) gets a size field with every bit set. The format reserves that
 value for "unknown size", so a reader takes the elements that follow into this one.
 After an edit that leaves the track's tag at that size, the album's tag behind it is
 read as part of the track's: the album is no longer shown, though it is still in the
 file. The save reports success.
 
-**TagLib-Wasm.** Built with TagLib's own fix (TagLib commit ab3526af, #1469), which
-writes such a size in one more byte. That fix is in no TagLib release yet, so TagLib-Wasm
-uses TagLib 2.3.2 with this commit added, until the next release includes it.
+**TagLib-Wasm.** Built with the code of the coming TagLib 2.3.3, which writes such a size
+in one more byte.
 
 **Tests.** `tests/live-edit-model.test.ts` ("a Matroska tag of 127 bytes keeps the one
 after it").

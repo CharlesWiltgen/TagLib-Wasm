@@ -2,8 +2,8 @@
 
 TagLib-Wasm provides one API for reading and writing track ratings, normalized to
 a 0.0-1.0 scale: MP3, WAV, AIFF, TrueAudio, DSF and DSDIFF (ID3v2 POPM) and
-FLAC/OGG (Vorbis `RATING`) convert losslessly at the five star values, while MP4/M4A support varies by player and
-tagger — see [Format-Specific Notes](#format-specific-notes).
+FLAC/OGG (Vorbis `RATING`) and MP4/M4A (`rate`) convert losslessly at the five star
+values. See [Format-Specific Notes](#format-specific-notes).
 
 ## Quick Start
 
@@ -47,7 +47,7 @@ This normalized representation allows consistent handling across formats that us
 | ---------------------------------------------- | ---------------- | ------------ |
 | MP3, WAV, AIFF, TrueAudio, DSF, DSDIFF (ID3v2) | POPM frame       | 0-255 (POPM) |
 | FLAC/OGG (Vorbis)                              | RATING comment   | 0.0-1.0      |
-| MP4/M4A                                        | Custom atom      | Varies       |
+| MP4/M4A                                        | `rate` atom      | 0-100        |
 
 TagLib-Wasm automatically converts between these formats.
 
@@ -97,9 +97,9 @@ Ratings are stored without an artificial entry-count or email-length cap (format
 with a single rating slot keep the first entry). A negative counter is rejected
 before the file's ratings are changed.
 
-In a format without ratings (APE, WMA, Matroska, MPC, Ogg FLAC, Speex, WavPack, Shorten and
+In a format without ratings here (APE, WMA, Matroska, MPC, Ogg FLAC, Speex, WavPack, Shorten and
 modules), `setRating()` and `setRatings()` throw `UNSUPPORTED_OPERATION`. An empty list is
-accepted everywhere.
+accepted everywhere. A WMA has its rating in the property `RATING` alone.
 
 ## RatingUtils API Reference
 
@@ -245,8 +245,19 @@ for (let i = 0; i < files.length; i++) {
 
 ### MP4/M4A
 
-- Rating support varies by player/tagger
-- Some use custom atoms, others use iTunes-style metadata
+- Rating stored in the `rate` atom as a whole number from 0 to 100, as TagLib and Mp3tag do.
+  `getMP4Item("rate")` returns that number
+- `getRating()` and the property `RATING` both show it from 0.0 to 1.0
+- Apple defines no field for star ratings in M4A files: its `rtng` states whether the content is
+  explicit
+- TagLib-Wasm up to 3.0.3 stored the rating in a field of its own,
+  `----:com.apple.iTunes:RATING`. It is still read, and moves to `rate` when the rating is changed
+
+### WMA
+
+- `getRating()` and `setRating()` don't support WMA; the property `RATING` does, from 0.0 to 1.0
+- Stored in `WM/SharedUserRating`, on the scale of Windows: 1, 25, 50, 75 and 99 for one to five
+  stars
 
 ## Next Steps
 

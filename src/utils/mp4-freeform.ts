@@ -91,7 +91,7 @@ function validateAtomPart(label: string, value: string): void {
 /**
  * Parse a full `----:mean:name` key with the typed freeform-list grammar:
  * both parts non-empty and neither containing `:`. Returns undefined when the
- * shape is invalid (TagLib would reject the atom at render).
+ * shape is invalid. TagLib writes a name with a `:`, but this API has no form for it yet.
  */
 export function parseFreeformAtomKey(
   key: string,

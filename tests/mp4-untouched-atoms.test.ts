@@ -5,7 +5,7 @@
  */
 
 import { describe, expect, it } from "vite-plus/test";
-import { cpuTime, expectThrows } from "./_assert-helpers.ts";
+import { cpuTime } from "./_assert-helpers.ts";
 import { readFile } from "node:fs/promises";
 import * as fc from "fast-check";
 import { type AudioFile, TagLib } from "../src/taglib.ts";
@@ -201,7 +201,7 @@ describe("an edit leaves the bytes of every other M4A atom", () => {
         "no size, at the end of the file": withAtoms(file, [title, open]),
         "no size": withAtoms(longer, [title, open]),
       };
-      for (const n of [1, 4, 8, 12]) {
+      for (const n of [8, 12]) {
         const zeros = new Uint8Array(n);
         sources[`${n} zeros`] = withAtoms(longer, [title, artist, zeros]);
       }
@@ -215,34 +215,31 @@ describe("an edit leaves the bytes of every other M4A atom", () => {
       }
     });
 
-    it(`[${backend}] in a list that states too small a size`, async () => {
-      const list = [
-        text("\xa9nam", "Title"),
-        text("\xa9ART", "The whole artist name"),
-      ];
-      const padded = insertAtEnd(
-        await base(),
-        "meta",
-        atom("free", new Uint8Array(200)),
+    // Such an atom reaches past the list, or is too short to be one (#1508 in TagLib).
+    it(`[${backend}] and a list of a wrong size is not opened`, async () => {
+      const list = [text("\xa9nam", "Title"), text("\xa9ART", "Artist")];
+      const short = withAtoms(await base(), list);
+      const { start, end } = pathToList(short).at(-1)!;
+      short.set(u32(end - start - 12), start);
+      const zeros = [1, 4].map(async (n) =>
+        withAtoms(await base(), [...list, new Uint8Array(n)]),
       );
-      const source = withAtoms(padded, list);
-      const { start, end } = pathToList(source).at(-1)!;
-      source.set(u32(end - start - 12), start);
-      const out = await saved(source, (f) => f.setProperty("title", "New"));
-      expect(atomsIn(out).map(hex)).toStrictEqual(
-        [list[1], text("\xa9nam", "New")].map(hex),
-      );
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const source of [short, ...(await Promise.all(zeros))]) {
+        await expect(tl.open(source)).rejects.toMatchObject({
+          code: "INVALID_FORMAT",
+        });
+      }
     });
 
-    it(`[${backend}] and a file TagLib damages does no harm to the next`, async () => {
-      // TagLib puts a new udta inside the 64-bit size of a moov.
+    it(`[${backend}] and a list goes into a moov with a 64-bit size`, async () => {
       const good = await base();
       const [moov, udta] = pathToList(good);
       const rest = cat(
         good.subarray(moov.start + 8, udta.start),
         good.subarray(udta.end),
       );
-      const broken = cat(
+      const wide = cat(
         good.subarray(0, moov.start),
         u32(1),
         latin1("moov"),
@@ -250,14 +247,11 @@ describe("an edit leaves the bytes of every other M4A atom", () => {
         u32(rest.length + 16),
         rest,
       );
+      const out = await saved(wide);
       const tl = await TagLib.initialize({ forceWasmType: backend });
-      for (let i = 0; i < 150; i++) {
-        const file = await tl.open(broken.slice());
-        file.setProperty("title", "New");
-        expectThrows(() => file.save(), "SAVE_FAILED");
-        file.dispose();
-      }
-      expect(atomsIn(await saved(good)).length).toBeGreaterThan(0);
+      using file = await tl.open(out);
+      expect(file.getProperty("composer")).toStrictEqual(["New"]);
+      expect(Buffer.from(out).includes(Buffer.from(rest))).toBe(true);
     });
 
     it(`[${backend}] beside stems, which follow the list`, async () => {

@@ -13,7 +13,9 @@
  * atom rightly states 0, "up to the end of the file": TagLib adds what the tag grew by to
  * that 0 (mp4tag.cpp, updateParents()), and the atom then ends too early.
  *
- * Not checked here: APEv2 (taglib_ape_tag.h), WAV and AIFF (taglib_riff_sizes.h).
+ * Not checked here: APEv2 (taglib_ape_tag.h), WAV and AIFF (taglib_riff_sizes.h), and what
+ * TagLib does not open at all: a DSF whose tag stands in the audio (#1507), and an MP4 atom
+ * that is longer than the one that holds it (#1508).
  *
  * DELETE a format here when its cases in tests/tag-bounds.test.ts pass without it.
  */
@@ -25,10 +27,13 @@
 #include "taglib_id3v2_layout.h"
 
 #include <asffile.h>
-#include <dsffile.h>
 #include <flacfile.h>
 #include <id3v2header.h>
+#include <matroskaattachedfile.h>
+#include <matroskaattachments.h>
 #include <matroskafile.h>
+#include <matroskasimpletag.h>
+#include <matroskatag.h>
 #include <mp4atom.h>
 #include <mp4file.h>
 #include <mpegfile.h>
@@ -40,6 +45,8 @@
 #include <algorithm>
 #include <array>
 #include <optional>
+#include <set>
+#include <vector>
 
 namespace taglib_wasm {
 
@@ -210,11 +217,9 @@ inline bool flac_block_takes_audio(TagLib::File* file) {
     }
     const FlacBlock& last = blocks.back();
     const ByteVector bytes = read_at(file, last.at, last.length + kFlacFrameHeader);
-    // The audio starts elsewhere where no frame starts, not even a damaged one. A FLAC without
-    // audio can have a tag there.
+    // The audio starts elsewhere where no frame starts, not even a damaged one.
     const ByteVector behind = bytes.mid(last.length);
-    if (behind.size() >= 2 && !behind.startsWith("TAG") && !behind.startsWith("APETAGEX") &&
-        (behind[0] != '\xFF' || (behind[1] & 0xFE) != 0xF8)) {
+    if (behind.size() >= 2 && (behind[0] != '\xFF' || (behind[1] & 0xFE) != 0xF8)) {
         return true;
     }
     // Bytes of an image can look like a frame.
@@ -243,33 +248,6 @@ inline bool asf_header_out_of_bounds(TagLib::File* file) {
         if (head.startsWith(dataObject)) return stated != at;
         const auto size = head.toLongLong(16U, false);
         if (size < kObject || size > file->length() - at) return false;
-        at += size;
-    }
-    return false;
-}
-
-/**
- * The tag of a DSF file has to be behind the audio. It is where one stands already, or at
- * the end of the file; anywhere else the size of the audio decides.
- */
-inline bool dsf_tag_out_of_bounds(TagLib::File* file) {
-    const ByteVector head = read_at(file, 0, 28);
-    const auto total = head.toLongLong(12U, false);
-    const auto pointer = head.toLongLong(20U, false);
-    const bool isRight = pointer == 0
-                             ? total == file->length()
-                             : pointer <= total && read_at(file, pointer, 3) == "ID3";
-    if (isRight) return false;
-    offset_t at = 28;
-    for (int count = 0; count < 16; ++count) {
-        const ByteVector chunk = read_at(file, at, 12);
-        if (chunk.size() < 12) return false;
-        const auto size = chunk.toLongLong(4U, false);
-        if (chunk.startsWith("data")) {
-            const offset_t tag = pointer != 0 ? pointer : total;
-            return size > file->length() - at || tag < at + size;
-        }
-        if (size < 12 || size > file->length() - at) return false;
         at += size;
     }
     return false;
@@ -333,12 +311,14 @@ inline std::optional<EbmlElement> ebml_element(EbmlHeads& heads, offset_t at) {
 
 constexpr unsigned int kSegment = 0x18538067;
 constexpr unsigned int kCluster = 0x1F43B675;
+constexpr unsigned int kAttachments = 0x1941A469;
+constexpr unsigned int kTags = 0x1254C367;
 
 /** The parts of a Matroska segment that TagLib writes. */
 inline bool is_written_ebml(unsigned int id) {
     constexpr std::array<unsigned int, 5> kWritten = {
-        0x114D9B74 /* SeekHead */, 0x1C53BB6B /* Cues */, 0x1941A469 /* Attachments */,
-        0x1043A770 /* Chapters */, 0x1254C367 /* Tags */};
+        0x114D9B74 /* SeekHead */, 0x1C53BB6B /* Cues */, kAttachments,
+        0x1043A770 /* Chapters */, kTags};
     return std::find(kWritten.begin(), kWritten.end(), id) != kWritten.end();
 }
 
@@ -349,84 +329,85 @@ inline bool is_top_ebml(unsigned int id) {
            id == 0x1A45DFA3 /* EBML */;
 }
 
+/** The parts of the segment of \a file that TagLib reads, each with the end that it goes by. */
+inline std::vector<EbmlElement> matroska_parts(TagLib::File* file, EbmlHeads& heads) {
+    std::vector<EbmlElement> parts;
+    std::optional<EbmlElement> segment;
+    for (offset_t at = 0; at < file->length();) {
+        segment = ebml_element(heads, at);
+        if (!segment) return parts;
+        if (segment->id == kSegment) break;
+        if (!segment->end) return parts;
+        at = *segment->end;
+    }
+    if (!segment || segment->id != kSegment) return parts;
+    const offset_t end = std::min(segment->end.value_or(file->length()), file->length());
+    for (offset_t at = segment->body; at < end;) {
+        auto part = ebml_element(heads, at);
+        if (!part) return parts;
+        // A cluster of unknown size: go on with what it holds.
+        at = part->end.value_or(part->body);
+        if (part->id == kCluster || !is_top_ebml(part->id)) continue;
+        part->end = std::min(part->end.value_or(end), end);
+        parts.push_back(*part);
+    }
+    return parts;
+}
+
 /**
  * Each part that a save writes has to end in front of the next. TagLib takes one that
  * states no size to go on to the end of the segment, which is right for the last.
  */
 inline bool matroska_out_of_bounds(TagLib::File* file) {
     EbmlHeads heads(file);
-    std::optional<EbmlElement> segment;
-    for (offset_t at = 0; at < file->length();) {
-        segment = ebml_element(heads, at);
-        if (!segment) return false;
-        if (segment->id == kSegment) break;
-        if (!segment->end) return false;
-        at = *segment->end;
-    }
-    if (!segment || segment->id != kSegment) return false;
-    const offset_t end = std::min(segment->end.value_or(file->length()), file->length());
-    for (offset_t at = segment->body; at < end;) {
-        const auto part = ebml_element(heads, at);
-        if (!part) return false;
-        if (is_written_ebml(part->id)) {
-            const offset_t partEnd = std::min(part->end.value_or(end), end);
-            for (offset_t inner = part->body; inner < partEnd;) {
-                const auto child = ebml_element(heads, inner);
-                if (!child) break;
-                if (is_top_ebml(child->id)) return true;
-                if (!child->end) break;
-                inner = *child->end;
-            }
+    for (const EbmlElement& part : matroska_parts(file, heads)) {
+        if (!is_written_ebml(part.id)) continue;
+        for (offset_t inner = part.body; inner < *part.end;) {
+            const auto child = ebml_element(heads, inner);
+            if (!child) break;
+            if (is_top_ebml(child->id)) return true;
+            if (!child->end) break;
+            inner = *child->end;
         }
-        // A cluster of unknown size: go on with what it holds.
-        at = part->end.value_or(part->body);
     }
     return false;
 }
 
-inline offset_t atom_end(const TagLib::MP4::Atom* atom) {
-    return atom->offset() + atom->length();
+/** Whether TagLib looks for others in an element of a part (ebmlelement.h). */
+inline bool holds_ebml(unsigned int id) {
+    constexpr std::array<unsigned int, 13> kHolding = {
+        0x4DBB /* Seek */, 0xAE /* TrackEntry */, 0xE1 /* Audio */, 0xBB /* CuePoint */,
+        0xB7 /* CueTrackPositions */, 0xDB /* CueReference */, 0x61A7 /* AttachedFile */,
+        0x45B9 /* EditionEntry */, 0xB6 /* ChapterAtom */, 0x80 /* ChapterDisplay */,
+        0x7373 /* Tag */, 0x63C0 /* Targets */, 0x67C8 /* SimpleTag */};
+    return std::find(kHolding.begin(), kHolding.end(), id) != kHolding.end();
 }
 
-/**
- * Whether the tags in \a ilst, one behind the other, end where it does. Then its size is
- * right, and it is what holds it that states too little: nothing else is taken in.
- */
-inline bool is_filled_by_tags(const TagLib::MP4::Atom* ilst) {
-    offset_t at = ilst->offset() + 8;
-    for (const auto* tag : ilst->children()) {
-        for (const char* other : {"free", "skip", "mdat", "moov", "moof", "mfra", "trak"}) {
-            if (tag->name() == other) return false;
+/** How many elements \a parent holds, on all levels. */
+inline unsigned long long count_ebml(EbmlHeads& heads, const EbmlElement& parent, int depth = 0) {
+    constexpr int kMaxDepth = 64;
+    unsigned long long count = 0;
+    for (offset_t at = parent.body; at < *parent.end;) {
+        auto child = ebml_element(heads, at);
+        if (!child) break;
+        ++count;
+        child->end = std::min(child->end.value_or(*parent.end), *parent.end);
+        if (holds_ebml(child->id) && depth < kMaxDepth) {
+            count += count_ebml(heads, *child, depth + 1);
         }
-        if (tag->length() == 0 || tag->offset() != at) return false;
-        at = atom_end(tag);
+        at = *child->end;
     }
-    return at == atom_end(ilst);
+    return count;
 }
 
-/**
- * What a save of an MP4 file writes over has to end inside the atom that holds it. A udta
- * or meta that states too much is harmless: a save changes its size, not what is behind.
- */
+/** A moov that states too much takes in audio, which stands beside it, never in it. */
 inline bool mp4_tag_out_of_bounds(TagLib::File* file) {
     const TagLib::MP4::Atoms atoms(file);
     const auto* moov = atoms.find("moov");
-    const auto* meta = atoms.find("moov", "udta", "meta");
-    if (moov == nullptr) return false;
-    // These stand beside a moov, never in it.
-    if (std::any_of(moov->children().begin(), moov->children().end(),
-                    [](const TagLib::MP4::Atom* atom) {
-                        return atom->name() == "mdat" || atom->name() == "moof";
-                    })) {
-        return true;
-    }
-    if (meta == nullptr) return false;
-    // The free atom beside the list is written over with it.
-    return std::any_of(meta->children().begin(), meta->children().end(),
-                       [meta](const TagLib::MP4::Atom* atom) {
-                           if (atom_end(atom) <= atom_end(meta)) return false;
-                           return atom->name() == "free" ||
-                                  (atom->name() == "ilst" && !is_filled_by_tags(atom));
+    return moov != nullptr &&
+           std::any_of(moov->children().begin(), moov->children().end(),
+                       [](const TagLib::MP4::Atom* atom) {
+                           return atom->name() == "mdat" || atom->name() == "moof";
                        });
 }
 
@@ -453,9 +434,6 @@ inline const char* tag_out_of_bounds(TagLib::File* file) {
     if (is_a<TagLib::ASF::File>(file)) {
         return asf_header_out_of_bounds(file) ? "WMA header" : "";
     }
-    if (is_a<TagLib::DSF::File>(file)) {
-        return dsf_tag_out_of_bounds(file) ? "DSF tag" : "";
-    }
     if (is_a<TagLib::Matroska::File>(file)) {
         return matroska_out_of_bounds(file) ? "Matroska tags or index" : "";
     }
@@ -463,6 +441,58 @@ inline const char* tag_out_of_bounds(TagLib::File* file) {
         return mp4_tag_out_of_bounds(file) ? "MP4 tags" : "";
     }
     return "";
+}
+
+/**
+ * Whether \a file is a Matroska file with more elements than TagLib reads, or would be by a
+ * save: one for each 32 bytes, and at least 1,024 (ebmlmasterelement.cpp, read()). It takes
+ * a file with more for one without tags, or does not open it.
+ */
+inline bool exceeds_matroska_limits(TagLib::File* file) {
+    using namespace tag_bounds_detail;
+    const auto* mkv = dynamic_cast<const TagLib::Matroska::File*>(file);
+    if (mkv == nullptr) return false;
+    constexpr unsigned int kMaxInOne = 50000;
+    const auto most_in = [](offset_t length) {
+        return static_cast<unsigned long long>(std::clamp<offset_t>(length / 32, 1024, 1000000));
+    };
+    EbmlHeads heads(file);
+    unsigned long long now = 0;
+    unsigned long long after = 0;
+    // What is left of the file at least, without what stands around the data.
+    offset_t length = file->length();
+    for (const EbmlElement& part : matroska_parts(file, heads)) {
+        const auto count = count_ebml(heads, part);
+        now += count;
+        if (part.id == kTags || part.id == kAttachments) length -= *part.end - part.body;
+        else after += count;
+    }
+    if (now > most_in(file->length())) return true;
+    // As TagLib writes them: a field is five elements, a group of them up to seven more, and
+    // a picture six.
+    if (const auto* tag = mkv->tag(false)) {
+        std::set<std::array<unsigned long long, 5>> groups;
+        for (const auto& field : tag->simpleTagsList()) {
+            constexpr unsigned int kAround = 16;
+            length += kAround + field.name().to8Bit(true).size() +
+                      (field.type() == TagLib::Matroska::SimpleTag::StringType
+                           ? field.toString().to8Bit(true).size()
+                           : field.toByteVector().size());
+            groups.insert({static_cast<unsigned long long>(field.targetTypeValue()),
+                           field.trackUid(), field.editionUid(), field.chapterUid(),
+                           field.attachmentUid()});
+        }
+        if (tag->simpleTagsList().size() >= kMaxInOne) return true;
+        after += 5ULL * tag->simpleTagsList().size() + 7ULL * groups.size();
+    }
+    // The places of these two, which the file may not have stated.
+    after += 6;
+    const auto* attachments = mkv->attachments(false);
+    if (attachments == nullptr) return after > most_in(length);
+    after += 6ULL * attachments->attachedFileList().size();
+    if (after <= most_in(length)) return false;
+    for (const auto& attached : attachments->attachedFileList()) length += attached.data().size();
+    return after > most_in(length);
 }
 
 /**

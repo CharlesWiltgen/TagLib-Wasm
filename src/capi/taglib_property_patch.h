@@ -258,7 +258,8 @@ inline TagLib::String ape_item_key(const TagLib::APE::Item& item) {
 
 /**
  * The item TagLib's APE::Tag::setProperties() makes of \a values for \a key: none
- * for an empty list, and none for a key that APEv2 does not allow.
+ * for an empty list, and none for a key that APEv2 does not allow, or for more values
+ * than TagLib reads (has_unreadable_values).
  */
 inline std::optional<TagLib::APE::Item> ape_created(const TagLib::String& key,
                                                     const TagLib::StringList& values) {
@@ -269,7 +270,11 @@ inline std::optional<TagLib::APE::Item> ape_created(const TagLib::String& key,
     if (one.isEmpty() || !scratch.setProperties(one).isEmpty()) return std::nullopt;
     const auto& items = scratch.itemListMap();
     if (items.isEmpty()) return std::nullopt;
-    return items.begin()->second;
+    const TagLib::APE::Item& item = items.begin()->second;
+    TagLib::APE::Item read;
+    read.parse(item.render());
+    if (read.isEmpty() && !item.isEmpty()) return std::nullopt;
+    return item;
 }
 
 /**
@@ -720,6 +725,9 @@ inline Fit id3v2_fit(const TagLib::String& key, const TagLib::StringList& values
         }
     }
     const auto& frames = scratch.frameList();
+    if (std::any_of(frames.begin(), frames.end(), has_unreadable_values)) {
+        return Fit::None;
+    }
     if (!is_latin1(values) &&
         std::any_of(frames.begin(), frames.end(), isLatin1Frame)) {
         return Fit::None;
@@ -850,7 +858,8 @@ inline Fit fit_of(TagLib::File* file, const TagLib::Tag* tag, const TagLib::Stri
         return scratch_fit<TagLib::Shorten::Tag>(key, values);
     }
     if (dynamic_cast<const TagLib::ASF::Tag*>(tag) != nullptr) {
-        return asf_properties_detail::holds_values(key, values) ? Fit::All : Fit::None;
+        if (!asf_properties_detail::holds_values(key, values)) return Fit::None;
+        return key == "RATING" && values.size() > 1 ? Fit::Part : Fit::All;
     }
     return id3v2_fit(key, values);
 }
@@ -904,10 +913,17 @@ inline int read_rank(const TagLib::File* file, const TagLib::Tag* tag) {
     return 0;
 }
 
+/** Whether \a tag has room for one value of a field, and for the start of a long one. */
+inline bool holds_one_value(const TagLib::Tag* tag) {
+    return dynamic_cast<const TagLib::ID3v1::Tag*>(tag) != nullptr ||
+           dynamic_cast<const TagLib::RIFF::Info::Tag*>(tag) != nullptr ||
+           dynamic_cast<const TagLib::DSDIFF::DIIN::Tag*>(tag) != nullptr;
+}
+
 /**
  * Decide what each of \a writes to \a file, in the order of a read, does with the fields of \a
  * changed. A tag that can hold nothing of a new value loses the old one, which would
- * hide the new one or contradict it; when no tag can hold any of it, all stay as they
+ * hide the new one or contradict it; when no other has more than its start, all stay as they
  * are. Returns the fields of which a read will not show the whole value.
  */
 inline TagLib::StringList settle_fits(TagLib::File* file, std::vector<TagWrite>& writes,
@@ -928,11 +944,23 @@ inline TagLib::StringList settle_fits(TagLib::File* file, std::vector<TagWrite>&
         if (isTotal && stated(first_non_empty(values)).isEmpty()) continue;
         Fit shown = Fit::None;
         std::vector<TagWrite*> refusing;
+        std::vector<TagWrite*> taking;
+        bool isCutOnly = true;
         for (auto& write : writes) {
             if (!write.gives(field)) continue;
             const Fit fit = write.fit(file, field, values, current);
             if (fit == Fit::None) refusing.push_back(&write);
+            else taking.push_back(&write);
+            if (fit == Fit::All || (fit == Fit::Part && !holds_one_value(write.tag))) {
+                isCutOnly = false;
+            }
             if (shown == Fit::None) shown = fit;
+        }
+        // One tag refuses the value, and the others have only its start. That would replace the
+        // old value.
+        if (!refusing.empty() && isCutOnly) {
+            refusing.insert(refusing.end(), taking.begin(), taking.end());
+            shown = Fit::None;
         }
         if (shown != Fit::All) notStored.append(field);
         for (TagWrite* write : refusing) {
@@ -946,7 +974,12 @@ inline TagLib::StringList settle_fits(TagLib::File* file, std::vector<TagWrite>&
         }
         write->leave(key);
         const auto* pair = property_read_detail::pair_of(key);
-        if (pair != nullptr) write->leave(pair->totalKey);
+        if (pair == nullptr) continue;
+        write->leave(pair->totalKey);
+        if (changed.contains(pair->totalKey) && has_text_value(changed[pair->totalKey]) &&
+            !notStored.contains(pair->totalKey)) {
+            notStored.append(pair->totalKey);
+        }
     }
     return notStored;
 }

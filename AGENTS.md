@@ -893,9 +893,9 @@ pins the file set a publish ships).
 ### Architecture
 
 Two Wasm backends: **Emscripten** (browsers) and **WASI** (Node.js/Bun/Deno).
-Auto-selected at runtime. Both wrap TagLib 2.3.2 C++ via a C boundary layer, plus three
-fixes from TagLib that are not in a release yet: Matroska sizes (#1469), offsets of MP4
-fragments (#1510) and terminated MP4 user data (#1511).
+Auto-selected at runtime. Both wrap TagLib via a C boundary layer: the code that becomes
+TagLib 2.3.3 (planned for January 23, 2027), at the commit that `lib/taglib` pins. When 2.3.3
+is released, the pin moves to its tag.
 
 Both are built from the same C++ sources and export the same `tl_*` functions; the
 lists of both are in `build/build-wasi.sh`, and `build/build-wasm.sh` reads them there.

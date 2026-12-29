@@ -1,25 +1,35 @@
 /**
- * @fileoverview The INFO list and the broadcast data of a WAV file: reading all text, and
- * keeping what no edit concerns.
+ * @fileoverview The INFO list and the broadcast data of a WAV file, and the text chunks of
+ * an AIFF: reading all text, and keeping what no edit concerns.
  *
- * THE TAGLIB BEHAVIOR. RIFF::Info::Tag reads text as UTF-8 only, and reads any other as
- * empty; many Windows programs write Latin-1. It has one value for a name, so of two fields
+ * THE TAGLIB BEHAVIOR. RIFF::Info::Tag reads text by the code page that the CSET chunk of the
+ * file states, and as Latin-1 without one, though many programs write UTF-8 and no CSET. A
+ * save writes all of it as UTF-8, and a CSET that says so. It has one value for a name, so of two fields
  * with one name the last one counts. It takes a byte of padding for granted behind a field
  * of odd size, and stops at a field that states more than there is. It reads the first INFO
  * list alone. A save removes every INFO list and writes one with what was read: an edit of
  * the title deletes all the rest (taglib-mfmy.163).
  *
- * TagLib-Wasm reads the lists itself and gives TagLib's tag what they show: text that is not
- * UTF-8 as Latin-1, as in a Vorbis comment (taglib_xiph_fields.h), and of two values the one
+ * TagLib-Wasm reads the lists itself and gives TagLib's tag what they show: text without a
+ * known code page as UTF-8, or as Latin-1 if it is not that, as in a Vorbis comment
+ * (taglib_xiph_fields.h), and of two values the one
  * that TagLib picks. After TagLib's save, a field that no edit concerns has its own bytes.
  * An edited one is written once, by TagLib's rules. What cannot be read (an older value, all
  * from a field with a wrong size on) goes only when its field is edited or, by
  * remove_unread_wav_info(), when all text is cleared. That leaves the fields of other
  * programs, which TagLib has no property for.
  *
+ * The CSET chunk stays as it was without an edit of the text. With one, it states UTF-8 where
+ * all text is that: text of a known code page is written anew for it. Text that is Latin-1
+ * without a CSET keeps its bytes, and the file still has none.
+ *
  * Of several bext or iXML chunks TagLib reads the last, and a save deletes the others. It
  * deletes iXML that is not UTF-8 too, which it reads as empty. Here all chunks of a kind keep
  * their bytes until that kind is edited, as in a FLAC (taglib_flac_save.h).
+ *
+ * In an AIFF, TagLib writes the text chunks NAME, AUTH, "(c) " and ANNO anew in each save: the
+ * first of a name, up to a NUL, and none if that one is empty. No property reads or edits
+ * them, so here all keep their bytes.
  *
  * DELETE this file when tests/wav-info.test.ts and tests/riff-repeated-chunks.test.ts pass
  * without it.
@@ -28,12 +38,16 @@
 
 #include "taglib_riff_sizes.h"
 
+#include <aifffile.h>
 #include <riff/riffutils.h>
 #include <tbytevector.h>
+#include <tcharset.h>
+#include <tpropertymap.h>
 #include <tstring.h>
 #include <wavfile.h>
 
 #include <algorithm>
+#include <array>
 #include <map>
 #include <optional>
 #include <set>
@@ -48,8 +62,9 @@ public:
 
     /** Once the file is read: note its broadcast data, and read its INFO lists. */
     void note_opened() {
-        bext_ = chunks_named("bext");
-        ixml_ = chunks_named("iXML");
+        bext_ = RiffChunks::chunks_named(*this, "bext");
+        ixml_ = RiffChunks::chunks_named(*this, "iXML");
+        cset_ = RiffChunks::chunks_named(*this, "CSET");
         read_info();
     }
 
@@ -76,16 +91,38 @@ public:
 
     bool save() override {
         const Contents lists = info_after_edits();
+        const bool isUtf8 = is_info_edited() && !InfoTag()->isEmpty() && !keeps_other_text();
         if (!TagLib::RIFF::WAV::File::save()) return false;
-        put_back("bext", bext_);
-        put_back("iXML", ixml_);
+        if (bext_) RiffChunks::put_back(*this, "bext", *bext_);
+        if (ixml_) RiffChunks::put_back(*this, "iXML", *ixml_);
         if (!lists.empty()) write_info(lists);
+        if (!isUtf8) RiffChunks::put_back(*this, "CSET", cset_);
         return true;
     }
 
 private:
     static constexpr unsigned int kHeader = 8;
-    using Contents = std::vector<TagLib::ByteVector>;
+    using Contents = RiffChunks::Contents;
+
+    /** The code page that the file states, if it is a known one other than UTF-8. */
+    std::optional<TagLib::Charset::Type> stated_charset() const {
+        if (cset_.empty() || cset_.front().size() < 2) return std::nullopt;
+        const auto charset =
+            TagLib::Charset::typeForCodePage(cset_.front().toUShort(0U, false));
+        return charset == TagLib::Charset::Type::UTF8 ? std::nullopt : charset;
+    }
+
+    bool is_info_edited() const { return InfoTag()->fieldListMap() != shown_; }
+
+    /** Whether a save keeps the bytes of text that is not UTF-8. */
+    bool keeps_other_text() const {
+        const auto now = InfoTag()->fieldListMap();
+        return !stated_charset() &&
+               std::any_of(fields_.begin(), fields_.end(), [&](const Field& field) {
+                   return field.isText && !field.isUtf8 &&
+                          now.value(field.name) == shown_.value(field.name);
+               });
+    }
 
     /** Give TagLib's tag the text that it did not read. */
     void read_info() {
@@ -112,6 +149,7 @@ private:
         TagLib::ByteVector bytes;
         /** Whether it can be read. */
         bool isText = false;
+        bool isUtf8 = false;
     };
 
     static bool is_unread(const Field& field) { return !field.isText && is_property(field.name); }
@@ -130,21 +168,6 @@ private:
         tag.setFieldText(name, "x");
         const TagLib::PropertyMap properties = tag.properties();
         return !properties.isEmpty();
-    }
-
-    Contents chunks_named(const char* name) {
-        Contents contents;
-        for (unsigned int i = 0; i < chunkCount(); ++i) {
-            if (chunkName(i) == name) contents.push_back(chunkData(i));
-        }
-        return contents;
-    }
-
-    /** After TagLib's save: the chunks \a name as they were, unless they were edited. */
-    void put_back(const char* name, const std::optional<Contents>& opened) {
-        if (!opened || chunks_named(name) == *opened) return;
-        removeChunk(name);
-        for (const auto& content : *opened) RiffChunks::add_chunk(*this, name, content);
     }
 
     bool is_info(unsigned int i) {
@@ -171,6 +194,7 @@ private:
     }
 
     void add_fields(const TagLib::ByteVector& list) {
+        const auto charset = stated_charset();
         unsigned int at = 4;
         while (const unsigned int end = field_end(list, at)) {
             Field field;
@@ -180,7 +204,9 @@ private:
             const int terminator = content.find('\0');
             const TagLib::ByteVector text =
                 terminator < 0 ? content : content.mid(0, static_cast<unsigned int>(terminator));
-            field.text = TagLib::String(text, TagLib::String::UTF8);
+            field.text = charset ? TagLib::Charset::decode(text, *charset)
+                                 : TagLib::String(text, TagLib::String::UTF8);
+            field.isUtf8 = !charset && !field.text.isEmpty();
             if (field.text.isEmpty()) field.text = TagLib::String(text, TagLib::String::Latin1);
             field.isText = TagLib::RIFF::isValidChunkName(field.name) && !text.isEmpty();
             at = end;
@@ -215,11 +241,13 @@ private:
             }
             return it->second;
         };
+        const bool writesAnew = stated_charset() && is_info_edited();
         TagLib::ByteVector list("INFO");
         std::set<TagLib::ByteVector> written;
         for (const Field& field : fields_) {
             if (is_same(field.name)) {
-                list.append(field.bytes);
+                list.append(writesAnew && field.isText ? render(field.name, field.text)
+                                                       : field.bytes);
             } else if (!written.count(field.name)) {
                 list.append(render(field.name, now.value(field.name)));
             }
@@ -248,6 +276,8 @@ private:
     /** The chunks of each kind as the file had them; nothing once that kind is edited. */
     std::optional<Contents> bext_;
     std::optional<Contents> ixml_;
+    /** The CSET chunks as the file had them. */
+    Contents cset_;
     /** The fields of all INFO lists, those of the first one last. */
     std::vector<Field> fields_;
     /** What stands behind the last field that can be found, of each list that has such. */
@@ -256,9 +286,32 @@ private:
     TagLib::RIFF::Info::FieldListMap shown_;
 };
 
-/** Once a freshly opened \a file is read: note what a WAV holds, and read all its INFO text. */
-inline void note_opened_wav(TagLib::File* file) {
+/** An AIFF file whose save keeps the bytes of its text chunks. */
+class AiffFile : public TagLib::RIFF::AIFF::File {
+public:
+    using TagLib::RIFF::AIFF::File::File;
+
+    void note_opened() {
+        for (const char* name : RiffChunks::kAiffKept) texts_.push_back(RiffChunks::chunks_named(*this, name));
+    }
+
+    bool save() override {
+        if (!TagLib::RIFF::AIFF::File::save()) return false;
+        for (size_t i = 0; i < texts_.size(); ++i) {
+            RiffChunks::put_back(*this, RiffChunks::kAiffKept[i], texts_[i]);
+        }
+        return true;
+    }
+
+private:
+    /** What the file had of each of RiffChunks::kAiffKept. */
+    std::vector<RiffChunks::Contents> texts_;
+};
+
+/** Once a freshly opened \a file is read: note what a WAV or AIFF holds, and read all INFO text. */
+inline void note_opened_riff(TagLib::File* file) {
     if (auto* wav = dynamic_cast<WavFile*>(file)) wav->note_opened();
+    if (auto* aiff = dynamic_cast<AiffFile*>(file)) aiff->note_opened();
 }
 
 /** Remove the INFO text of \a file, if it is a WAV, that no read shows. */

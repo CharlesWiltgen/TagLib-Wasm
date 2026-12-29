@@ -7,7 +7,8 @@
  * 1. ID3v1::Tag::render() always writes the v1.1 layout: a 28-byte comment, a
  *    NUL and the track byte (id3v1tag.cpp:109-111). A v1.0 tag's 30-byte
  *    comment loses its last two bytes on any save that renders the tag, an
- *    unrelated title edit included.
+ *    unrelated title edit included. The rest moves where it starts with white space,
+ *    which TagLib strips from what it reads.
  * 2. Each format's save writes the tag only when !isEmpty() and otherwise
  *    truncates it (mpegfile.cpp:261-283, apefile.cpp:138-162, and the same
  *    block in mpcfile, wavpackfile, trueaudiofile and flacfile). isEmpty()
@@ -20,10 +21,10 @@
  * - A footer that was on disk, that TagLib dropped although the live tag still
  *   renders stored values, is appended again, rendered by TagLib. An explicit
  *   removal frees the tag object, so it is never undone.
- * - The v1.0 comment's last two bytes are written back when the caller
+ * - The v1.0 comment's bytes are written back when the caller
  *   changed neither the comment nor the track (the live tag still reads the
- *   on-disk comment, and its track is 0), and the bytes are not padding. On
- *   MPEG the duplicate pass then fills no track into their place.
+ *   on-disk comment, and its track is 0), and the last two are not padding. On
+ *   MPEG the duplicate pass then fills no track into the place of these.
  *
  * Both steps act only on TagLib's lossy output, so they go inert, not wrong,
  * if TagLib changes. No TypeScript test can observe TagLib's raw rendering, so
@@ -124,13 +125,21 @@ inline bool id3v1_year_is_empty(const TagLib::ID3v1::Tag* v1) {
 struct Id3v1Capture {
     bool onDisk = false;
     /**
-     * The on-disk v1.0 comment when the save must keep all 30 bytes, else
-     * empty. This is the one verdict on "an unchanged v1.0 comment holds the
-     * track byte's place": the MPEG duplicate pass then fills no track, and
-     * settle_id3v1 restores the last two bytes.
+     * The bytes of an unchanged v1.0 comment that the save would lose, for
+     * settle_id3v1 to restore: all 30, or 28 where the last two hold nothing. Else empty.
      */
-    TagLib::ByteVector comment30;
+    TagLib::ByteVector comment;
+    /**
+     * The one verdict on "an unchanged v1.0 comment holds the track byte's place": the
+     * MPEG duplicate pass then fills no track.
+     */
+    bool holds_track_byte() const { return comment.size() == kId3v1CommentSize; }
 };
+
+/** The text that TagLib reads from \a comment, up to a NUL. */
+inline TagLib::String id3v1_shown(const TagLib::ByteVector& comment) {
+    return TagLib::String(comment).stripWhiteSpace();
+}
 
 /** True when \a bytes hold only padding (spaces or NULs). */
 inline bool id3v1_is_padding(const TagLib::ByteVector& bytes) {
@@ -147,23 +156,25 @@ inline Id3v1Capture capture_id3v1(TagLib::File* file) {
     const TagLib::ByteVector block = trailing_id3v1_block(file);
     if (block.isEmpty()) return capture;
     capture.onDisk = true;
-    // v1.1 (a NUL at byte 125) and a short v1.0 comment both render intact,
-    // and comment bytes 29-30 that are only padding hold nothing.
+    // A track in the last byte (v1.1), or one that the caller has set, or another comment.
     const unsigned int marker = kId3v1CommentOffset + kId3v1CommentPrefix;
-    if (block[marker] == 0 || id3v1_is_padding(block.mid(marker, 2))) {
-        return capture;
-    }
-    // Keep it only while TagLib's own v1.0 read of these bytes reaches past
-    // byte 28 (a NUL earlier ends the comment there, id3v1tag.cpp:254) and the
-    // caller has changed neither the track nor the comment.
+    if (block[marker] == 0 && block[marker + 1] != 0) return capture;
     const TagLib::ByteVector comment =
         block.mid(kId3v1CommentOffset, kId3v1CommentSize);
-    const TagLib::String read(comment);
-    if (read.size() <= kId3v1CommentPrefix || presence.tag == nullptr ||
-        presence.tag->track() != 0 || presence.tag->comment() != read) {
+    if (presence.tag == nullptr || presence.tag->track() != 0 ||
+        presence.tag->comment() != id3v1_shown(comment)) {
         return capture;
     }
-    capture.comment30 = comment;
+    // A NUL ends the comment, and spaces behind it are padding.
+    const int end = comment.find('\0');
+    TagLib::ByteVector text = end < 0 ? comment : comment.mid(0, end);
+    while (text.endsWith(" ")) text.resize(text.size() - 1);
+    const bool reachesBehind = end < 0 || end > static_cast<int>(kId3v1CommentPrefix);
+    if (reachesBehind && !id3v1_is_padding(block.mid(marker, 2))) {
+        capture.comment = comment;
+    } else if (text != id3v1_shown(comment).data(TagLib::String::Latin1)) {
+        capture.comment = comment.mid(0, kId3v1CommentPrefix);
+    }
     return capture;
 }
 
@@ -180,18 +191,20 @@ inline void settle_id3v1(TagLib::File* file, const Id3v1Capture& before) {
         file->seek(0, TagLib::File::End);
         file->writeBlock(rendered);
     }
-    if (before.comment30.isEmpty()) return;
+    if (before.comment.isEmpty()) return;
     const TagLib::ByteVector block = trailing_id3v1_block(file);
     if (block.isEmpty()) return;
     const unsigned int marker = kId3v1CommentOffset + kId3v1CommentPrefix;
-    if (block[marker] != 0 || block[marker + 1] != 0) return;
+    if (before.holds_track_byte() && (block[marker] != 0 || block[marker + 1] != 0)) return;
+    TagLib::ByteVector shown =
+        id3v1_shown(before.comment).data(TagLib::String::Latin1);
     if (block.mid(kId3v1CommentOffset, kId3v1CommentPrefix) !=
-        before.comment30.mid(0, kId3v1CommentPrefix)) {
+        shown.resize(kId3v1CommentPrefix)) {
         return;
     }
-    file->seek(static_cast<TagLib::offset_t>(marker) - kId3v1BlockSize,
+    file->seek(static_cast<TagLib::offset_t>(kId3v1CommentOffset) - kId3v1BlockSize,
                TagLib::File::End);
-    file->writeBlock(before.comment30.mid(kId3v1CommentPrefix));
+    file->writeBlock(before.comment);
 }
 
 }  // namespace taglib_wasm

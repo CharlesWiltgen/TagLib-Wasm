@@ -5,7 +5,7 @@
  * THE TAGLIB BEHAVIOR. A fragmented file is a row of fragments, each a moof and its
  * audio. A moof can state where the audio starts, counted from the beginning of the
  * file. A tag in front moves them all. TagLib corrects that in each moof since our fix
- * there (#1510, on top of 2.3.2 in lib/taglib), but not where the audio of a fragment
+ * there (#1510), but not where the audio of a fragment
  * stands in front of the tag, and not the index at the end (mfra), which players can
  * seek by.
  *
@@ -171,6 +171,8 @@ inline size_t count_written(TagLib::File* file, const Atom& parent, int depth) {
         if (first.size() == 8 && first.toUInt(4U) != named("hdlr")) body += 4;
     }
     size_t count = 0;
+    const bool holds_positions =
+        parent.name != named("udta") && parent.name != named("meta");
     for (const Atom& atom : atoms_in(file, body, parent.end)) {
         if (is_written(atom.name)) ++count;
         const bool holds_atoms =
@@ -178,6 +180,13 @@ inline size_t count_written(TagLib::File* file, const Atom& parent, int depth) {
             atom.name == named("minf") || atom.name == named("stbl") ||
             atom.name == named("udta") || atom.name == named("meta");
         if (holds_atoms && depth > 0) count += count_written(file, atom, depth - 1);
+        // Without a size it takes in what is behind it, which can be positions.
+        if (!holds_atoms && !is_written(atom.name) && holds_positions &&
+            read(file, atom.start, 4).toUInt() == 0) {
+            const ByteVector inside = read(file, atom.body, atom.end - atom.body);
+            const auto is_inside = [&inside](const char* name) { return inside.find(name) >= 0; };
+            if (is_inside("trak") || is_inside("stco") || is_inside("co64")) ++count;
+        }
     }
     return count;
 }

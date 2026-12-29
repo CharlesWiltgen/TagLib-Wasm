@@ -8,6 +8,7 @@ import { readFile } from "node:fs/promises";
 import { expectDefined, expectThrows } from "./_assert-helpers.ts";
 import { TagLib } from "../src/taglib.ts";
 import { RatingUtils } from "../src/utils/rating.ts";
+import type { AudioFile } from "../src/taglib/audio-file-interface.ts";
 import type { Rating } from "../src/constants/complex-properties.ts";
 
 // Test file paths
@@ -18,6 +19,20 @@ const TEST_FILES = {
   m4a: "tests/test-files/mp4/kiss-snippet.m4a",
   opus: "tests/test-files/opus/kiss-snippet.opus",
 };
+
+const WMA = "tests/test-files/wma/kiss-snippet.wma";
+
+/** The number a WMA file has in WM/SharedUserRating, a DWORD (type 3, 4 bytes). */
+function sharedUserRating(bytes: Uint8Array): number | undefined {
+  const name = Buffer.from("WM/SharedUserRating\0", "utf16le");
+  const at = Buffer.from(bytes).indexOf(name);
+  if (at < 0) return undefined;
+  const value = new DataView(bytes.buffer, bytes.byteOffset + at + name.length);
+  expect([value.getUint16(0, true), value.getUint16(2, true)]).toStrictEqual([
+    3, 4,
+  ]);
+  return value.getUint32(4, true);
+}
 
 describe("RatingAPI", () => {
   it("getRatings returns empty array for files without ratings", async () => {
@@ -143,7 +158,7 @@ describe("RatingAPI", () => {
     const audioData = new Uint8Array(await readFile(TEST_FILES.m4a));
     const file = await taglib.open(audioData.buffer);
 
-    // Set a rating (M4A uses freeform ----:com.apple.iTunes:RATING atom)
+    // Set a rating (M4A uses the rate atom)
     file.setRating(0.9);
     file.save();
 
@@ -278,4 +293,254 @@ describe("getRating/setRating cross-backend parity (taglib-86z)", () => {
       }
     }
   });
+});
+
+const APPLE_RATING = "----:com.apple.iTunes:RATING";
+const STARS = [0, 0.2, 0.4, 0.6, 0.8, 1];
+
+// M4A has `rate`, 0 to 100, as Mp3tag and TagLib write it. Releases up to 3.0.3 wrote
+// a field of their own, RATING, from 0 to 1.
+describe("a rating of an M4A or WMA file", () => {
+  for (const backend of ["wasi", "emscripten"] as const) {
+    const edited = async (
+      source: Uint8Array | string,
+      edit: (file: AudioFile) => unknown,
+    ) => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const bytes =
+        typeof source === "string"
+          ? new Uint8Array(await readFile(source))
+          : source;
+      using file = await tl.open(bytes);
+      edit(file);
+      file.save();
+      return tl.open(file.getFileBuffer());
+    };
+    const shown = (file: AudioFile) => ({
+      rating: file.getRating(),
+      property: file.getProperty("RATING"),
+      rate: file.getMP4Item("rate"),
+      old: file.getMP4Item(APPLE_RATING),
+    });
+
+    it(`[${backend}] is stored in rate, and shown from 0 to 1`, async () => {
+      for (const stars of STARS) {
+        const wanted = {
+          rating: stars,
+          property: [String(stars)],
+          rate: String(Math.round(stars * 100)),
+          old: undefined,
+        };
+        using byMethod = await edited(TEST_FILES.m4a, (f) =>
+          f.setRating(stars),
+        );
+        using byProperty = await edited(TEST_FILES.m4a, (f) =>
+          f.setProperty("RATING", String(stars)),
+        );
+        expect([shown(byMethod), shown(byProperty)]).toStrictEqual([
+          wanted,
+          wanted,
+        ]);
+      }
+    });
+
+    it(`[${backend}] of an earlier release stays until it is changed`, async () => {
+      using old = await edited(TEST_FILES.m4a, (f) =>
+        f.setMP4Item(APPLE_RATING, "0.855"),
+      );
+      const kept = {
+        rating: 0.855,
+        property: ["0.855"],
+        rate: undefined,
+        old: "0.855",
+      };
+      const source = old.getFileBuffer();
+      using titled = await edited(source, (f) => {
+        f.setProperty("title", "New");
+        f.setRating(0.855);
+        f.setProperty("RATING", "0.855");
+      });
+      using changed = await edited(source, (f) => f.setRating(0.4));
+      using written = await edited(source, (f) =>
+        f.setProperty("RATING", "0.4"),
+      );
+      using removed = await edited(source, (f) => f.removeProperty("RATING"));
+      const now = {
+        rating: 0.4,
+        property: ["0.4"],
+        rate: "40",
+        old: undefined,
+      };
+      const none = {
+        rating: undefined,
+        property: undefined,
+        rate: undefined,
+        old: undefined,
+      };
+      expect([old, titled, changed, written, removed].map(shown)).toStrictEqual(
+        [kept, kept, now, now, none],
+      );
+    });
+
+    it(`[${backend}] that an earlier release stored as a percentage is shown from 0 to 1`, async () => {
+      using m4a = await edited(TEST_FILES.m4a, (f) =>
+        f.setMP4Item(APPLE_RATING, "80"),
+      );
+      const wma = Buffer.from(
+        (
+          await edited(WMA, (f) => f.setProperty("X-RATE", "80"))
+        ).getFileBuffer(),
+      );
+      // Two attributes of one length: only the name is changed.
+      const name = wma.indexOf(Buffer.from("X-RATE", "utf16le"));
+      wma.write("RATING", name, "utf16le");
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      using old = await tl.open(new Uint8Array(wma));
+      expect([
+        m4a.getProperty("RATING"),
+        m4a.getRating(),
+        old.getProperty("RATING"),
+      ]).toStrictEqual([["0.8"], 0.8, ["0.8"]]);
+    });
+
+    // 3.0.3 wrote the property RATING to a field of its own, and left the other one.
+    it(`[${backend}] that an earlier release wrote beside another is the one shown`, async () => {
+      using m4a = await edited(TEST_FILES.m4a, (f) => {
+        f.setMP4Item("rate", "80");
+        f.setMP4Item(APPLE_RATING, "0.4");
+      });
+      const both = { rating: 0.4, property: ["0.4"], rate: "80", old: "0.4" };
+      using changed = await edited(m4a.getFileBuffer(), (f) =>
+        f.setProperty("RATING", "0.6"),
+      );
+      const one = {
+        rating: 0.6,
+        property: ["0.6"],
+        rate: "60",
+        old: undefined,
+      };
+      expect([shown(m4a), shown(changed)]).toStrictEqual([both, one]);
+
+      using windows = await edited(
+        "lib/taglib/tests/data/wma_rating.wma",
+        (f) => f.setProperty("X-RATE", "0.4"),
+      );
+      const wma = Buffer.from(windows.getFileBuffer());
+      wma.write("RATING", wma.indexOf("X-RATE", 0, "utf16le"), "utf16le");
+      using old = await edited(new Uint8Array(wma), () => undefined);
+      using now = await edited(new Uint8Array(wma), (f) =>
+        f.setProperty("RATING", "0.6"),
+      );
+      expect([
+        old.getProperty("RATING"),
+        now.getProperty("RATING"),
+        sharedUserRating(now.getFileBuffer()),
+      ]).toStrictEqual([["0.4"], ["0.6"], 50]);
+    });
+
+    it(`[${backend}] in rate can be any number from 0 to 100`, async () => {
+      for (const [rate, rating] of [
+        ["80", 0.8],
+        ["1", 0.01],
+        ["0.7", 0.7],
+      ] as const) {
+        using file = await edited(TEST_FILES.m4a, (f) =>
+          f.setMP4Item("rate", rate),
+        );
+        expect(shown(file)).toStrictEqual({
+          rating,
+          property: [String(rating)],
+          rate,
+          old: undefined,
+        });
+      }
+    });
+
+    // Windows Media Player's one star in an MP3 is 1 of 255. A 0 would be no rating.
+    it(`[${backend}] that is very low stays one`, async () => {
+      const lowest = 1 / 255;
+      using m4a = await edited(TEST_FILES.m4a, (f) => f.setRating(lowest));
+      using wma = await edited(WMA, (f) =>
+        f.setProperty("RATING", String(lowest)),
+      );
+      using none = await edited(TEST_FILES.m4a, (f) => f.setRating(0));
+      expect([
+        m4a.getMP4Item("rate"),
+        sharedUserRating(wma.getFileBuffer()),
+        none.getMP4Item("rate"),
+      ]).toStrictEqual(["1", 1, "0"]);
+    });
+
+    it(`[${backend}] that is no number from 0 to 100 is reported, and the old one stays`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      for (const path of [TEST_FILES.m4a, WMA]) {
+        using file = await tl.open(new Uint8Array(await readFile(path)));
+        file.setProperty("RATING", "0.6");
+        const refused = ["abc", "4/5", "101", "-1", "70000", "nan"].map(
+          (text) => file.setProperties({ RATING: [text] }).notStored,
+        );
+        expect([refused.flat().length, file.getProperty("RATING")]).toEqual([
+          6,
+          ["0.6"],
+        ]);
+        file.setProperty("RATING", "80");
+        expect(file.getProperty("RATING")).toStrictEqual(["0.8"]);
+      }
+    });
+
+    it(`[${backend}] of a WMA file is stored in Windows' own scale`, async () => {
+      const seen = [];
+      for (const stars of STARS) {
+        using file = await edited(WMA, (f) =>
+          f.setProperty("RATING", String(stars)),
+        );
+        seen.push([
+          file.getProperty("RATING"),
+          sharedUserRating(file.getFileBuffer()),
+        ]);
+      }
+      expect(seen).toStrictEqual([
+        [["0"], 0],
+        [["0.2"], 1],
+        [["0.4"], 25],
+        [["0.6"], 50],
+        [["0.8"], 75],
+        [["1"], 99],
+      ]);
+    });
+
+    it(`[${backend}] that Windows wrote to a WMA file is shown from 0 to 1`, async () => {
+      using file = await edited(
+        "lib/taglib/tests/data/wma_rating.wma",
+        () => undefined,
+      );
+      expect([
+        sharedUserRating(file.getFileBuffer()),
+        file.getProperty("RATING"),
+      ]).toStrictEqual([75, ["0.8"]]);
+    });
+
+    it(`[${backend}] in a WMA file's POPULARIMETER keeps its rater and counter`, async () => {
+      const source = await edited(WMA, (f) =>
+        f.setProperty("POPULARIMETER", "a@b.c|51|7"),
+      );
+      const shownIn = (f: AudioFile) => [
+        f.getProperty("RATING"),
+        f.getProperty("POPULARIMETER"),
+        sharedUserRating(f.getFileBuffer()),
+      ];
+      using changed = await edited(source.getFileBuffer(), (f) =>
+        f.setProperty("RATING", "0.8"),
+      );
+      using removed = await edited(source.getFileBuffer(), (f) =>
+        f.removeProperty("RATING"),
+      );
+      expect([source, changed, removed].map(shownIn)).toStrictEqual([
+        [["0.2"], ["a@b.c|51|7"], undefined],
+        [["0.8"], ["a@b.c|204|7"], undefined],
+        [undefined, undefined, undefined],
+      ]);
+      source.dispose();
+    });
+  }
 });

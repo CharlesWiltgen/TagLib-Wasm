@@ -254,33 +254,121 @@ describe("property transport parity fixes", () => {
       });
     }
 
-    it(`[${backend}] high-cardinality MP3 properties save and read consistently`, async () => {
+    // TagLib reads an ID3v2 text or an APE item with more values than this as empty.
+    it(`[${backend}] an ID3v2 or APE field takes as many values as TagLib reads`, async () => {
       const taglib = await TagLib.initialize({ forceWasmType: backend });
-      const many = Array.from({ length: 100_001 }, (_, i) => `v${i}`);
-      const file = await taglib.open(
+      const values = (length: number) =>
+        Array.from({ length }, (_, i) => `v${i}`);
+      for (const path of [FIXTURE_PATH.mp3, FIXTURE_PATH.wv]) {
+        using file = await taglib.open(new Uint8Array(await readFile(path)));
+        file.setProperties({ artist: values(1024) });
+        const refused = [1025, 100_001].map(
+          (count) => file.setProperties({ artist: values(count) }).notStored,
+        );
+        expect(refused).toStrictEqual([["artist"], ["artist"]]);
+        expect(file.save()).toBe(true);
+        using reopened = await taglib.open(file.getFileBuffer());
+        expect(reopened.getProperty("artist")).toStrictEqual(values(1024));
+      }
+    });
+
+    // Both have a second tag that takes only the first value.
+    it(`[${backend}] a field with too many values leaves the old one everywhere`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const many = Array.from({ length: 1025 }, (_, i) => `v${i}`);
+      for (const path of [
+        FIXTURE_PATH.wav,
+        "lib/taglib/tests/data/empty10ms.dff",
+      ]) {
+        using seed = await taglib.open(new Uint8Array(await readFile(path)));
+        seed.setProperties({ artist: ["Prince"], title: ["Kiss"] });
+        seed.save();
+        using file = await taglib.open(seed.getFileBuffer());
+        const { notStored } = file.setProperties({ artist: many });
+        file.save();
+        using again = await taglib.open(file.getFileBuffer());
+        expect([notStored, again.getProperty("artist")], path).toStrictEqual([
+          ["artist"],
+          ["Prince"],
+        ]);
+      }
+    });
+
+    // TagLib stops reading a small Matroska file at 1,024 elements, five for each field.
+    it(`[${backend}] a save fails that would leave a Matroska file without tags`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      using file = await taglib.open(
+        new Uint8Array(await readFile("lib/taglib/tests/data/no-tags.mka")),
+      );
+      const fields = (length: number) =>
+        Object.fromEntries(
+          Array.from({ length }, (_, i) => [`FIELD_${i}`, ["x"]]),
+        );
+      file.setProperties(fields(250));
+      expectThrows(() => file.save(), "SAVE_REFUSED", "too-many-fields");
+      using other = await taglib.open(
+        new Uint8Array(await readFile("lib/taglib/tests/data/no-tags.mka")),
+      );
+      other.setProperties(fields(150));
+      expect(other.save()).toBe(true);
+      using again = await taglib.open(other.getFileBuffer());
+      expect(Object.keys(again.properties()).length).toBe(150);
+    });
+
+    it(`[${backend}] the limit of a Matroska file is that of its size after the save`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const fields = Object.fromEntries(
+        Array.from({ length: 250 }, (_, i) => [`FIELD_${i}`, ["x"]]),
+      );
+      const picture = {
+        mimeType: "image/png",
+        data: new Uint8Array(200_000).fill(7),
+        type: "FrontCover" as const,
+      };
+      using file = await taglib.open(
+        new Uint8Array(await readFile("lib/taglib/tests/data/no-tags.mka")),
+      );
+      file.setProperties(fields);
+      file.setPictures([picture]);
+      expect(file.save()).toBe(true);
+      using large = await taglib.open(file.getFileBuffer());
+      expect(Object.keys(large.properties()).length).toBe(250);
+      large.setPictures([]);
+      expectThrows(() => large.save(), "SAVE_REFUSED", "too-many-fields");
+    });
+
+    it(`[${backend}] a total is reported that stays with its number`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      const many = Array.from({ length: 1025 }, (_, i) => `${i}`);
+      for (const [path, number, total] of [
+        [FIXTURE_PATH.wv, "3", ["9"]],
+        [FIXTURE_PATH.mp3, "3/9", undefined],
+      ] as const) {
+        using file = await taglib.open(new Uint8Array(await readFile(path)));
+        file.setProperties({ trackNumber: ["3"], trackTotal: ["9"] });
+        const { notStored } = file.setProperties({
+          trackNumber: many,
+          trackTotal: ["12"],
+        });
+        expect([
+          [...notStored].sort(),
+          file.getProperty("trackNumber"),
+          file.getProperty("trackTotal"),
+        ]).toStrictEqual([["trackNumber", "trackTotal"], [number], total]);
+      }
+    });
+
+    it(`[${backend}] a save refuses credits that are too many together`, async () => {
+      const taglib = await TagLib.initialize({ forceWasmType: backend });
+      using file = await taglib.open(
         new Uint8Array(await readFile(FIXTURE_PATH.mp3)),
       );
-      let saved: Uint8Array;
-      try {
-        file.setProperties({ artist: many });
-        expect(file.save()).toStrictEqual(true);
-        const afterSave = file.getProperty("artist");
-        expect(afterSave?.length).toStrictEqual(many.length);
-        expect(afterSave?.[0]).toStrictEqual(many[0]);
-        expect(afterSave?.[100_000]).toStrictEqual(many[100_000]);
-        saved = file.getFileBuffer();
-      } finally {
-        file.dispose();
-      }
-      const reopened = await taglib.open(saved);
-      try {
-        const read = reopened.getProperty("artist");
-        expect(read?.length).toStrictEqual(many.length);
-        expect(read?.[0]).toStrictEqual(many[0]);
-        expect(read?.[100_000]).toStrictEqual(many[100_000]);
-      } finally {
-        reopened.dispose();
-      }
+      const credits = (length: number) =>
+        Object.fromEntries(
+          Array.from({ length }, (_, i) => [`PERFORMER:R${i}`, [`N${i}`]]),
+        );
+      file.setProperties(credits(513));
+      expectThrows(() => file.save(), "SAVE_REFUSED", "TMCL");
     });
 
     it(`[${backend}] high-cardinality FLAC properties survive save and reopen`, async () => {

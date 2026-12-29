@@ -2891,7 +2891,8 @@ describe("values written back as they were read change no tag", () => {
       }).toStrictEqual({
         ratings: [2, 2, "quicktime"],
         chapters: [2, 2, "quicktime"],
-        newRating: [1, 2, "quicktime"],
+        // It goes to `rate`, and no copy is left.
+        newRating: [0, 2, "quicktime"],
         nero: [2, 1, "nero"],
       });
     });
@@ -4318,6 +4319,38 @@ describe("an edit that breaks off", () => {
       );
       expectThrows(() => file.setRating(1), "UNSUPPORTED_OPERATION");
       expect(file.isValid()).toBe(true);
+    });
+  }
+});
+
+// TagLib reads an ID3v2 text or an APE item with more than 1,024 short values as empty,
+// and writes it back so.
+describe("a field with more values than TagLib reads", () => {
+  for (const backend of BACKENDS) {
+    it(`[${backend}] keeps them through an edit of another field`, async () => {
+      const tl = await TagLib.initialize({ forceWasmType: backend });
+      const text = Array.from({ length: 2000 }, (_, i) => `v${i}`).join("\0");
+      const bytes = Buffer.from(text);
+      const body = (value: Buffer) => new Uint8Array([3, ...value]);
+      const audio = new Uint8Array(await readFile(FIXTURE_PATH.wv));
+      const mp3 = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
+      const old = frame("TIT2", body(Buffer.from("Old")));
+      const named = body(Buffer.concat([Buffer.from("X\0"), bytes]));
+      const id3 = [frame("TPE1", body(bytes)), frame("TXXX", named)];
+      const ape = apev2Tag([apeText("Artist", text), apeText("Title", "Old")]);
+      for (const source of [
+        ...id3.map((kept) => Buffer.concat([id3v2Tag([kept, old]), mp3])),
+        Buffer.concat([mp3, ape]),
+        Buffer.concat([audio, ape]),
+      ]) {
+        using file = await tl.open(new Uint8Array(source));
+        file.setProperty("title", "New");
+        expect(file.save()).toBe(true);
+        expect([
+          Buffer.from(file.getFileBuffer()).includes(bytes),
+          file.getProperty("title"),
+        ]).toStrictEqual([true, ["New"]]);
+      }
     });
   }
 });

@@ -29,7 +29,8 @@
  *
  * A save is refused, before any byte is written, when an edited APEv2 tag's
  * start cannot be proven (taglib_ape_tag.h), when a FLAC block would be too large
- * (taglib_flac_save.h) or an ID3v2 tag (oversized_id3v2_tag in taglib_id3v2_tags.h),
+ * (taglib_flac_save.h) or an ID3v2 tag (oversized_id3v2_tag in taglib_id3v2_tags.h), when
+ * an ID3v2 text would have more values than are read (has_unreadable_values there),
  * when a Vorbis comment has more fields than are read, or that of a Speex file cannot be
  * found (taglib_xiph_fields.h), when it would write over another stream of an Ogg file
  * (taglib_ogg_streams.h), when
@@ -53,6 +54,7 @@
 #include "taglib_later_id3v2.h"
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
+#include "taglib_mp4_keyed.h"
 #include "taglib_ogg_streams.h"
 #include "taglib_riff_sizes.h"
 #include "taglib_tag_bounds.h"
@@ -101,7 +103,7 @@ using Kept = std::optional<TagLib::ByteVector>;
 /** Write \a kept to \a file, which TagLib has saved with room for them. */
 inline bool settle_kept(TagLib::File* file, const TagLib::ByteVector& kept) {
     auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
-    return mp4 != nullptr ? taglib_wasm::settle_mp4_atoms(mp4, kept)
+    return mp4 != nullptr ? taglib_wasm::settle_mp4_tags(mp4, kept)
                           : taglib_wasm::settle_id3v2_frames(file, kept);
 }
 
@@ -138,6 +140,15 @@ inline const TagLib::ID3v2::Frame* unwritable_id3v2_frame(const TagLib::ID3v2::T
     if (tag == nullptr) return nullptr;
     for (const auto* frame : tag->frameList()) {
         if (taglib_wasm::opaque_id3v2_frame(frame) != nullptr) return frame;
+    }
+    return nullptr;
+}
+
+/** The first frame in \a tag with more values than are read again, or null. */
+inline const TagLib::ID3v2::Frame* crowded_id3v2_frame(const TagLib::ID3v2::Tag* tag) {
+    if (tag == nullptr) return nullptr;
+    for (const auto* frame : tag->frameList()) {
+        if (taglib_wasm::has_unreadable_values(frame)) return frame;
     }
     return nullptr;
 }
@@ -209,7 +220,8 @@ inline bool save_with_options(TagLib::FileRef& ref, SaveOptions& options,
         auto* mp4 = dynamic_cast<TagLib::MP4::File*>(file);
         if (mp4 != nullptr) {
             taglib_wasm::state_mp4_sizes(mp4);
-            kept = taglib_wasm::hold_mp4_atoms(mp4);
+            kept = taglib_wasm::hold_named_mp4_atoms(mp4);
+            if (!kept) kept = taglib_wasm::hold_mp4_atoms(mp4);
         } else if (!stacked.whole) {
             kept = taglib_wasm::hold_id3v2_frames(file, version);
         }
@@ -317,11 +329,27 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
             {"id3v2-tag-too-large",
              "The ID3v2 tag would take more than the 256 MB that the format allows"});
     }
+    if (const auto* frame = writesId3v2 && !keeps_tags(version)
+                                ? crowded_id3v2_frame(
+                                      taglib_wasm::file_id3v2_tag(*established, false))
+                                : nullptr) {
+        const TagLib::ByteVector id = frame->frameID();
+        return refuse(
+            {"too-many-values",
+             "ID3v2 frame " + std::string(id.data(), id.size()) +
+             " would hold more values than can be read again"});
+    }
     if (taglib_wasm::hides_speex_comment(established)) {
         return refuse(
             {"unreadable-speex-comment",
              "The comment of the Speex file cannot be found, as there are other bytes between "
              "its pages. A save would store nothing"});
+    }
+    if (taglib_wasm::exceeds_matroska_limits(established)) {
+        return refuse(
+            {"too-many-fields",
+             "The Matroska file has more fields than can be read in a file of its size, or "
+             "would have. A save would lose all of them"});
     }
     if (taglib_wasm::exceeds_xiph_limits(established)) {
         return refuse(
@@ -355,7 +383,7 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     const int asfStandIn = asf != nullptr ? taglib_wasm::arrange_asf_values(asf) : 0;
     Kept kept;
     taglib_wasm::StackedId3v2Save stacked;
-    if (!save_with_options(*ref, options, !id3v1.comment30.isEmpty(), version,
+    if (!save_with_options(*ref, options, id3v1.holds_track_byte(), version,
                            kept, stacked)) {
         return outcome;
     }

@@ -368,6 +368,23 @@ inline std::vector<TagLib::ID3v2::Frame*> shown_id3v2_frames(
 }
 
 /**
+ * Whether \a frame is a text with more values than TagLib reads: it takes a text with
+ * more than about 1,024 short ones for empty.
+ */
+inline bool has_unreadable_values(const TagLib::ID3v2::Frame* frame) {
+    using TagLib::ID3v2::TextIdentificationFrame;
+    const auto* text = dynamic_cast<const TextIdentificationFrame*>(frame);
+    if (text == nullptr) return false;
+    const TagLib::StringList values = text->fieldList();
+    const bool hasText = std::any_of(values.begin(), values.end(),
+                                     [](const auto& value) { return !value.isEmpty(); });
+    if (values.size() < 2 || !hasText) return false;
+    TextIdentificationFrame written("TIT1", text->textEncoding());
+    written.setText(values);
+    return TextIdentificationFrame(written.render()).fieldList().isEmpty();
+}
+
+/**
  * Whether the frames of \a tag are more than an ID3v2.\a version tag can hold: it
  * states its size in 28 bits. Room is left for the padding that TagLib adds.
  */

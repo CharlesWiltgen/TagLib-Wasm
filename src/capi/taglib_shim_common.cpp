@@ -50,7 +50,7 @@ TagLib::File* create_file_for_format(tl_format format, TagLib::IOStream* stream)
             taglib_wasm::WavFile>(stream);
         case TL_FORMAT_OPUS:     return new taglib_wasm::OpusFile(stream);
         case TL_FORMAT_AIFF:     return new taglib_wasm::WithStackedId3v2Tags<
-            TagLib::RIFF::AIFF::File>(stream);
+            taglib_wasm::AiffFile>(stream);
         case TL_FORMAT_APE:      return new TagLib::APE::File(stream);
         case TL_FORMAT_WV:       return new TagLib::WavPack::File(stream);
         case TL_FORMAT_MPC:      return new TagLib::MPC::File(stream);

@@ -356,3 +356,165 @@ describe.each(BACKENDS)("[%s] several chunks of one kind", (backend) => {
     expect(bodiesOf(removed, "bext", "iXML")).toStrictEqual([]);
   });
 });
+
+/**
+ * Which characters the INFO text of a WAV is in stands in a CSET chunk, or nowhere. TagLib
+ * writes all text of a save as UTF-8, and a CSET that says so.
+ */
+describe.each(BACKENDS)("[%s] the character set of a WAV", (backend) => {
+  const cset = (page: number): Chunk => {
+    const body = Buffer.alloc(8);
+    body.writeUInt16LE(page);
+    // Its country, which no save has a reason to change.
+    body.writeUInt16LE(7, 2);
+    return ["CSET", body];
+  };
+  const UTF8 = Buffer.from("e9fd000000000000", "hex");
+  const field = (name: string, value: Buffer) => {
+    const size = Buffer.alloc(4);
+    size.writeUInt32LE(value.length);
+    return Buffer.concat([
+      latin1(name),
+      size,
+      value,
+      Buffer.alloc(value.length % 2),
+    ]);
+  };
+  const wav = (artist: Buffer, ...more: Chunk[]) =>
+    riff(false, [
+      ["fmt ", Buffer.from("0100010044ac000044ac000001000800", "hex")],
+      ["data", Buffer.alloc(4000, 1)],
+      ["LIST", Buffer.concat([latin1("INFO"), field("IART", artist)])],
+      ...more,
+    ]);
+  /** "Мир" as Windows-1251 has it. */
+  const CYRILLIC = Buffer.from("cce8f0", "hex");
+  const saved = async (
+    source: Uint8Array,
+    edit: (file: AudioFile) => unknown,
+  ) => {
+    using file = await taglibs[backend].open(source.slice());
+    edit(file);
+    expect(file.save()).toBe(true);
+    const bytes = file.getFileBuffer();
+    using again = await taglibs[backend].open(bytes);
+    return {
+      artist: again.getProperty("artist"),
+      sets: bodiesOf(bytes, "CSET"),
+      bytes: Buffer.from(bytes),
+    };
+  };
+  const setAlbum = (file: AudioFile) => file.setProperty("album", "New");
+  const setBext = (file: AudioFile) => file.setIxml("<BWFXML/>");
+
+  it("is what the text is read and kept by", async () => {
+    const source = wav(CYRILLIC, cset(1251));
+    using file = await taglibs[backend].open(source.slice());
+    expect(file.getProperty("artist")).toStrictEqual(["Мир"]);
+    const other = await saved(source, setBext);
+    expect([other.artist, other.sets]).toStrictEqual([
+      ["Мир"],
+      [cset(1251)[1]],
+    ]);
+    expect(other.bytes.includes(CYRILLIC)).toBe(true);
+    const edited = await saved(source, setAlbum);
+    expect([edited.artist, edited.sets]).toStrictEqual([["Мир"], [UTF8]]);
+    expect(edited.bytes.includes(Buffer.from("Мир"))).toBe(true);
+  });
+
+  it("is stated as UTF-8 only where all text is that", async () => {
+    const utf8 = wav(Buffer.from("Мир"));
+    expect((await saved(utf8, setBext)).sets).toStrictEqual([]);
+    expect((await saved(utf8, setAlbum)).sets).toStrictEqual([UTF8]);
+    const latin = wav(latin1("Bj\xf6rk"));
+    for (const edit of [setBext, setAlbum]) {
+      const { artist, sets, bytes } = await saved(latin, edit);
+      expect([artist, sets]).toStrictEqual([["Björk"], []]);
+      expect(bytes.includes(latin1("Bj\xf6rk"))).toBe(true);
+    }
+  });
+
+  it("stays as it is when it is none that is known", async () => {
+    const source = wav(latin1("Bj\xf6rk"), cset(932));
+    for (const edit of [setBext, setAlbum]) {
+      const { artist, sets } = await saved(source, edit);
+      expect([artist, sets]).toStrictEqual([["Björk"], [cset(932)[1]]]);
+    }
+  });
+});
+
+/** TagLib writes NAME, AUTH, "(c) " and ANNO anew in every save, each up to a NUL. */
+describe.each(BACKENDS)("[%s] the text chunks of an AIFF", (backend) => {
+  it("keep their bytes, which no edit concerns", async () => {
+    const texts: Chunk[] = [
+      ["NAME", latin1("Title\0hidden")],
+      ["AUTH", latin1("Bj\x9ark")],
+      ["(c) ", latin1("\0")],
+      ["ANNO", Buffer.alloc(0)],
+      ["ANNO", latin1("first note")],
+      ["ANNO", latin1("second note")],
+    ];
+    const source = riff(true, [
+      ["COMM", Buffer.from("0002000003e80010400eac44000000000000", "hex")],
+      ["SSND", Buffer.alloc(4008, 1)],
+      ...texts,
+    ]);
+    using file = await taglibs[backend].open(source.slice());
+    file.setProperty("title", "New");
+    expect(file.save()).toBe(true);
+    const bytes = file.getFileBuffer();
+    for (const name of new Set(texts.map(([each]) => each))) {
+      expect(bodiesOf(bytes, name), name).toStrictEqual(bodiesOf(source, name));
+    }
+  });
+
+  it("are not doubled where the audio in front of them lacks its padding", async () => {
+    const unpadded = (isBig: boolean, chunks: Chunk[], odd: string) => {
+      const bytes = Buffer.from(riff(isBig, chunks));
+      const at = bytes.indexOf(odd, 12, "latin1");
+      const size = isBig
+        ? bytes.readUInt32BE(at + 4)
+        : bytes.readUInt32LE(at + 4);
+      const cut = Buffer.concat([
+        bytes.subarray(0, at + 8 + size),
+        bytes.subarray(at + 9 + size),
+      ]);
+      if (isBig) cut.writeUInt32BE(cut.length - 8, 4);
+      else cut.writeUInt32LE(cut.length - 8, 4);
+      return new Uint8Array(cut);
+    };
+    const notes: Chunk[] = [
+      ["ANNO", latin1("one1")],
+      ["ANNO", latin1("two2")],
+    ];
+    const sets: Chunk[] = [
+      ["CSET", Buffer.from("e404000000000000", "hex")],
+      ["CSET", Buffer.from("e304000000000000", "hex")],
+    ];
+    const audio = Buffer.alloc(4009, 1);
+    const aiff = unpadded(
+      true,
+      [START.aiff[0], ["SSND", audio], ...notes],
+      "SSND",
+    );
+    const wav = unpadded(
+      false,
+      [START.wav[0], ["data", audio], ...sets],
+      "data",
+    );
+    const saved = [];
+    for (const [source, name] of [
+      [aiff, "ANNO"],
+      [wav, "CSET"],
+    ] as const) {
+      using file = await taglibs[backend].open(source);
+      file.setRating(0.8);
+      expect(file.save()).toBe(true);
+      saved.push(bodiesOf(file.getFileBuffer(), name));
+    }
+    expect(saved).toStrictEqual([
+      notes.map(([, body]) => body),
+      sets.map(([, body]) => body),
+    ]);
+  });
+});

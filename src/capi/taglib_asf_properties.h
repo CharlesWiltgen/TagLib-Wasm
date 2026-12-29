@@ -9,8 +9,8 @@
  * per language, a localized WM/Genre) and their multiplicity. A key outside
  * its translation table is returned as ignored and never written, so a custom
  * attribute ("X-CUSTOM-TAG") could not be stored, and properties() reports
- * such attributes only by name in unsupportedData(). Its BoolType write is
- * inverted: "TRUE" is stored as false (asftag.cpp:456-458).
+ * such attributes only by name in unsupportedData(). It stores a flag written as "no"
+ * as true, and a rating of "0.8" as 0.
  *
  * TagLib-Wasm applies each named key alone. A scratch ASF::Tag asked with
  * setProperties({key: values}) says how TagLib represents the key (which
@@ -20,8 +20,8 @@
  * its own name.
  *
  * Title, artist, copyright and comment stand in the Content Description Object, which
- * has one place for each and states its length in 16 bits. TagLib joins a list with
- * spaces there, and a longer text makes the file unreadable. Here the first value
+ * has one place for each and states its length in 16 bits. TagLib stores the first value
+ * of a list alone, and a longer text makes the file unreadable. Here the first value
  * stands there, and what it cannot hold in the attributes Title, Author, Copyright and
  * Description, as mutagen writes and exiftool reads them.
  *
@@ -31,11 +31,17 @@
  * lists only in unsupportedData(), and TRACKNUMBER from TagLib's own track()
  * when only WM/Track holds it.
  *
+ * RATING is shown from 0 to 1 (taglib_rating_scales.h). It stands in
+ * WM/SharedUserRating, else in POPULARIMETER ("email|rating|counter"), whose text is
+ * also shown as it is: TagLib shows neither its email nor its counter.
+ *
  * DELETE the WM/Track handling or bool_value when
  * tests/capi_taglib_guards.test.cpp reports that TagLib maps WM/Track into its
- * property map or stores "TRUE" as true.
+ * property map or stores "no" as false.
  */
 #pragma once
+
+#include "taglib_rating_scales.h"
 
 #include <asfattribute.h>
 #include <asftag.h>
@@ -44,6 +50,7 @@
 
 #include <charconv>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -132,6 +139,98 @@ inline TagLib::StringList content_values(const TagLib::ASF::Tag* tag,
     return values;
 }
 
+/** Every attribute named \a name, ignoring case. */
+inline TagLib::ASF::AttributeList attributes_named(const TagLib::ASF::Tag* tag,
+                                                   const TagLib::String& name) {
+    TagLib::ASF::AttributeList found;
+    const TagLib::String upper = name.upper();
+    for (const auto& [key, attributes] : tag->attributeListMap()) {
+        if (key.upper() == upper) found.append(attributes);
+    }
+    return found;
+}
+
+inline constexpr const char* kSharedUserRating = "WM/SharedUserRating";
+inline constexpr const char* kPopularimeter = "POPULARIMETER";
+
+/** The parts of a POPULARIMETER, email, rating and counter, or none. */
+inline TagLib::StringList popularimeter_parts(const TagLib::ASF::Attribute& attribute) {
+    const auto parts = attribute.toString().split("|");
+    bool isNumber = false;
+    if (parts.size() == 3) parts[1].toInt(&isNumber);
+    return isNumber ? parts : TagLib::StringList();
+}
+
+/**
+ * TagLib-Wasm up to 3.0.3 wrote a rating, from 0 to 1, to this attribute. It goes where a
+ * rating is changed now, so one that stands beside another is the newer.
+ */
+inline constexpr const char* kOldRating = "RATING";
+
+/** The ratings \a tag shows, each once: of the three attributes, the first that has any. */
+inline TagLib::StringList shown_ratings(const TagLib::ASF::Tag* tag) {
+    using TagLib::ASF::Attribute;
+    TagLib::StringList shown;
+    const auto show = [&shown](double rating) {
+        const TagLib::String text(format_rating(rating));
+        if (!shown.contains(text)) shown.append(text);
+    };
+    for (const auto& attribute : attributes_named(tag, kOldRating)) {
+        if (const auto rating = text_rating(attribute.toString().to8Bit(true))) show(*rating);
+    }
+    if (!shown.isEmpty()) return shown;
+    for (const auto& attribute : attributes_named(tag, kSharedUserRating)) {
+        if (attribute.type() != Attribute::UnicodeType) {
+            show(windows_rating(attribute.toULongLong()));
+            continue;
+        }
+        bool isNumber = false;
+        const int number = attribute.toString().toInt(&isNumber);
+        if (isNumber && number >= 0) show(windows_rating(number));
+    }
+    if (!shown.isEmpty()) return shown;
+    for (const auto& attribute : attributes_named(tag, kPopularimeter)) {
+        const auto parts = popularimeter_parts(attribute);
+        if (!parts.isEmpty()) show(popm_rating(parts[1].toInt()));
+    }
+    return shown;
+}
+
+/**
+ * Write \a rating wherever \a tag has one, or none to remove it. The one that it shows
+ * already changes nothing. A POPULARIMETER keeps its email and its counter, and one that
+ * states no rating stays.
+ */
+inline void set_rating(TagLib::ASF::Tag* tag, std::optional<double> rating) {
+    if (rating && shown_ratings(tag) == TagLib::StringList(TagLib::String(format_rating(*rating)))) {
+        return;
+    }
+    const bool isShared = !attributes_named(tag, kSharedUserRating).isEmpty();
+    const auto popularimeters = attributes_named(tag, kPopularimeter);
+    for (const char* name : {kOldRating, kSharedUserRating, kPopularimeter}) {
+        erase_attribute(tag, name);
+    }
+    bool isWritten = false;
+    for (const auto& attribute : popularimeters) {
+        const auto parts = popularimeter_parts(attribute);
+        if (parts.isEmpty()) {
+            tag->addAttribute(kPopularimeter, attribute);
+            continue;
+        }
+        if (!rating) continue;
+        TagLib::ASF::Attribute changed(
+            parts[0] + "|" + TagLib::String::number(popm_byte(*rating)) + "|" + parts[2]);
+        changed.setLanguage(attribute.language());
+        changed.setStream(attribute.stream());
+        tag->addAttribute(kPopularimeter, changed);
+        isWritten = true;
+    }
+    if (rating && (isShared || !isWritten)) {
+        tag->addAttribute(kSharedUserRating,
+                          TagLib::ASF::Attribute(windows_number(*rating)));
+    }
+}
+
 /** The attributes that TagLib makes of \a values for \a key, in an empty tag. */
 inline TagLib::ASF::AttributeListMap made_attributes(const TagLib::String& key,
                                                      const TagLib::StringList& values) {
@@ -167,6 +266,7 @@ inline bool holds_value(const TagLib::ASF::Attribute& attribute,
 
 /** Whether the attributes of \a key can hold \a values. */
 inline bool holds_values(const TagLib::String& key, const TagLib::StringList& values) {
+    if (key == "RATING") return property_rating(values).has_value();
     for (const auto& [name, attributes] : made_attributes(key, values)) {
         for (unsigned int i = 0; i < attributes.size() && i < values.size(); ++i) {
             if (!holds_value(attributes[i], values[i])) return false;
@@ -178,6 +278,11 @@ inline bool holds_values(const TagLib::String& key, const TagLib::StringList& va
 /** Apply one key's edit; see the file comment. */
 inline void apply_key(TagLib::ASF::Tag* tag, const TagLib::String& key,
                       const TagLib::StringList& values) {
+    if (key == "RATING") {
+        const auto rating = property_rating(values);
+        if (rating || values.isEmpty()) set_rating(tag, rating);
+        return;
+    }
     TagLib::StringList probe = values;
     if (probe.isEmpty()) probe.append(TagLib::String("1"));
     TagLib::ASF::Tag scratch;
@@ -231,7 +336,15 @@ inline void merge_asf_reads(const TagLib::ASF::Tag* tag,
         const auto values = asf_properties_detail::content_values(tag, field);
         if (!values.isEmpty()) props[field.property] = values;
     }
-    for (const auto& name : props.unsupportedData()) {
+    const auto ratings = asf_properties_detail::shown_ratings(tag);
+    if (ratings.isEmpty()) props.erase("RATING");
+    else props["RATING"] = ratings;
+    TagLib::StringList unread = props.unsupportedData();
+    // TagLib takes a POPULARIMETER for a rating alone, and does not name it here.
+    for (const auto& [name, _] : attributes) {
+        if (name.upper() == asf_properties_detail::kPopularimeter) unread.append(name);
+    }
+    for (const auto& name : unread) {
         if (asf_properties_detail::is_content_attribute(name)) continue;
         const auto it = attributes.find(name);
         if (it == attributes.end() || props.contains(name)) continue;
