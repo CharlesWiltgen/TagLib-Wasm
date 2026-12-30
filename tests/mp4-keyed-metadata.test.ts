@@ -58,6 +58,31 @@ function withOrdinary(source: Uint8Array, ...atoms: Buffer[]): Uint8Array {
     Buffer.concat([file.subarray(0, end), more, file.subarray(end)]),
   );
 }
+/** \a source, whose audio comes first, with more \a fields under keys. */
+function withKeys(
+  source: Uint8Array,
+  fields: readonly (readonly [string, string])[],
+): Uint8Array {
+  const file = Buffer.from(source);
+  const [moov, udta, meta] = pathIn(file);
+  const keys = file.indexOf("keys", meta, "latin1") - 4;
+  const end = keys + file.readUInt32BE(keys);
+  const count = file.readUInt32BE(keys + 12);
+  const more = Buffer.concat(
+    fields.map(([key]) => atom("mdta", Buffer.from(key))),
+  );
+  for (const at of [moov, udta, meta, keys])
+    file.writeUInt32BE(file.readUInt32BE(at) + more.length, at);
+  file.writeUInt32BE(count + fields.length, keys + 12);
+  return withOrdinary(
+    new Uint8Array(
+      Buffer.concat([file.subarray(0, end), more, file.subarray(end)]),
+    ),
+    ...fields.map(([, value], i) =>
+      text(u32(count + 1 + i).toString("latin1"), value),
+    ),
+  );
+}
 /** A key that TagLib does not know, and its value. */
 const UNKNOWN = ["session_id", "case-17"];
 
@@ -202,6 +227,132 @@ for (const backend of ["wasi", "emscripten"] as const) {
           title: ["New"],
         });
       }
+    });
+
+    it("shows the fields that ffmpeg names in its own way, and edits them there", async () => {
+      const source = withKeys(new Uint8Array(await readFile(KEYED)), [
+        ["track", "3/12"],
+        ["date", "2020-05-01"],
+        ["album_artist", "Band"],
+        ["rate", "60"],
+        ["com.apple.iTunes:ISRC", "USX"],
+      ]);
+      using file = await open(source);
+      const shown = {
+        ...TAGS,
+        trackNumber: ["3/12"],
+        date: ["2020-05-01"],
+        albumArtist: ["Band"],
+        RATING: ["0.6"],
+        isrc: ["USX"],
+      };
+      expect(file.properties()).toStrictEqual(shown);
+      file.setProperties({ date: ["2021"], albumArtist: [] });
+      file.setRating(0.8);
+      expect(file.save()).toBe(true);
+      const { albumArtist: _, ...rest } = shown;
+      using again = await open(file.getFileBuffer());
+      expect(again.properties()).toStrictEqual({
+        ...rest,
+        date: ["2021"],
+        RATING: ["0.8"],
+      });
+      const saved = Buffer.from(again.getFileBuffer());
+      expect(
+        ["2020-05-01", "Band", "creationdate", "rate", "case-17"].map(
+          (text) => saved.toString("latin1").split(text).length - 1,
+        ),
+      ).toStrictEqual([0, 0, 0, 1, 1]);
+    });
+
+    it("stores a custom field where other programs find it, or where it was", async () => {
+      const count = (file: AudioFile, text: string) =>
+        Buffer.from(file.getFileBuffer()).toString("latin1").split(text)
+          .length - 1;
+      const edit = {
+        replayGainTrackGain: ["-12.00 dB"],
+        isrc: ["NEW"],
+        "X-MINE": ["mine"],
+      };
+      const plain = new Uint8Array(await readFile(KEYED));
+      const keyed = withKeys(plain, [["com.apple.iTunes:ISRC", "OLD"]]);
+      for (const [source, underKeys] of [
+        [plain, 0],
+        [keyed, 1],
+      ] as const) {
+        using file = await open(source.slice());
+        file.setProperties(edit);
+        expect(file.save()).toBe(true);
+        using again = await open(file.getFileBuffer());
+        expect(again.properties()).toStrictEqual({ ...TAGS, ...edit });
+        // ffmpeg applies the gain of an ordinary atom, and of no "com.apple.iTunes:" key.
+        expect([
+          count(again, "com.apple.iTunes:"),
+          count(again, "----"),
+          count(again, "OLD"),
+        ]).toStrictEqual([underKeys, 3 - underKeys, 0]);
+      }
+    });
+
+    it("keeps the bytes of ordinary tags that are not edited", async () => {
+      const data = (type: number, language: number, value: Buffer) =>
+        atom("data", u32(type), u32(language), value);
+      const custom = (name: string, ...values: Buffer[]) =>
+        atom(
+          "----",
+          atom("mean", u32(0), Buffer.from("com.apple.iTunes")),
+          atom("name", u32(0), Buffer.from(name)),
+          ...values,
+        );
+      const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+      const ordinary = [
+        custom("NUMBER", data(21, 0, Buffer.from([0, 0, 1, 0]))),
+        custom("BINARY", data(0, 0, Buffer.from([0xff, 0xfe, 0, 1]))),
+        custom("TEXT", data(1, 0, Buffer.from("one"))),
+        atom("trkn", data(0, 0, Buffer.from([0, 0, 0, 3, 0, 12, 0, 0]))),
+        atom("tmpo", data(21, 0, Buffer.from([0, 0, 0, 120]))),
+        atom("aART", data(1, 0x55c4, Buffer.from("Band"))),
+        atom("covr", data(14, 0, png), atom("name", Buffer.from("a.png"))),
+        atom("rate", data(1, 0, Buffer.from("60"))),
+      ];
+      let bytes = withOrdinary(
+        new Uint8Array(await readFile(KEYED)),
+        ...ordinary,
+      );
+      for (const title of ["One", "Two"]) {
+        using file = await open(bytes);
+        const before = { ...file.properties(), title: [title] };
+        file.setProperty("title", title);
+        expect(file.save()).toBe(true);
+        bytes = new Uint8Array(file.getFileBuffer());
+        using again = await open(bytes.slice());
+        expect(again.properties()).toStrictEqual(before);
+      }
+      const saved = Buffer.from(bytes);
+      expect(ordinary.map((one) => saved.includes(one))).toStrictEqual(
+        ordinary.map(() => true),
+      );
+    });
+
+    it("holds a field once after an edit, wherever it was", async () => {
+      const source = withOrdinary(
+        withKeys(new Uint8Array(await readFile(KEYED)), [
+          ["album_artist", "Key"],
+        ]),
+        text("aART", "Ordinary"),
+        text("soar", "Sorted"),
+      );
+      using file = await open(source);
+      expect(file.getProperty("albumArtist")).toStrictEqual(["Ordinary"]);
+      file.setProperties({ albumArtist: ["New"], artistSort: ["Newer"] });
+      expect(file.save()).toBe(true);
+      const saved = Buffer.from(file.getFileBuffer());
+      using again = await open(new Uint8Array(saved));
+      expect(again.getProperty("albumArtist")).toStrictEqual(["New"]);
+      expect(again.getProperty("artistSort")).toStrictEqual(["Newer"]);
+      expect(
+        ["Key", "Ordinary", "Sorted"].map((old) => saved.includes(old)),
+      ).toStrictEqual([false, false, false]);
     });
 
     it("is without tags once they are cleared", async () => {

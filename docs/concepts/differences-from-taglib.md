@@ -907,18 +907,22 @@ shown.
 **Tests.** `tests/mp4-untouched-atoms.test.ts` and
 `tests/mp4-genre-precedence.test.ts`.
 
-### MP4: QuickTime's form of tags has room for 12 fields
+### MP4: QuickTime's form of tags does not have room for every field
 
 **TagLib.** Some M4A files have a list of names and a list of values for them, as ffmpeg writes with
-`-movflags use_metadata_tags`. TagLib 2.3.3 reads and writes 12 text fields there, such as the title
-and the artist. It skips an edit to any other field, and the save reports success. TagLib up to 2.3.2
-wrote ordinary MP4 tags into the same list. TagLib 2.3.3 does not read those.
+`-movflags use_metadata_tags`. TagLib 2.3.3 reads and writes text, pictures, ratings and all fields
+that it has a property for there. It skips an edit to any other field, such as a custom one of
+another program (`----:org.example:name`), and the save reports success. It stores ReplayGain, the
+ISRC and other custom fields under names of its own, such as `com.apple.iTunes:ISRC`, and ffmpeg
+does not apply a gain that is stored so. TagLib up to 2.3.2 wrote ordinary MP4 tags into the same
+list. TagLib 2.3.3 does not read those.
 
-**TagLib-Wasm.** Reads both, and an ordinary tag counts first, as it is newer. A save writes the 12
-fields in QuickTime's form, and all others, such as a track number, a rating or a picture, as
-ordinary tags behind them. Other programs, such as ffmpeg, read both. Names that TagLib does not know
-keep their values and are not shown, for example ffmpeg's `track` and `date`. A date that you set
-stands beside ffmpeg's under Apple's name for it, `creationdate`, and ffprobe shows both.
+**TagLib-Wasm.** Reads both, and an ordinary tag counts first, as it is newer. An edit is written in
+QuickTime's form where TagLib can store the same value there, and as an ordinary tag behind it where
+not. Custom fields are written as ordinary tags too, which ffmpeg understands, except where the file
+has them in QuickTime's form as TagLib writes it. An ordinary tag that was not edited keeps its bytes,
+unless the field is in both places. Names that TagLib does not know keep their values and are not
+shown. A text that is no number, under a name for one, is shown as TagLib reads it: a track `A1` as 0. The file keeps the text until the field gets another value.
 
 **Tests.** `tests/mp4-keyed-metadata.test.ts`.
 
@@ -1146,16 +1150,21 @@ description").
 
 **TagLib.** A WMA file keeps its attributes in up to three places, and
 `ASF::File::save()` writes the first value of an attribute to one of them and the
-rest to another. In most files the second one is read first, so the genres
-`Pop, Rock, Jazz` came back as `Rock, Jazz, Pop`, and moved on with each further
-save, whatever was edited. Covers changed places in the same way.
+rest to another. Up to 2.3.2 it read them as they stand in the file, in most of them the second
+place first, so the genres `Pop, Rock, Jazz` came back as `Rock, Jazz, Pop`, and moved on with each
+further save, whatever was edited. TagLib 2.3.3 reads the first place first. That still changes the
+order where the first value cannot stand there, as with a cover of more than 64 KB before a small one.
 
 **TagLib-Wasm.** Values, and covers, keep the order they were given in or read
 in, in every layout, through any number of saves. A value is stored where TagLib
-stores it, except where that cannot give the order, as with a small cover before
-one of more than 64 KB: then all values of that attribute go to the place
-(the Metadata Library) that holds the large one
-(`src/capi/taglib_asf_value_order.h`).
+stores it, except where that cannot give the order: then all values of that attribute go to the
+place (the Metadata Library) that holds the large one (`src/capi/taglib_asf_value_order.h`).
+
+**Files of earlier releases.** TagLib-Wasm 1.7.0 to 3.0.3 stored several values, and covers, so that
+TagLib up to 2.3.2 read most files in order. In most of these files, TagLib 2.3.3 shows the last value
+first, as Mutagen does; in files of 3.0.0 to 3.0.3, second in an artist, title, copyright or comment.
+No value is lost. Such a file looks like one that another program wrote on purpose, so this is not
+corrected. Set the field again to store its order.
 
 **Tests.** `tests/asf-physical-records.test.ts` and
 `tests/multi-value-tags.test.ts`.

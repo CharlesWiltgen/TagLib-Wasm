@@ -3,14 +3,19 @@
  * ("keys"), and a tag list whose atoms go by the numbers of those. ffmpeg writes them with
  * `-movflags use_metadata_tags`.
  *
- * THE TAGLIB BEHAVIOR. TagLib reads and writes 12 text fields there (mp4tag.cpp, saveKeyed).
- * It skips an edit to any other field, and the save reports success. It does not read the
- * atoms with ordinary names that can stand in the same list: TagLib up to 2.3.2, and with it
- * TagLib-Wasm up to 3.0.3, wrote all tags so, and other programs read them.
+ * THE TAGLIB BEHAVIOR. TagLib has keys for many fields, but not for all (mp4tag.cpp,
+ * keyForItemName). It skips an edit to any other field, and the save reports success. It does
+ * not read the atoms with ordinary names that can stand in the same list: TagLib up to 2.3.2,
+ * and with it TagLib-Wasm up to 3.0.3, wrote all tags so, and other programs read them.
  *
- * Here such atoms are read, before the keyed ones, as they are newer. A save leaves to TagLib
- * what it can store under a key, and writes the rest as atoms with ordinary names behind that.
- * TagLib is asked which is which. A field that both had ends up under its key.
+ * Here such atoms are read, before the keyed ones, as they are newer. One that was not edited
+ * keeps its bytes, unless the field has a key too. A save leaves to TagLib what else it can
+ * store under a key with the same value, and writes the rest as atoms with ordinary names
+ * behind that. TagLib is asked which is which. A field that both had ends up in one place.
+ *
+ * TagLib's key for a custom field, "com.apple.iTunes:ISRC", is its own: ffmpeg does not take
+ * that for the ISRC, nor a gain there for ReplayGain, but does so for the ordinary atom. A
+ * custom field is therefore stored under a key only where it has that key already.
  */
 #pragma once
 
@@ -62,7 +67,7 @@ inline void read_named(TagLib::File* file, const Atoms& atoms, TagLib::MP4::Tag*
     }
 }
 
-/** Whether TagLib stores \a item, named \a name, under a key: in an empty file. */
+/** Whether TagLib stores \a item, named \a name, under a key as it is: in an empty file. */
 inline bool has_key(const TagLib::String& name, const Item& item) {
     const auto atom = [](const char* type, const ByteVector& content) {
         return ByteVector::fromUInt(content.size() + 8) + ByteVector(type) + content;
@@ -84,8 +89,17 @@ inline bool has_key(const TagLib::String& name, const Item& item) {
     file->tag()->setItem(name, item);
     if (!file->save()) return false;
     const auto saved = open();
-    return saved->tag() != nullptr && saved->tag()->contains(name);
+    if (saved->tag() == nullptr) return false;
+    Item stored = saved->tag()->item(name);
+    // TagLib writes text of no stated type as UTF-8, and says so when it reads that.
+    if (item.atomDataType() == TagLib::MP4::TypeUndefined) {
+        stored.setAtomDataType(TagLib::MP4::TypeUndefined);
+    }
+    return stored == item;
 }
+
+/** Whether \a name is that of a custom field, "----:com.apple.iTunes:ISRC". */
+inline bool is_custom(const TagLib::String& name) { return name.startsWith("----:"); }
 
 /** Whether \a tag has \a item as \a name. */
 inline bool holds(const TagLib::MP4::Tag& tag, const TagLib::String& name, const Item& item) {
@@ -123,8 +137,12 @@ inline std::optional<TagLib::ByteVector> hold_named_mp4_atoms(TagLib::MP4::File*
     std::set<TagLib::String> kept;
     const TagLib::MP4::ItemMap items = mp4->tag()->itemMap();
     for (const auto& [name, item] : items) {
-        if (holds(keyed, name, item) || has_key(name, item)) continue;
-        if (holds(stored, name, item)) kept.insert(name);
+        if (holds(keyed, name, item)) continue;
+        const bool isUnedited = holds(stored, name, item);
+        const bool belongsUnderKey =
+            keyed.contains(name) || (!isUnedited && !is_custom(name));
+        if (belongsUnderKey && has_key(name, item)) continue;
+        if (isUnedited) kept.insert(name);
         else edited.append(factory->renderItem(name, item));
         mp4->tag()->removeItem(name);
     }

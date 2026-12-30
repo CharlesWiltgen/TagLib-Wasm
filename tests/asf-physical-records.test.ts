@@ -1,9 +1,9 @@
 /**
  * ASF physical-record scope (round-5 review):
  *
- * - Multi-value rotation compensation follows TagLib's actual serializer
- *   partitioning (first ECDO-eligible value, first Metadata-eligible value,
- *   rest to Metadata Library) and the file's actual header-object parse order
+ * - Values keep their order although TagLib deals them out to three objects (the
+ *   first ECDO-eligible value, the first Metadata-eligible value, the rest to the
+ *   Metadata Library) and reads those in that order
  *   (src/capi/taglib_asf_value_order.h).
  * - The legacy numeric WM/Track attribute is owned by the track property on
  *   read and cleared with WM/TrackNumber.
@@ -412,7 +412,7 @@ describe("ASF multi-value rotation follows serializer partitioning and parse ord
       const tl = await TagLib.initialize({ forceWasmType: backend });
       // TagLib writes the first plain value to the ECDO, the first with a stream
       // to the Metadata object, and the rest, or one over 65535 bytes, to the
-      // Metadata Library; it reads them in file order.
+      // Metadata Library; it reads the objects in that order.
       const kinds = {
         plain: {},
         language: { language: 1036 },
