@@ -231,23 +231,16 @@ inline bool flac_block_takes_audio(TagLib::File* file) {
     return false;
 }
 
-/** The header of a WMA file has to end where its audio, the data object, starts. */
+/**
+ * The header of a WMA file has to end where its audio, the data object, starts: a save replaces
+ * all in front of that. The objects in the header do not show where it is, as their sizes can be
+ * wrong too.
+ */
 inline bool asf_header_out_of_bounds(TagLib::File* file) {
     const ByteVector dataObject(
         "\x36\x26\xB2\x75\x8E\x66\xCF\x11\xA6\xD9\x00\xAA\x00\x62\xCE\x6C", 16);
-    constexpr offset_t kObject = 24;
-    constexpr int kMaxObjects = 50000;
     const auto stated = read_at(file, 16, 8).toLongLong(false);
-    offset_t at = 30;
-    for (int count = 0; count < kMaxObjects; ++count) {
-        const ByteVector head = read_at(file, at, kObject);
-        if (head.size() < kObject) return false;
-        if (head.startsWith(dataObject)) return stated != at;
-        const auto size = head.toLongLong(16U, false);
-        if (size < kObject || size > file->length() - at) return false;
-        at += size;
-    }
-    return false;
+    return read_at(file, stated, dataObject.size()) != dataObject && file->find(dataObject) >= 0;
 }
 
 /**

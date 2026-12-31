@@ -69,6 +69,18 @@ const tta = await readFile(FIXTURE_PATH.tta);
 /** The same without the ID3v2 tag it starts with. */
 const ttaAudio = tta.subarray(tta.indexOf("TTA1", 0, "latin1"));
 const wma = await readFile(FIXTURE_PATH.wma);
+/** The WMA with \a more bytes stated for its header, and \a moreInLast for its last object. */
+const wmaStating = (more: number, moreInLast: number) =>
+  changed(wma, (copy) => {
+    let last = 30;
+    for (let i = 1; i < copy.readUInt32LE(24); i++) {
+      last += Number(copy.readBigUInt64LE(last + 16));
+    }
+    expect(last + Number(copy.readBigUInt64LE(last + 16))).toBe(wmaSize);
+    copy.writeBigUInt64LE(BigInt(wmaSize + more), 16);
+    const size = copy.readBigUInt64LE(last + 16);
+    copy.writeBigUInt64LE(size + BigInt(moreInLast), last + 16);
+  });
 const mka = await readFile(FIXTURE_PATH.mka);
 const m4a = await readFile(join(DATA, "has-tags.m4a"));
 const dsf = await readFile(join(DATA, "empty10ms.dsf"));
@@ -161,6 +173,14 @@ const DAMAGED: [string, string, Buffer][] = [
       "wma",
       changed(wma, (copy) => copy.writeBigUInt64LE(BigInt(size), 16)),
     ],
+  ),
+  // One object of the header states a wrong size too, so none leads to the audio.
+  ...[2, 4096, -2].flatMap((more) =>
+    [60000, more, -1].map((moreInLast): [string, string, Buffer] => [
+      `a WMA header of ${more} bytes too many, with ${moreInLast} in its last object`,
+      "wma",
+      wmaStating(more, moreInLast),
+    ]),
   ),
   ["Matroska tags that take in the audio", "mka", endlessTags],
   [
@@ -353,6 +373,19 @@ DAMAGED.push(
 const INTACT: [string, string, Buffer, Buffer][] = [
   // Up to the end of the meta, which they reach.
   ["MP4 tags of size 0", "m4a", atomSize("ilst", () => 0), audioAtom],
+  // The header ends where the audio starts, so a save takes nothing from it.
+  ...[60000, 100, 2, -1].map((more): [string, string, Buffer, Buffer] => [
+    `a WMA whose last header object states ${more} bytes too many`,
+    "wma",
+    wmaStating(0, more),
+    wma.subarray(wmaSize),
+  ]),
+  [
+    "a WMA header without audio",
+    "wma",
+    wma.subarray(0, wmaSize),
+    Buffer.alloc(0),
+  ],
   ...(
     [
       ["a FLAC", flacEndingWith(PADDING, 0), flacAudio],
