@@ -155,6 +155,17 @@ The tags are read as one:
   reads them.
 - ID3v2 tags at the end of a file are not read, as in TagLib.
 
+## The title in the header of a Matroska file
+
+A Matroska or WebM file can have a title in its header, besides its tags. FFmpeg and `mkvmerge` write
+it there and nowhere else. It counts like a title in a further tag:
+
+- It is shown where the tags have no title.
+- When you change the title, the tags and the header both get the new one. Of several titles, the
+  header gets the first. When you remove the title, or call `clearTags()`, it goes from both.
+- Any other edit leaves it as it is, and does not copy it to the tags.
+- A header without a title gains none.
+
 ## Several parts in a Matroska file
 
 A Matroska or WebM file can have several parts for tags, and a damaged one several parts for

@@ -1282,6 +1282,18 @@ nothing.
 
 ## Matroska
 
+### Matroska: the title in the header is not shown, and an edit leaves the old one
+
+**TagLib.** FFmpeg and `mkvmerge` write the title of a file to its header, and not to its tags.
+`tag()->title()` falls back to that title, but `properties()` leaves it out. TagLib cannot write it:
+after an edit of the title, the tags have the new one, and MKVToolNix goes on showing the old one.
+
+**TagLib-Wasm.** The title in the header counts like one in a further tag. It is shown where the
+tags have none, and changes with the title, or goes with it. A header without a title gains none.
+See [Files with multiple tags](./files-with-multiple-tags.md#the-title-in-the-header-of-a-matroska-file).
+
+**Tests.** `tests/matroska-header-title.test.ts`.
+
 ### Matroska: an edit deletes nested chapters and tags
 
 **TagLib.** Each save writes all chapters and tags anew, from what TagLib has read of them. It does

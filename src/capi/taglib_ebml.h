@@ -87,6 +87,7 @@ inline std::optional<EbmlElement> ebml_element(EbmlHeads& heads, offset_t at) {
 
 constexpr unsigned int kSegment = 0x18538067;
 constexpr unsigned int kSeekHead = 0x114D9B74;
+constexpr unsigned int kInfo = 0x1549A966;
 constexpr unsigned int kCluster = 0x1F43B675;
 constexpr unsigned int kCues = 0x1C53BB6B;
 constexpr unsigned int kAttachments = 0x1941A469;
@@ -103,7 +104,7 @@ inline bool is_written_ebml(unsigned int id) {
 /** An element that no part of a segment can hold: such a part itself, or another file. */
 inline bool is_top_ebml(unsigned int id) {
     return is_written_ebml(id) || id == kCluster || id == kSegment ||
-           id == 0x1549A966 /* Info */ || id == 0x1654AE6B /* Tracks */ ||
+           id == kInfo || id == 0x1654AE6B /* Tracks */ ||
            id == 0x1A45DFA3 /* EBML */;
 }
 

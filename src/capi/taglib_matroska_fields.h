@@ -13,6 +13,7 @@
 
 #include <matroskaelement.h>
 #include <matroskafile.h>
+#include <matroskaproperties.h>
 #include <matroskasimpletag.h>
 #include <matroskatag.h>
 #include <tbytevectorstream.h>
@@ -68,6 +69,22 @@ inline ByteVector element_around(unsigned int id, const ByteVector& body) {
     const ByteVector stated =
         ByteVector::fromULongLong(body.size() | 1ULL << (7 * width)).mid(8 - width);
     return wide.mid(zeros) + stated + body;
+}
+
+/** An element of \a size bytes, two or more, that holds nothing. */
+inline ByteVector empty_space(unsigned int size) {
+    constexpr unsigned int kShortHead = 2;
+    constexpr unsigned int kWideHead = 9;
+    ByteVector bytes(size, '\0');
+    bytes[0] = static_cast<char>(kVoid);
+    if (size < kWideHead) {
+        bytes[1] = static_cast<char>(0x80 | (size - kShortHead));
+    } else {
+        const ByteVector stated = ByteVector::fromLongLong(size - kWideHead);
+        std::copy(stated.begin(), stated.end(), bytes.begin() + 1);
+        bytes[1] = 1;
+    }
+    return bytes;
 }
 
 /**
@@ -214,6 +231,31 @@ inline bool is_shown(const SimpleTag& field) {
 inline TagLib::String order_key(const SimpleTag& field) {
     const TagLib::String shown = shown_key(field);
     return shown.isEmpty() ? "=" + field.name() : shown;
+}
+
+/** The titles that properties() shows of \a fields. */
+inline TagLib::StringList titles_of(const SimpleTagsList& fields) {
+    TagLib::Matroska::Tag scratch;
+    scratch.addSimpleTags(fields);
+    TagLib::StringList titles;
+    for (const TagLib::String& title : scratch.properties().value("TITLE")) {
+        if (!title.isEmpty()) titles.append(title);
+    }
+    return titles;
+}
+
+/** \a fields of the tags, and the \a title in the header of the file where they have none. */
+inline SimpleTagsList with_header_title(SimpleTagsList fields, const TagLib::String& title) {
+    if (!title.isEmpty() && titles_of(fields).isEmpty()) {
+        fields.append(SimpleTag("TITLE", title, SimpleTag::TargetTypeValue::Track));
+    }
+    return fields;
+}
+
+/** The title in the header of \a file, as it was opened. */
+inline TagLib::String header_title(const TagLib::Matroska::File& file) {
+    const auto* properties = file.audioProperties();
+    return properties != nullptr ? properties->title() : TagLib::String();
 }
 
 inline bool same_targets(const SimpleTag& a, const SimpleTag& b) {
@@ -380,6 +422,17 @@ inline TagInFile tag_in_file(const Part& part) {
 }
 
 }  // namespace matroska_detail
+
+/** Once \a file is read with its tags: show the title in its header where these have none. */
+inline void read_header_title(TagLib::File* file) {
+    using namespace matroska_detail;
+    auto* matroska = dynamic_cast<TagLib::Matroska::File*>(file);
+    if (matroska == nullptr) return;
+    const auto* tag = matroska->tag(false);
+    const SimpleTagsList fields = tag != nullptr ? tag->simpleTagsList() : SimpleTagsList();
+    const SimpleTagsList shown = with_header_title(fields, header_title(*matroska));
+    if (shown.size() > fields.size()) matroska->tag(true)->addSimpleTag(shown.back());
+}
 
 }  // namespace taglib_wasm
 

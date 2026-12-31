@@ -357,7 +357,8 @@ describe("the parts of a Matroska file that TagLib does not read", () => {
           }),
       ]) {
         using file = await taglib.open(bytes.slice());
-        expect(file.properties()).toStrictEqual({});
+        // From the header of the file.
+        expect(file.properties()).toStrictEqual({ title: ["Kiss"] });
         edit(file);
         expectThrows(() => file.save(), "SAVE_REFUSED", "unreadable-parts");
         expect(Buffer.from(file.getFileBuffer()).equals(bytes)).toBe(true);

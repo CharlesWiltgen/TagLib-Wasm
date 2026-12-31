@@ -76,18 +76,7 @@ inline ByteVector bytes_of(TagLib::File* file, const EbmlElement& part) {
 
 /** Put empty space in the place of \a part. */
 inline void clear_part(TagLib::File* file, const EbmlElement& part) {
-    constexpr offset_t kShortHead = 2;
-    constexpr offset_t kWideHead = 9;
-    const offset_t size = *part.end - part.start;
-    ByteVector bytes(static_cast<unsigned int>(size), '\0');
-    bytes[0] = static_cast<char>(kVoid);
-    if (size < kWideHead) {
-        bytes[1] = static_cast<char>(0x80 | (size - kShortHead));
-    } else {
-        const ByteVector stated = ByteVector::fromLongLong(size - kWideHead);
-        std::copy(stated.begin(), stated.end(), bytes.begin() + 1);
-        bytes[1] = 1;
-    }
+    const ByteVector bytes = empty_space(static_cast<unsigned int>(*part.end - part.start));
     file->seek(part.start);
     file->writeBlock(bytes);
 }

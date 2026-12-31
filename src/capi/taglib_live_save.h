@@ -23,7 +23,8 @@
  *   - an MP4 atom around the tags that states 0, "up to the end of the file", states its
  *     size (taglib_tag_bounds.h);
  *   - in a Matroska file, the sizes and the index for seeking go together
- *     (taglib_matroska_sizes.h);
+ *     (taglib_matroska_sizes.h), and the title in its header changes with the one that is
+ *     shown (taglib_matroska_title.h);
  *   - an Ogg file that is joined to the edited one keeps its page numbers
  *     (taglib_ogg_streams.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags, and a block
@@ -57,6 +58,7 @@
 #include "taglib_later_id3v2.h"
 #include "taglib_matroska_sizes.h"
 #include "taglib_matroska_tags.h"
+#include "taglib_matroska_title.h"
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
 #include "taglib_mp4_keyed.h"
@@ -417,7 +419,9 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     // writer: an ambiguous reparse is a failed save, not a silent switch.
     if (typeid(*reparsed) != establishedClass) return outcome;
     if (!taglib_wasm::settle_mp4_positions(reparsed, positions)) return outcome;
-    if (!taglib_wasm::holds_matroska(reparsed, matroska)) return outcome;
+    const auto reopened = [&] { return reparse() && ref != nullptr ? ref->file() : nullptr; };
+    if (!taglib_wasm::settle_header_title(reparsed, matroska, reopened)) return outcome;
+    if (!taglib_wasm::holds_matroska(ref->file(), matroska)) return outcome;
     outcome.status = LiveSaveStatus::Saved;
     return outcome;
 }
