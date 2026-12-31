@@ -1,0 +1,1 @@
+Reviewed: two rounds by an independent agent (Opus, high effort), accepted; its last small finding (a new description of one picture dropped another that cannot be read) is fixed with a test. Accepted remainder: on WASI, adding a picture beside one attachment of 250 MB runs out of memory; a sole cover that cannot be read is not removed by removePictures().
