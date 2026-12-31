@@ -41,6 +41,8 @@ consumed by `tests/matroska-live-recordings.test.ts`:
 - `live-mediabunny.webm`: Opus packets of ffmpeg, written by mediabunny's `WebMOutputFormat` with
   `appendOnly: true`
 - `live-gstreamer.webm`: `audiotestsrc ! opusenc ! taginject ! webmmux streamable=true`
+- `live-chrome-saved-twice.webm`: `live-chrome.webm` after two saves with TagLib-Wasm 3.0.3, for
+  `tests/matroska-several-tags.test.ts`, which says what they stored
 
 ### Codec-identity fixtures
 

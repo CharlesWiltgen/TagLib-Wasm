@@ -704,16 +704,8 @@ inline bool replace_own_picture(TagLib::File* file, const TagLib::VariantMap& pi
         // Matroska attachments carry no picture type; the projection maps
         // every image attachment to "Other".
         if (typeName == "Other") {
-            auto* attachments = matroska->attachments(true);
-            std::vector<unsigned long long> imageUids;
-            for (const auto& attached : attachments->attachedFileList()) {
-                if (attached.mediaType().startsWith("image/")) {
-                    imageUids.push_back(attached.uid());
-                }
-            }
-            for (const auto uid : imageUids) {
-                attachments->removeAttachedFile(uid);
-            }
+            // Not by UID, which a font can have too.
+            matroska->setComplexProperties("PICTURE", {});
         }
         append_matroska_picture(matroska, picture);
         return true;

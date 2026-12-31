@@ -154,3 +154,22 @@ The tags are read as one:
   one tag; once a save has made one tag of those in front of them, the next open
   reads them.
 - ID3v2 tags at the end of a file are not read, as in TagLib.
+
+## Several parts in a Matroska file
+
+A Matroska or WebM file can have several parts for tags, and a damaged one several parts for
+attachments, which hold its pictures. TagLib-Wasm up to 3.0.3 made such files itself: each save of a
+WebM recording that Chrome made in pieces added new parts. The parts are read as one:
+
+- The newest part, which is the last in the file, comes first. A field that it doesn't have
+  comes from the next one that does. All pictures count as one field.
+- **Once an edit changes the tags, one part for tags is written.** Values you weren't shown,
+  such as an older title, are then gone. A field for a single track, which isn't shown, stays
+  unless a newer part has the same one. Pictures and the parts for attachments work in the
+  same way. Attached files that are no pictures, such as fonts, stay.
+- An edit of only the text leaves the attachments as they are, and an edit of only the
+  pictures leaves the tags. If the newest part is damaged, though, a save can write it
+  anew, from what can be read of it and of the older ones.
+- A damaged older part stays as it is. It is not read while there is a newer one.
+- In a file with an index, one part is read: the last that the index leads to. An edit
+  leaves the others as they are.

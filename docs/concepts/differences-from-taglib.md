@@ -1330,14 +1330,29 @@ JavaScript libraries mediabunny (`appendOnly`) and webm-muxer (`streaming`).
   audio. A new title is written there, but not shown when the file is opened again.
 
 **TagLib-Wasm.** Tags behind such clusters are found. Where an earlier version wrote several, one
-for each save, the last ones are shown. A save leaves the size of the file unknown, as it was. A file
-that has lost its first second in this way is put right by the next edit that is saved, unless
-another program has added something behind it.
+for each save, they are read as one (see the next section). A save leaves the size of the file
+unknown, as it was. A file that has lost its first second in this way is put right by the next edit
+that is saved, unless another program has added something behind it.
 
 Programs that look for tags only in front of the audio, or by the index, do not show those of a
 file without one. ffmpeg is one of these.
 
 **Tests.** `tests/matroska-live-recordings.test.ts`.
+
+### Matroska: a removed title or picture comes back, and older tags are hidden
+
+**TagLib.** A Matroska file can have several parts for tags. TagLib reads the last one alone, and
+treats attachments, such as pictures, in the same way. A field that only an older part has is not
+shown. Once the last part is removed, the older one shows again: a title that was replaced, or a
+picture that was deleted. Such files are real: TagLib 2.3.2, and with it TagLib-Wasm up to 3.0.3,
+add a new part with each save of a WebM recording that Chrome made in pieces.
+
+**TagLib-Wasm.** The parts are read as one. Each field, and the pictures, come from the newest part
+that has them. An edit leaves one part with all fields that were shown, and no old value stays
+behind. See [Files with multiple tags](./files-with-multiple-tags.md#several-parts-in-a-matroska-file)
+for the details.
+
+**Tests.** `tests/matroska-several-tags.test.ts`.
 
 ### Matroska: after an edit, the index for seeking leads to the wrong places
 

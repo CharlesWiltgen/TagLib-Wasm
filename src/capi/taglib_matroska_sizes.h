@@ -49,16 +49,21 @@ inline ByteVector wide_size(offset_t size) {
 
 }  // namespace matroska_sizes_detail
 
+/** What \a file is made of as far as TagLib reads it, if it is a Matroska file. */
+inline ebml_detail::MatroskaLayout matroska_opening_layout(TagLib::File* file) {
+    if (dynamic_cast<TagLib::Matroska::File*>(file) == nullptr) return {};
+    ebml_detail::EbmlHeads heads(file);
+    return ebml_detail::matroska_layout(file, heads, true);
+}
+
 /**
- * For each row of clusters with one that states no size: one cluster that takes up all of the
+ * For each row of \a clusters with one that states no size: one cluster that takes up all of the
  * row. TagLib steps over it, and reads nothing inside.
  */
-inline std::vector<LiveStream::Reading> matroska_readings(TagLib::File* file) {
+inline std::vector<LiveStream::Reading> matroska_readings(
+    const std::vector<ebml_detail::MatroskaCluster>& clusters) {
     using namespace matroska_sizes_detail;
     std::vector<LiveStream::Reading> readings;
-    if (dynamic_cast<TagLib::Matroska::File*>(file) == nullptr) return readings;
-    EbmlHeads heads(file);
-    const auto clusters = matroska_layout(file, heads, true).clusters;
     for (size_t i = 0; i < clusters.size(); ++i) {
         if (clusters[i].statesSize || !clusters[i].end) continue;
         const offset_t start = clusters[i].start;

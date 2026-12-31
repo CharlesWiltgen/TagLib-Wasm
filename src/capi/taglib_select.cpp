@@ -19,6 +19,7 @@
 #include "taglib_id3v23_text.h"
 #include "taglib_id3v2_file.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_matroska_several.h"
 #include "taglib_matroska_sizes.h"
 #include "taglib_mp4_keyed.h"
 #include "taglib_ogg_streams.h"
@@ -210,7 +211,8 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
         const taglib_wasm::LiveStream::Rereading rereading(*live, readings);
         file = parse_as(format, stream);
     }
-    if (auto clusters = taglib_wasm::matroska_readings(file.get());
+    const auto matroska = taglib_wasm::matroska_opening_layout(file.get());
+    if (auto clusters = taglib_wasm::matroska_readings(matroska.clusters);
         live != nullptr && !clusters.empty()) {
         const taglib_wasm::LiveStream::Rereading rereading(*live, std::move(clusters));
         // What stands behind the clusters can be damaged, or more than TagLib reads.
@@ -219,6 +221,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     }
     if (file == nullptr || !file->isValid()) return {};
     taglib_wasm::read_named_mp4_atoms(file.get());
+    taglib_wasm::read_older_matroska_parts(file.get(), matroska);
     taglib_wasm::resolve_mp4_genre_precedence(file.get());
     taglib_wasm::recover_ape_items(file.get());
     taglib_wasm::read_whole_id3v2_tag(file.get());
