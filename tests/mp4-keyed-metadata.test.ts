@@ -14,6 +14,7 @@ const TAGS = {
   artist: ["Test caller"],
   encodedBy: ["Lavf61.7.100"],
   title: ["Call 17"],
+  SESSION_ID: ["case-17"],
 };
 const u32 = (value: number) => {
   const bytes = Buffer.alloc(4);
@@ -30,6 +31,14 @@ const atom = (name: string, ...body: Buffer[]) => {
 };
 const text = (name: string, value: string) =>
   atom(name, atom("data", u32(1), u32(0), Buffer.from(value)));
+/** The custom field \a name, as an ordinary atom. */
+const customText = (name: string, value: string) =>
+  atom(
+    "----",
+    atom("mean", u32(0), Buffer.from("com.apple.iTunes")),
+    atom("name", u32(0), Buffer.from(name)),
+    atom("data", u32(1), u32(0), Buffer.from(value)),
+  );
 const PATH = ["moov", "udta", "meta", "ilst"];
 /** Where each atom of PATH starts. */
 const pathIn = (file: Buffer) =>
@@ -83,7 +92,7 @@ function withKeys(
     ),
   );
 }
-/** A key that TagLib does not know, and its value. */
+/** A key that is no known field, and its value. */
 const UNKNOWN = ["session_id", "case-17"];
 
 for (const backend of ["wasi", "emscripten"] as const) {
@@ -140,8 +149,8 @@ for (const backend of ["wasi", "emscripten"] as const) {
         bytes = new Uint8Array(file.getFileBuffer());
       }
       using file = await open(bytes);
-      const { artist, album, encodedBy, title } = file.properties();
-      expect({ artist, album, encodedBy, title }).toStrictEqual({
+      const { artist, album, encodedBy, title, SESSION_ID } = file.properties();
+      expect({ artist, album, encodedBy, title, SESSION_ID }).toStrictEqual({
         ...TAGS,
         title: ["New"],
       });
@@ -235,7 +244,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
         ["date", "2020-05-01"],
         ["album_artist", "Band"],
         ["rate", "60"],
-        ["com.apple.iTunes:ISRC", "USX"],
+        ["ISRC", "USX"],
       ]);
       using file = await open(source);
       const shown = {
@@ -265,7 +274,7 @@ for (const backend of ["wasi", "emscripten"] as const) {
       ).toStrictEqual([0, 0, 0, 1, 1]);
     });
 
-    it("stores a custom field where other programs find it, or where it was", async () => {
+    it("stores custom fields once, also where the file has them already", async () => {
       const count = (file: AudioFile, text: string) =>
         Buffer.from(file.getFileBuffer()).toString("latin1").split(text)
           .length - 1;
@@ -275,22 +284,23 @@ for (const backend of ["wasi", "emscripten"] as const) {
         "X-MINE": ["mine"],
       };
       const plain = new Uint8Array(await readFile(KEYED));
-      const keyed = withKeys(plain, [["com.apple.iTunes:ISRC", "OLD"]]);
-      for (const [source, underKeys] of [
-        [plain, 0],
-        [keyed, 1],
-      ] as const) {
+      const keyed = withKeys(plain, [["ISRC", "OLD"]]);
+      const ordinary = withOrdinary(plain, customText("ISRC", "OLD"));
+      for (const source of [plain, keyed, ordinary]) {
         using file = await open(source.slice());
         file.setProperties(edit);
         expect(file.save()).toBe(true);
         using again = await open(file.getFileBuffer());
         expect(again.properties()).toStrictEqual({ ...TAGS, ...edit });
-        // ffmpeg applies the gain of an ordinary atom, and of no "com.apple.iTunes:" key.
-        expect([
-          count(again, "com.apple.iTunes:"),
-          count(again, "----"),
-          count(again, "OLD"),
-        ]).toStrictEqual([underKeys, 3 - underKeys, 0]);
+        expect(
+          ["ISRC", "NEW", "X-MINE", "mine", "-12.00 dB", "OLD"].map((text) =>
+            count(again, text),
+          ),
+        ).toStrictEqual([1, 1, 1, 1, 1, 0]);
+        // Under a key, where other programs with TagLib find them.
+        expect(
+          ["mdtaISRC", "mdtaX-MINE"].map((text) => count(again, text)),
+        ).toStrictEqual([1, 1]);
       }
     });
 

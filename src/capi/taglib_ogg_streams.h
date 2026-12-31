@@ -1,11 +1,13 @@
 /**
- * @fileoverview An Ogg file with several streams, such as the sound of a video.
+ * @fileoverview An Ogg file that is cut off, and what stands behind it.
  *
- * TagLib writes a packet over everything from its first page to its last, the pages of
- * other streams between them included. Where that changes the number of pages, it
- * renumbers the pages behind them, of whatever stream, up to the first that ends one. So
- * a save is refused where it would write over another stream, and the numbers are put
- * right behind it (taglib_live_save.h).
+ * TagLib writes the text and the pictures over all that seems to hold them. Where they break
+ * off, that is more than their own: a page that lacks bytes takes in the pages behind it, and a
+ * joined file with the same stream number seems to go on with the text. Such a save is refused.
+ *
+ * Where a save changes the number of pages, TagLib counts on into a joined file with the same
+ * stream number, unless a page says that the stream ends. The numbers are put right behind it
+ * (taglib_live_save.h).
  *
  * TagLib takes the length of the audio from the last page, and since 2.3.3 from none where
  * that page is cut off, as in a download that broke off. ogg_readings hides such a page while
@@ -98,6 +100,18 @@ inline std::uint32_t checksum(const TagLib::ByteVector& bytes) {
     return sum;
 }
 
+/** Whether \a page of \a file lacks bytes, so that it takes in one behind it. */
+inline bool takes_in_page(TagLib::File* file, const Page& page) {
+    file->seek(page.offset);
+    // One that lacks a single byte takes in the "O".
+    TagLib::ByteVector bytes = file->readBlock(static_cast<size_t>(page.size) + 3);
+    if (bytes.find("OggS", 1) < 0) return false;
+    bytes.resize(std::min(bytes.size(), static_cast<unsigned int>(page.size)));
+    const unsigned int stated = bytes.toUInt(22U, false);
+    std::fill_n(bytes.begin() + 22, 4, '\0');
+    return checksum(bytes) != stated;
+}
+
 inline void renumber(TagLib::File* file, const Page& page, unsigned int number) {
     file->seek(page.offset);
     TagLib::ByteVector bytes = file->readBlock(static_cast<size_t>(page.size));
@@ -131,17 +145,15 @@ inline std::vector<LiveStream::Reading> ogg_readings(TagLib::File* file) {
     return {};
 }
 
-/** What a save has to know of an Ogg file with several streams. */
+/** What a save has to know of an Ogg file behind which another one stands. */
 struct OggStreams {
     /** The number in each page of the stream that TagLib edits. */
     unsigned int edited = 0;
-    /** Whether a page of another stream stands inside a packet that a save writes. */
-    bool isInterleaved = false;
+    /** Whether a packet that a save writes seems to hold something else of the file. */
+    bool isCutOff = false;
     /** The page numbers of the edited stream, in the order of the file. */
     std::vector<unsigned int> numbers;
-    /** Of the pages with another stream number, what a save must not change. */
-    std::vector<TagLib::ByteVector> others;
-    /** The same of a joined file that uses the number of the edited stream once more. */
+    /** Of the pages of a joined file with the same stream number, what a save must not change. */
     std::vector<TagLib::ByteVector> joined;
 };
 
@@ -171,22 +183,25 @@ inline OggStreams ogg_streams(TagLib::File* file) {
     const std::set<unsigned int> written =
         flac != nullptr ? flac->written_packets() : std::set<unsigned int>{1};
     unsigned int packet = 0;
-    bool isOpen = false;
     bool isJoined = false;
     each_page(file, [&](const Page& page) {
-        const bool isOther = page.stream != streams.edited;
-        if (!isOther && page.isFirst && !streams.numbers.empty()) {
+        if (page.stream != streams.edited) return true;
+        if (page.isFirst && !streams.numbers.empty()) {
             // Not where a page of the stream only has the mark of a first one.
             isJoined = isJoined || page.number != streams.numbers.back() + 1;
         }
-        if (isOther || isJoined) {
-            (isOther ? streams.others : streams.joined).push_back(page.marks);
-            if (isOpen && written.contains(packet)) streams.isInterleaved = true;
+        if (isJoined) {
+            streams.joined.push_back(page.marks);
+            if (!written.empty() && packet <= *written.rbegin()) streams.isCutOff = true;
             return true;
         }
         streams.numbers.push_back(page.number);
+        const auto from = written.lower_bound(packet);
+        if (from != written.end() && *from < packet + page.ended + (page.isOpen ? 1 : 0) &&
+            takes_in_page(file, page)) {
+            streams.isCutOff = true;
+        }
         packet += page.ended;
-        isOpen = page.isOpen;
         return true;
     });
     return streams;
@@ -195,24 +210,19 @@ inline OggStreams ogg_streams(TagLib::File* file) {
 /** After the save: give each page of \a file its number. */
 inline void settle_ogg_streams(TagLib::File* file, const OggStreams& streams) {
     using namespace ogg_streams_detail;
-    if (streams.others.empty() && streams.joined.empty()) return;
+    if (streams.joined.empty()) return;
     std::vector<Page> edited;
-    std::vector<Page> others;
     each_page(file, [&](const Page& page) {
-        (page.stream == streams.edited ? edited : others).push_back(page);
+        if (page.stream == streams.edited) edited.push_back(page);
         return true;
     });
-    const auto put_back = [file](const Page& page, const TagLib::ByteVector& marks) {
-        if (page.marks == marks) return;
-        file->seek(page.offset + 18);
-        file->writeBlock(marks);
-    };
-    for (size_t i = 0; i < others.size() && i < streams.others.size(); ++i) {
-        put_back(others[i], streams.others[i]);
-    }
     // The pages behind the written ones are the same, counted from the end.
     for (size_t i = streams.joined.size(); i > 0 && !edited.empty(); --i) {
-        put_back(edited.back(), streams.joined[i - 1]);
+        const Page& page = edited.back();
+        if (page.marks != streams.joined[i - 1]) {
+            file->seek(page.offset + 18);
+            file->writeBlock(streams.joined[i - 1]);
+        }
         edited.pop_back();
     }
     const auto more = static_cast<unsigned int>(edited.size() - streams.numbers.size());

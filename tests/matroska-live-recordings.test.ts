@@ -4,11 +4,16 @@
  * named after: Firefox 162 and Chrome 159 (MediaRecorder; Chrome with a timeslice), the
  * mediabunny library (appendOnly), and GStreamer's webmmux (streamable).
  */
-import { copyFile, mkdtemp, readFile, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vite-plus/test";
+import { getPreopens } from "../src/runtime/unified-loader/module-loading.ts";
+import { WasiToTagLibAdapter } from "../src/runtime/wasi-adapter/adapter.ts";
+import { createNodeFsProvider } from "../src/runtime/wasi-fs-node.ts";
+import { loadWasiHost } from "../src/runtime/wasi-host-loader.ts";
 import { TagLib } from "../src/taglib.ts";
+import { createTagLib } from "../src/taglib/taglib-class.ts";
 import { expectThrows } from "./_assert-helpers.ts";
 
 const FOLDER = "tests/test-files/matroska";
@@ -101,11 +106,19 @@ function isSound(bytes: Uint8Array): boolean {
     clusters.some(({ end }) => end === undefined)
   )
     return false;
+  return leadsToClusters(bytes);
+}
+
+const positionsOf = (bytes: Uint8Array) =>
+  layout(bytes)
+    .parts.filter(({ id }) => id === CUES)
+    .flatMap(({ start, end }) => cuePositions(bytes, start, end!));
+
+/** Whether the index for seeking leads to clusters alone. */
+function leadsToClusters(bytes: Uint8Array): boolean {
+  const { segment, clusters } = layout(bytes);
   const starts = new Set(clusters.map(({ start }) => start - segment.body));
-  return parts
-    .filter(({ id }) => id === CUES)
-    .flatMap(({ start, end }) => cuePositions(bytes, start, end!))
-    .every((at) => starts.has(at));
+  return positionsOf(bytes).every((at) => starts.has(at));
 }
 
 /** The clusters, with all that stands between them. */
@@ -331,6 +344,31 @@ describe("a WebM file that was written while it was recorded", () => {
       ]);
     });
 
+    // TagLib widens the size of the segment, and moves the positions in the index too far.
+    it(`[${backend}] an index for seeking stays right where the size of the segment has no room`, async () => {
+      const { segment } = layout(recordings.mediabunny);
+      const size = Buffer.alloc(2);
+      size.writeUInt16BE(
+        0x4000 | (recordings.mediabunny.length - segment.body),
+      );
+      const source = Buffer.concat([
+        recordings.mediabunny.subarray(0, segment.start + 4),
+        size,
+        recordings.mediabunny.subarray(segment.body),
+      ]);
+      using file = await open(source);
+      file.addPicture({
+        type: "FrontCover",
+        mimeType: "image/png",
+        data: new Uint8Array(20_000),
+      });
+      file.save();
+      const bytes = new Uint8Array(file.getFileBuffer());
+      expect(layout(bytes).segment.body).toBe(layout(source).segment.body + 6);
+      expect(positionsOf(bytes)).toHaveLength(6);
+      expect(leadsToClusters(bytes)).toBe(true);
+    });
+
     it(`[${backend}] an index for seeking that is nested without end does no harm`, async () => {
       const levels = 20_000;
       const nested = Buffer.concat(
@@ -441,4 +479,50 @@ describe("a WebM file that was written while it was recorded", () => {
       }
     });
   }
+
+  // TagLib reads the head of each block with several reads of a byte or two.
+  it("[wasi] a long recording is not read from the disk once for each block", async () => {
+    const blocks = 20_000;
+    const block = element(SIMPLE_BLOCK, Buffer.alloc(300, 0x55));
+    const [cluster] = layout(recordings.chrome).clusters;
+    const bytes = Buffer.concat([
+      recordings.chrome.subarray(0, cluster.start),
+      ...Array.from({ length: blocks / 50 }, () => [
+        Buffer.from("1f43b67501ffffffffffffffe78100", "hex"),
+        ...Array.from({ length: 50 }, () => block),
+      ]).flat(),
+    ]);
+    let reads = 0;
+    const node = await createNodeFsProvider();
+    const folder = await mkdtemp(join(tmpdir(), "live-"));
+    try {
+      const path = join(folder, "long.webm");
+      await writeFile(path, bytes);
+      using wasi = await loadWasiHost({
+        wasmPath: "build/taglib-wasi.wasm",
+        preopens: getPreopens(),
+        fs: {
+          ...node,
+          openSync(name, options) {
+            const handle = node.openSync(name, options);
+            return {
+              ...handle,
+              readSync(target) {
+                reads++;
+                return handle.readSync(target);
+              },
+            };
+          },
+        },
+      });
+      const adapter = new WasiToTagLibAdapter(wasi);
+      Object.assign(adapter, { isWasi: true });
+      using file = await createTagLib(adapter).open(path);
+      expect(file.audioProperties()?.sampleRate).toBe(48000);
+      expect(reads).toBeGreaterThan(0);
+      expect(reads).toBeLessThan(blocks / 2);
+    } finally {
+      await rm(folder, { recursive: true });
+    }
+  });
 });

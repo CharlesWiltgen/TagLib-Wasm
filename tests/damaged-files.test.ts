@@ -21,8 +21,9 @@ const FILES = [
   ["mp3/kiss-snippet.mp3", 59, { saved: 47, notOpened: 0, notSaved: 1 }],
   ["mp4/kiss-snippet.m4a", 60, { saved: 28, notOpened: 20, notSaved: 0 }],
   ["oga/kiss-snippet-flac.oga", 51, { saved: 42, notOpened: 5, notSaved: 1 }],
-  ["ogg/kiss-snippet.ogg", 60, { saved: 45, notOpened: 3, notSaved: 0 }],
-  ["opus/kiss-snippet.opus", 60, { saved: 46, notOpened: 2, notSaved: 0 }],
+  // Not saved: a page with text lacks bytes, and seems to go on with the next page of audio.
+  ["ogg/kiss-snippet.ogg", 60, { saved: 40, notOpened: 3, notSaved: 5 }],
+  ["opus/kiss-snippet.opus", 60, { saved: 45, notOpened: 2, notSaved: 1 }],
   ["speex/kiss-snippet.spx", 59, { saved: 45, notOpened: 1, notSaved: 2 }],
   // taglib-xvtf: the save of seed 11 overwrites "TTA1". Once it is refused: 46 and 2.
   ["tta/kiss-snippet.tta", 59, { saved: 47, notOpened: 0, notSaved: 1 }],

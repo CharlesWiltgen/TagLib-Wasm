@@ -3,6 +3,7 @@
 #include "core/overlay_stream.h"
 #include "core/vector_stream.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
@@ -124,6 +125,37 @@ int main() {
     }
     check(different == 0, "2000 rounds of random calls give the bytes VectorStream gives");
 
+    {
+        // Longer than what is read ahead: reads nearby and far away, between writes and saves.
+        int wrong = 0;
+        for (int round = 0; round < 200; ++round) {
+            const std::vector<char> bytes = source_bytes(random() % 60000 + 40000, random);
+            write_file(path, bytes);
+            OverlayStream overlay(path.c_str());
+            VectorStream plain{std::vector<char>(bytes)};
+            offset_t at = 0;
+            for (int step = 0; step < 200; ++step) {
+                at = random() % 4 == 0 ? static_cast<offset_t>(random() % plain.bufSize())
+                                       : at + static_cast<offset_t>(random() % 6000) - 1000;
+                at = std::clamp<offset_t>(at, 0, plain.length());
+                const size_t size = random() % 8 == 0 ? random() % 40000 : random() % 12;
+                if (random() % 20 == 0) {
+                    const ByteVector data(static_cast<unsigned int>(size), 'w');
+                    overlay.insert(data, at, 5);
+                    plain.insert(data, at, 5);
+                }
+                if (random() % 50 == 0) {
+                    write_file(path, content(plain));
+                    if (!overlay.settle()) ++wrong;
+                }
+                overlay.seek(at);
+                plain.seek(at);
+                if (overlay.readBlock(size) != plain.readBlock(size)) ++wrong;
+            }
+            if (overlay.failed() || content(overlay) != content(plain)) ++wrong;
+        }
+        check(wrong == 0, "40000 reads of long files give the bytes VectorStream gives");
+    }
     {
         write_file(path, source_bytes(5000, random));
         OverlayStream overlay(path.c_str());

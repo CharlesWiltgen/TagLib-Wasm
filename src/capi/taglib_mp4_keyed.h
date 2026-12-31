@@ -12,10 +12,6 @@
  * keeps its bytes, unless the field has a key too. A save leaves to TagLib what else it can
  * store under a key with the same value, and writes the rest as atoms with ordinary names
  * behind that. TagLib is asked which is which. A field that both had ends up in one place.
- *
- * TagLib's key for a custom field, "com.apple.iTunes:ISRC", is its own: ffmpeg does not take
- * that for the ISRC, nor a gain there for ReplayGain, but does so for the ordinary atom. A
- * custom field is therefore stored under a key only where it has that key already.
  */
 #pragma once
 
@@ -98,9 +94,6 @@ inline bool has_key(const TagLib::String& name, const Item& item) {
     return stored == item;
 }
 
-/** Whether \a name is that of a custom field, "----:com.apple.iTunes:ISRC". */
-inline bool is_custom(const TagLib::String& name) { return name.startsWith("----:"); }
-
 /** Whether \a tag has \a item as \a name. */
 inline bool holds(const TagLib::MP4::Tag& tag, const TagLib::String& name, const Item& item) {
     return tag.contains(name) && tag.item(name) == item;
@@ -139,9 +132,7 @@ inline std::optional<TagLib::ByteVector> hold_named_mp4_atoms(TagLib::MP4::File*
     for (const auto& [name, item] : items) {
         if (holds(keyed, name, item)) continue;
         const bool isUnedited = holds(stored, name, item);
-        const bool belongsUnderKey =
-            keyed.contains(name) || (!isUnedited && !is_custom(name));
-        if (belongsUnderKey && has_key(name, item)) continue;
+        if ((keyed.contains(name) || !isUnedited) && has_key(name, item)) continue;
         if (isUnedited) kept.insert(name);
         else edited.append(factory->renderItem(name, item));
         mp4->tag()->removeItem(name);

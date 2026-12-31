@@ -15,7 +15,7 @@
  *
  * What else a file states wrongly is found by its format, which can have TagLib read other
  * bytes in their place while it opens the file (Rereading; taglib_riff_sizes.h,
- * taglib_flac_save.h, taglib_ogg_streams.h, taglib_matroska_sizes.h).
+ * taglib_flac_save.h, taglib_ogg_streams.h).
  *
  * DELETE this class when tests/id3v2-several-tags.test.ts ("whatever stands for the
  * flagged footer") passes without it.

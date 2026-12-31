@@ -22,9 +22,9 @@
  *     the tag, and what is behind the last chunk stays as it is (taglib_riff_sizes.h);
  *   - an MP4 atom around the tags that states 0, "up to the end of the file", states its
  *     size (taglib_tag_bounds.h);
- *   - a Matroska file that was written while it was recorded still states no size
+ *   - in a Matroska file, the sizes and the index for seeking go together
  *     (taglib_matroska_sizes.h);
- *   - in an Ogg file with several streams, each page keeps its number
+ *   - an Ogg file that is joined to the edited one keeps its page numbers
  *     (taglib_ogg_streams.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags, and a block
  *     that no edit concerns keeps its bytes (taglib_flac_save.h).
@@ -34,11 +34,10 @@
  * (taglib_flac_save.h) or an ID3v2 tag (oversized_id3v2_tag in taglib_id3v2_tags.h), when
  * an ID3v2 text would have more values than are read (has_unreadable_values there),
  * when a Vorbis comment has more fields than are read, or that of a Speex file cannot be
- * found (taglib_xiph_fields.h), when it would write over another stream of an Ogg file
- * (taglib_ogg_streams.h), when
- * TagLib does not find all parts of an
- * MP4 file (taglib_mp4_fragments.h), when a WAV or AIFF has more audio than it can state,
- * or no chunk (taglib_riff_sizes.h), when the size or position that the file states for
+ * found (taglib_xiph_fields.h), when it would write over what stands behind a cut off text of
+ * an Ogg file (taglib_ogg_streams.h), when TagLib does not find all parts of an MP4 file
+ * (taglib_mp4_fragments.h), when a WAV or AIFF has more audio than it can state, or no
+ * chunk (taglib_riff_sizes.h), when the size or position that the file states for
  * its tag reaches into the audio (taglib_tag_bounds.h), when a Matroska file has more fields
  * than are read, or new tags would stand behind damage (taglib_matroska_tags.h), or when an
  * ID3v2 frame would have
@@ -371,11 +370,11 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
              "would lose the rest"});
     }
     const taglib_wasm::OggStreams streams = taglib_wasm::ogg_streams(established);
-    if (streams.isInterleaved) {
+    if (streams.isCutOff) {
         return refuse(
             {"interleaved-streams",
-             "The Ogg file has a part of another stream, such as a video, inside its text or "
-             "pictures. A save would delete that part"});
+             "The text or a picture of the Ogg file is cut off, and other parts of the file stand "
+             "where its rest should be. A save would write over them"});
     }
     const taglib_wasm::ApeTagPlan ape = taglib_wasm::plan_ape_tag(established);
     if (ape.refused) {

@@ -912,17 +912,15 @@ shown.
 **TagLib.** Some M4A files have a list of names and a list of values for them, as ffmpeg writes with
 `-movflags use_metadata_tags`. TagLib 2.3.3 reads and writes text, pictures, ratings and all fields
 that it has a property for there. It skips an edit to any other field, such as a custom one of
-another program (`----:org.example:name`), and the save reports success. It stores ReplayGain, the
-ISRC and other custom fields under names of its own, such as `com.apple.iTunes:ISRC`, and ffmpeg
-does not apply a gain that is stored so. TagLib up to 2.3.2 wrote ordinary MP4 tags into the same
-list. TagLib 2.3.3 does not read those.
+another program (`----:org.example:name`), and the save reports success. TagLib up to 2.3.2 wrote
+ordinary MP4 tags into the same list. TagLib 2.3.3 does not read those.
 
 **TagLib-Wasm.** Reads both, and an ordinary tag counts first, as it is newer. An edit is written in
 QuickTime's form where TagLib can store the same value there, and as an ordinary tag behind it where
-not. Custom fields are written as ordinary tags too, which ffmpeg understands, except where the file
-has them in QuickTime's form as TagLib writes it. An ordinary tag that was not edited keeps its bytes,
-unless the field is in both places. Names that TagLib does not know keep their values and are not
-shown. A text that is no number, under a name for one, is shown as TagLib reads it: a track `A1` as 0. The file keeps the text until the field gets another value.
+not. An ordinary tag that was not edited keeps its bytes, unless the field is in both places. A text
+that is no number, under a name for one, is shown as TagLib reads it: a track `A1` as 0. The file
+keeps the text until the field gets another value. A value named `rating`, which ffmpeg uses for an
+age rating, is kept but not shown, and so is one whose name is not ASCII.
 
 **Tests.** `tests/mp4-keyed-metadata.test.ts`.
 
@@ -1006,16 +1004,18 @@ first bit is 1. Otherwise it is padding (RFC 7845, section 5.2).
 ### Ogg: an edit damages a second stream
 
 **TagLib.** An Ogg file can have several streams, such as a video beside its sound, whose
-pages take turns. TagLib writes the text over all pages from its first to its last, so a
-page of another stream between them is lost. When the text then takes more or fewer
-pages, it renumbers all pages behind it up to the end of any one stream. The other stream
-gets wrong numbers, and the pages of the audio behind that end keep their old ones.
-The same happens to a second Ogg file joined to one without an end page, such as a
-recording that was cut off, and players then skip that second file.
+pages take turns. TagLib up to 2.3.2 wrote the text over all pages from its first to its last, so
+a page of another stream between them was lost, and others got wrong numbers. TagLib 2.3.3 keeps
+them.
+
+A second Ogg file can also be joined to one that was cut off, such as a recording, and have the
+same stream number. TagLib takes both for one stream. When the text takes more or fewer pages, it
+gives the pages of the second file new numbers too, and players then skip that file. Where the
+text itself or a picture is cut off, TagLib writes over what stands behind it.
 
 **TagLib-Wasm.** Each page has its right number after a save, in Ogg Vorbis, Opus, Speex and
-FLAC in Ogg. A save that would delete a page of another stream throws `SAVE_REFUSED` with
-the slug `interleaved-streams`, and writes nothing.
+FLAC in Ogg. Where the text or a picture is cut off and something else stands behind it, a save
+throws `SAVE_REFUSED` with the slug `interleaved-streams`, and writes nothing.
 
 **Tests.** `tests/ogg-streams.test.ts`.
 
@@ -1330,21 +1330,23 @@ pictures that cannot be read").
 
 ### WebM recorded by a browser: the first second is lost, or the new title
 
-**TagLib.** A program that writes a file while it records does not know how long it will be. It
-states the size of the file, and of the clusters that hold the audio, as unknown. Firefox does so,
-and Chrome where a page asks for the recording in pieces. So do GStreamer (`streamable`) and the
-JavaScript libraries mediabunny (`appendOnly`) and webm-muxer (`streaming`).
+**TagLib up to 2.3.2.** A program that writes a file while it records does not know how long it will
+be. It states the size of the file, and of the clusters that hold the audio, as unknown. Firefox
+does so, and Chrome where a page asks for the recording in pieces. So do GStreamer (`streamable`)
+and the JavaScript libraries mediabunny (`appendOnly`) and webm-muxer (`streaming`).
 
-- A save states the size of the file, but not that of the clusters. Where the file has an index, as
+- A save stated the size of the file, but not that of the clusters. Where the file has an index, as
   Firefox writes one, ffmpeg and Chrome then skip the first cluster: they play a recording without
   its first second. The audio is still in the file, and Firefox plays it.
-- Without an index, as in the files of Chrome and the others, TagLib finds no tags behind the
-  audio. A new title is written there, but not shown when the file is opened again.
+- Without an index, as in the files of Chrome and the others, TagLib found no tags behind the
+  audio. A new title was written there, but not shown when the file was opened again.
 
-**TagLib-Wasm.** Tags behind such clusters are found. Where an earlier version wrote several, one
-for each save, they are read as one (see the next section). A save leaves the size of the file
-unknown, as it was. A file that has lost its first second in this way is put right by the next edit
-that is saved, unless another program has added something behind it.
+**TagLib-Wasm, and TagLib 2.3.3.** Tags behind such clusters are found, and a save leaves the size
+of the file unknown, as it was.
+
+**TagLib-Wasm.** Where an earlier version wrote several parts for tags, one for each save, they are
+read as one (see the next section). A file that has lost its first second in this way is put right
+by the next edit that is saved, unless another program has added something behind it.
 
 Programs that look for tags only in front of the audio, or by the index, do not show those of a
 file without one. ffmpeg is one of these.

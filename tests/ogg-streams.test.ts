@@ -257,19 +257,67 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expect(slug).toBe("interleaved-streams");
     });
 
-    it("is protected where the second stream begins late", async () => {
-      const own = oggPages(SOURCES.Opus, EDITED);
-      const result = await saved(
-        [...own.slice(0, 3), ...OTHER_PAGES, ...own.slice(3)],
-        (file) => file.setProperty("title", LONG),
-      );
-      const numbers = oggPageHeads(result)
-        .filter((head) => head.stream === EDITED)
-        .map((head) => head.number);
-      expect([
-        OTHER_PAGES.every((page) => result.includes(page)),
-        numbers,
-      ]).toStrictEqual([true, numbers.map((_, i) => i)]);
+    // The page then takes in what stands behind it, and TagLib writes over all of it.
+    it.each([
+      [
+        "a second stream",
+        [...OTHER_PAGES, ...oggPages(SOURCES.Opus, EDITED).slice(2)],
+      ],
+      ["a joined file", oggPages(SOURCES.Opus, OTHER)],
+      ["a joined file with the same number", oggPages(SOURCES.Opus, EDITED)],
+    ])(
+      "%s is safe behind a page of the text that lacks bytes",
+      async (_, behind) => {
+        const [first, comment, ...audio] = SOURCES.Opus;
+        const own = oggPages(
+          [first, Buffer.concat([comment, Buffer.alloc(30_000)]), ...audio],
+          EDITED,
+        );
+        for (const missing of [1, 500]) {
+          const slug = await saved(
+            [own[0], own[1].subarray(0, -missing), ...behind],
+            (file) => file.setProperty("title", "New"),
+          ).catch(
+            (error: unknown) =>
+              isTagLibError(error, "SAVE_REFUSED") &&
+              error.message.split(":")[0],
+          );
+          expect(slug, `${missing} bytes`).toBe("interleaved-streams");
+        }
+      },
+    );
+
+    it("is not saved where the text is missing in front of a joined file", async () => {
+      const own = oggPages(SOURCES.FLAC, EDITED);
+      const slugs = [];
+      for (const pages of [1, 2, 3]) {
+        slugs.push(
+          await saved([...own.slice(0, pages), ...own], (file) =>
+            file.setProperty("title", "New"),
+          ).catch(
+            (error: unknown) =>
+              isTagLibError(error, "SAVE_REFUSED") &&
+              error.message.split(":")[0],
+          ),
+        );
+      }
+      expect(slugs).toStrictEqual(Array(3).fill("interleaved-streams"));
+    });
+
+    it("is saved where the text has the name of a page in it", async () => {
+      const titles = [];
+      for (const packets of Object.values(SOURCES)) {
+        const first = await saved(oggPages(packets, EDITED), (file) =>
+          file.setProperty("comment", "OggS ".repeat(3)),
+        );
+        const second = await saved([first], (file) =>
+          file.setProperty("title", "New"),
+        );
+        const tl = await TagLib.initialize({ forceWasmType: backend });
+        using file = await tl.open(new Uint8Array(second));
+        titles.push([file.tag().title, file.tag().comment]);
+      }
+      expect(titles).toStrictEqual(Array(4).fill(["New", "OggS ".repeat(3)]));
     });
 
     it("is protected behind an ID3v2 tag too", async () => {
@@ -278,26 +326,6 @@ for (const backend of ["wasi", "emscripten"] as const) {
         "latin1",
       );
       const own = oggPages(SOURCES.Opus, EDITED);
-      const long = oggPages(
-        SOURCES.Opus.map((packet, i) =>
-          i === 1 ? Buffer.concat([packet, Buffer.alloc(100_000)]) : packet,
-        ),
-        EDITED,
-      );
-      const refused = await saved(
-        [
-          tag,
-          long[0],
-          OTHER_PAGES[0],
-          long[1],
-          OTHER_PAGES[1],
-          ...long.slice(2),
-        ],
-        (file) => file.setProperty("title", "New"),
-      ).catch(
-        (error: unknown) =>
-          isTagLibError(error, "SAVE_REFUSED") && error.message.split(":")[0],
-      );
       const result = await saved(
         [
           tag,
@@ -309,36 +337,55 @@ for (const backend of ["wasi", "emscripten"] as const) {
         ],
         (file) => file.setProperty("title", LONG),
       );
-      expect([
-        refused,
-        OTHER_PAGES.every((page) => result.includes(page)),
-      ]).toStrictEqual(["interleaved-streams", true]);
+      expect(OTHER_PAGES.every((page) => result.includes(page))).toBe(true);
     });
 
-    // TagLib writes a packet over all pages from its first to its last.
-    it("is not saved where that would delete a part of the other stream", async () => {
+    // Until 2.3.3, TagLib wrote a packet over all pages from its first to its last.
+    it.each([
+      ["a shorter text", (file: AudioFile) => file.setProperty("title", "New")],
+      ["no picture", (file: AudioFile) => file.removePictures()],
+    ])("stays whole inside what is written anew: %s", async (_, edit) => {
       const [first, comment, , , ...audio] = SOURCES.FLAC;
-      const image = pictureBlock(Buffer.alloc(100_000, 9));
-      const own = oggPages([first, comment, image, ...audio], EDITED);
-      const inside = [
-        own[0],
-        OTHER_PAGES[0],
-        ...own.slice(1, 3),
-        OTHER_PAGES[1],
-        ...own.slice(3),
-        ...OTHER_PAGES.slice(2),
-      ];
-      const slug = await saved(inside, (file) => file.removePictures()).catch(
-        (error: unknown) =>
-          isTagLibError(error, "SAVE_REFUSED") && error.message.split(":")[0],
+      const own = oggPages(
+        [
+          first,
+          Buffer.concat([comment, Buffer.alloc(100_000)]),
+          pictureBlock(Buffer.alloc(100_000, 9)),
+          ...audio,
+        ],
+        EDITED,
       );
-      const renamed = await saved(inside, (file) =>
-        file.setProperty("title", "New"),
+      const result = await saved(
+        [
+          own[0],
+          OTHER_PAGES[0],
+          own[1],
+          OTHER_PAGES[1],
+          ...own.slice(2, 4),
+          OTHER_PAGES[2],
+          ...own.slice(4),
+          OTHER_PAGES[3],
+        ],
+        edit,
       );
-      expect([
-        slug,
-        OTHER_PAGES.every((page) => renamed.includes(page)),
-      ]).toStrictEqual(["interleaved-streams", true]);
+      const heads = oggPageHeads(result);
+      const numbersOf = (stream: number) =>
+        heads
+          .filter((head) => head.stream === stream)
+          .map((head) => head.number);
+      expect({
+        others: OTHER_PAGES.every((page) => result.includes(page)),
+        otherNumbers: numbersOf(OTHER),
+        numbers: numbersOf(EDITED),
+        areIntact: heads.every((head) => head.isIntact),
+        audio: audio.every((packet) => result.includes(packet)),
+      }).toStrictEqual({
+        others: true,
+        otherNumbers: [0, 1, 2, 3],
+        numbers: numbersOf(EDITED).map((_number, i) => i),
+        areIntact: true,
+        audio: true,
+      });
     });
   });
 }

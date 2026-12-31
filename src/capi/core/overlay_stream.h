@@ -30,6 +30,8 @@ namespace taglib_wasm {
 class OverlayStream : public LiveStream {
 public:
     explicit OverlayStream(const char* path) : source_(std::fopen(path, "rb")) {
+        // copySource() reads ahead. The C library would do so with a second read each time.
+        if (source_ != nullptr) std::setvbuf(source_.get(), nullptr, _IONBF, 0);
         readSourceFromStart();
     }
 
@@ -140,11 +142,6 @@ public:
     /** The source file was given this content: read all of it from there. */
     bool settle() {
         const TagLib::offset_t expected = length_;
-        // What was read ahead is from before. musl drops it when it seeks as well.
-        if (source_ != nullptr) std::fflush(source_.get());
-#ifdef __APPLE__
-        if (source_ != nullptr) fpurge(source_.get());
-#endif
         readSourceFromStart();
         return isOpen() && length_ == expected;
     }
@@ -170,6 +167,8 @@ private:
         if (source_ == nullptr) return;
         if (fseeko(source_.get(), 0, SEEK_END) == 0) length_ = ftello(source_.get());
         sourceAt_ = -1;
+        sourceLength_ = length_;
+        ahead_.clear();
         if (length_ < 0) {
             length_ = 0;
             source_.reset();
@@ -178,7 +177,29 @@ private:
         }
     }
 
+    /**
+     * TagLib reads a byte or two and jumps, for each block of a long recording. A jump would
+     * drop what the C library has read ahead, so that is done here.
+     */
     bool copySource(TagLib::offset_t at, char* to, size_t size) {
+        constexpr size_t kAhead = 16384;
+        const auto wanted = static_cast<TagLib::offset_t>(size);
+        const auto held = static_cast<TagLib::offset_t>(ahead_.size());
+        if (at < aheadAt_ || wanted > aheadAt_ + held - at) {
+            if (size >= kAhead || wanted > sourceLength_ - at) return readSource(at, to, size);
+            ahead_.resize(static_cast<size_t>(std::min<TagLib::offset_t>(
+                static_cast<TagLib::offset_t>(kAhead), sourceLength_ - at)));
+            aheadAt_ = at;
+            if (!readSource(at, ahead_.data(), ahead_.size())) {
+                ahead_.clear();
+                return readSource(at, to, size);
+            }
+        }
+        std::memcpy(to, ahead_.data() + (at - aheadAt_), size);
+        return true;
+    }
+
+    bool readSource(TagLib::offset_t at, char* to, size_t size) {
         if (source_ == nullptr ||
             (sourceAt_ != at && fseeko(source_.get(), at, SEEK_SET) != 0) ||
             std::fread(to, 1, size, source_.get()) != size) {
@@ -272,6 +293,10 @@ private:
     std::unique_ptr<std::FILE, CloseFile> source_;
     /** Where the next read of the source starts, or -1 when that is not known. */
     TagLib::offset_t sourceAt_ = -1;
+    TagLib::offset_t sourceLength_ = 0;
+    /** The bytes of the source from aheadAt_ on that were read last. */
+    std::vector<char> ahead_;
+    TagLib::offset_t aheadAt_ = 0;
     std::vector<Piece> pieces_;
     TagLib::offset_t length_ = 0;
     TagLib::offset_t position_ = 0;

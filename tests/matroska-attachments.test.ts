@@ -1,5 +1,5 @@
 /**
- * Files attached to a Matroska file, such as pictures, of which TagLib cannot read one. mkvmerge
+ * Files attached to a Matroska file, such as pictures, also those that TagLib cannot read. mkvmerge
  * wrote attachments.mka, with a cover and a text file. The damage is made here.
  */
 import { readFile } from "node:fs/promises";
@@ -210,6 +210,29 @@ describe("files attached to a Matroska file", () => {
         "New",
       ]);
       expect(saved.includes(picture(2).data)).toBe(true);
+    });
+
+    // TagLib 2.3.2 changed the last byte of the part in front of a removed one, here the tags.
+    // ffmpeg wrote this file; its cover, all zeros, has changed places with the tags.
+    it(`[${backend}] a cover in front of the index goes without damage to what is before it`, async () => {
+      const tagsIn = (bytes: Buffer) => {
+        const start = bytes.lastIndexOf(hex("1254c367"));
+        const size = bytes[start + 4] === 0x01 ? 8 : 1;
+        const length = Number(
+          BigInt.asUintN(
+            size * 7,
+            BigInt(`0x${bytes.toString("hex", start + 4, start + 4 + size)}`),
+          ),
+        );
+        return bytes.toString("hex", start, start + 4 + size + length);
+      };
+      const titled = await edited(
+        await readFile(`${FOLDER}/cover-in-front-of-index.mka`),
+        setTitle,
+      );
+      const removed = await edited(titled, (file) => file.removePictures());
+      expect(removed.length).toBeLessThan(10_000);
+      expect(tagsIn(removed)).toBe(tagsIn(titled));
     });
 
     it(`[${backend}] pictures in another order keep their bytes`, async () => {

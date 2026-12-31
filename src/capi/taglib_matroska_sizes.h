@@ -1,34 +1,28 @@
 /**
- * @fileoverview Matroska files that were written while they were recorded.
+ * @fileoverview Matroska files whose sizes and positions do not go together after a save.
  *
- * THE TAGLIB BEHAVIOR. A program that records, such as a browser, does not know how long the
- * segment and its clusters, the blocks of audio, will be. It states their size as unknown.
- * TagLib takes such a cluster to go on up to the end of the file, so it finds no tags behind
- * one, not even its own. A save gives the segment a size and leaves the clusters without. Once
- * the index leads to the tags, ffmpeg and Chrome skip the first cluster of such a file: the
- * first second of a recording by Firefox is lost.
- *
- * WHAT THIS DOES. matroska_readings() has TagLib read where the clusters end while it opens the
- * file. After a save, settle_segment_size() has the segment state no size either, as in the file
- * that the program wrote. The clusters stay as they are.
+ * A program that records, such as a browser, does not know how long the segment and its
+ * clusters, the blocks of audio, will be. It states their size as unknown. A save by TagLib up to
+ * 2.3.2, and with it by TagLib-Wasm up to 3.0.3, gave the segment a size and left the clusters
+ * without. In such a file, once an index leads to the tags, ffmpeg and Chrome skip the first
+ * cluster: the first second of a recording by Firefox is lost. settle_segment_size() has the
+ * segment state no size again, as in the file that the program wrote.
  *
  * TagLib widens the size of a segment that has no room for a new one, and adds as much to the
  * positions in the index for seeking (Matroska::Cues::sizeChanged). They are counted from behind
  * that size, so settle_cue_positions() takes it away again. It leaves CueCodecState, which
  * TagLib raises too: no program is known to write it.
  *
- * DELETE this when tests/matroska-live-recordings.test.ts passes without it.
+ * DELETE settle_cue_positions() when tests/matroska-live-recordings.test.ts passes without it.
  */
 #ifndef TAGLIB_MATROSKA_SIZES_H
 #define TAGLIB_MATROSKA_SIZES_H
 
-#include "core/live_stream.h"
 #include "taglib_ebml.h"
 
 #include <matroskafile.h>
 
 #include <algorithm>
-#include <vector>
 
 namespace taglib_wasm {
 
@@ -36,16 +30,8 @@ namespace matroska_sizes_detail {
 
 using namespace ebml_detail;
 
-/** An ID of four bytes, and a size of eight. */
-constexpr unsigned int kWideId = 4;
-constexpr unsigned int kWideSize = 8;
-constexpr unsigned int kWideHead = kWideId + kWideSize;
-
-inline ByteVector wide_size(offset_t size) {
-    ByteVector bytes = ByteVector::fromLongLong(size);
-    bytes[0] = 1;
-    return bytes;
-}
+/** The ID of a segment has four bytes. */
+constexpr unsigned int kSegmentIdSize = 4;
 
 }  // namespace matroska_sizes_detail
 
@@ -54,30 +40,6 @@ inline ebml_detail::MatroskaLayout matroska_opening_layout(TagLib::File* file) {
     if (dynamic_cast<TagLib::Matroska::File*>(file) == nullptr) return {};
     ebml_detail::EbmlHeads heads(file);
     return ebml_detail::matroska_layout(file, heads, true);
-}
-
-/**
- * For each row of \a clusters with one that states no size: one cluster that takes up all of the
- * row. TagLib steps over it, and reads nothing inside.
- */
-inline std::vector<LiveStream::Reading> matroska_readings(
-    const std::vector<ebml_detail::MatroskaCluster>& clusters) {
-    using namespace matroska_sizes_detail;
-    std::vector<LiveStream::Reading> readings;
-    for (size_t i = 0; i < clusters.size(); ++i) {
-        if (clusters[i].statesSize || !clusters[i].end) continue;
-        const offset_t start = clusters[i].start;
-        while (i + 1 < clusters.size() && clusters[i + 1].start == *clusters[i].end &&
-               clusters[i + 1].end) {
-            ++i;
-        }
-        const offset_t whole = *clusters[i].end - start;
-        const ByteVector size =
-            whole < kWideHead ? ByteVector(1, static_cast<char>(0x80 | (whole - kWideId - 1)))
-                              : wide_size(whole - kWideHead);
-        readings.push_back({start, ByteVector::fromUInt(kCluster) + size});
-    }
-    return readings;
 }
 
 /**
@@ -144,7 +106,7 @@ inline void settle_segment_size(TagLib::File* file, const ebml_detail::MatroskaL
     const auto segment = ebml_element(heads, layout.segment->start);
     // What stands behind the segment would become a part of it.
     if (!segment || segment->end != file->length()) return;
-    const offset_t at = segment->start + kWideId;
+    const offset_t at = segment->start + kSegmentIdSize;
     ByteVector unknown(static_cast<unsigned int>(segment->body - at), '\xFF');
     unknown[0] = static_cast<char>(0xFF >> (unknown.size() - 1));
     file->seek(at);

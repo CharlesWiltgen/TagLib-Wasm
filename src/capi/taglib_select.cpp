@@ -212,13 +212,6 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
         file = parse_as(format, stream);
     }
     const auto matroska = taglib_wasm::matroska_opening_layout(file.get());
-    if (auto clusters = taglib_wasm::matroska_readings(matroska.clusters);
-        live != nullptr && !clusters.empty()) {
-        const taglib_wasm::LiveStream::Rereading rereading(*live, std::move(clusters));
-        // What stands behind the clusters can be damaged, or more than TagLib reads.
-        auto whole = parse_as(format, stream);
-        if (whole != nullptr && whole->isValid()) file = std::move(whole);
-    }
     if (file == nullptr || !file->isValid()) return {};
     taglib_wasm::read_named_mp4_atoms(file.get());
     taglib_wasm::read_older_matroska_parts(file.get(), matroska);
