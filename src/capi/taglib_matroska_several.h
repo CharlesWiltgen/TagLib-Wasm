@@ -12,8 +12,8 @@
  * kind, and empty space takes their place. So nothing moves, and no old value stays behind.
  *
  * Not for a file with an index: TagLib reads the part that the index leads to. A damaged older part
- * is neither read nor written over. Of damage in the newest, a save can leave out what TagLib does
- * not read, as it does where there is one part (tags_after()).
+ * is neither read nor written over. Of damage in the newest tags, a save can leave out what TagLib
+ * does not read, as it does where there is one part (tags_after()).
  *
  * DELETE this when tests/matroska-several-tags.test.ts passes without it.
  */
@@ -32,6 +32,7 @@
 #include <algorithm>
 #include <deque>
 #include <map>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -90,8 +91,6 @@ inline void clear_part(TagLib::File* file, const EbmlElement& part) {
     file->seek(part.start);
     file->writeBlock(bytes);
 }
-
-constexpr unsigned int kAttachedFile = 0x61A7;
 
 /** Whether \a body, the content of an element, is undamaged, on all levels that TagLib reads. */
 inline bool is_whole(const ByteVector& body, int depth = 0) {
@@ -253,26 +252,70 @@ inline MergedTags merged_tags(TagLib::File* file, const MatroskaLayout& layout,
     return merged;
 }
 
-/** What TagLib reads of \a part, an Attachments element; nothing where it does not read all. */
-inline Attachments::AttachedFileList attached_files(const ByteVector& part) {
-    constexpr unsigned int kEbml = 0x1A45DFA3;
-    TagLib::ByteVectorStream stream(element_around(kEbml, {}) + element_around(kSegment, part));
+/**
+ * What TagLib reads of \a file, an AttachedFile element, or nothing where it reads none. That can
+ * depend on the bytes \a behind it. TagLib gets a number for each content, which can be large.
+ */
+inline std::optional<AttachedFile> read_attached(const Part& file, const ByteVector& behind) {
+    constexpr unsigned int kFileData = 0x465C;
+    std::vector<ByteVector> contents;
+    ByteVector body;
+    for (const Part& part : parts_of(file.body)) {
+        if (part.id != kFileData) {
+            body.append(part.whole);
+            continue;
+        }
+        body.append(element_around(kFileData, ByteVector::fromUInt(contents.size())));
+        contents.push_back(part.body);
+    }
+    const ByteVector part = element_around(kAttachments, element_around(kAttachedFile, body));
+    TagLib::ByteVectorStream stream(file_around(part, behind));
     const TagLib::Matroska::File read(&stream, false);
     const auto* attachments = read.attachments(false);
-    if (attachments == nullptr) return {};
+    if (attachments == nullptr || attachments->attachedFileList().isEmpty()) return {};
+    const AttachedFile& found = attachments->attachedFileList().front();
+    const unsigned int number = found.data().toUInt();
+    if (number >= contents.size()) return {};
+    return AttachedFile(contents[number], found.fileName(), found.mediaType(), found.uid(),
+                        found.description());
+}
+
+/** How many bytes the ID and the size of an element take at most. */
+constexpr unsigned int kNextHead = 12;
+
+/** An attached file, or what else stands among them, in the bytes of a file. */
+struct AttachedInFile {
+    ByteVector whole;
+    /** What TagLib reads of it, or nothing where it reads no file. */
+    std::optional<AttachedFile> read;
+    bool isUsed = false;
+};
+
+/**
+ * What \a body, the content of an Attachments element, has. Whether TagLib reads a file with half
+ * an element at its end depends on the next bytes, which are those \a behind the last one.
+ */
+inline std::vector<AttachedInFile> attached_in(const ByteVector& body, const ByteVector& behind) {
+    std::vector<AttachedInFile> files;
+    unsigned int at = 0;
+    for (const Part& part : parts_of(body)) {
+        at += part.whole.size();
+        if (part.id == 0 || part.id == kChecksum || part.id == kVoid) continue;
+        files.push_back({part.whole, std::nullopt});
+        if (part.id != kAttachedFile) continue;
+        files.back().read = read_attached(part, body.mid(at, kNextHead) + behind);
+    }
+    return files;
+}
+
+/** The files in \a part, an Attachments element; nothing where TagLib does not read all of it. */
+inline std::vector<AttachedInFile> whole_attached_in(const ByteVector& part) {
     const ByteVector body = parts_of(part).front().body;
-    const auto inside = parts_of(body);
-    const auto count = std::count_if(inside.begin(), inside.end(), [](const Part& each) {
-        return each.id == kAttachedFile;
-    });
-    const bool isRead =
-        is_whole(body) && std::all_of(inside.begin(), inside.end(), [](const Part& each) {
-            return each.id == kAttachedFile || each.id == kChecksum || each.id == kVoid;
-        });
-    const auto& files = attachments->attachedFileList();
-    return isRead && files.size() == static_cast<unsigned int>(count)
-               ? files
-               : Attachments::AttachedFileList();
+    if (!is_whole(body)) return {};
+    auto files = attached_in(body, {});
+    const bool isRead = std::all_of(files.begin(), files.end(),
+                                    [](const AttachedInFile& each) { return each.read; });
+    return isRead ? files : std::vector<AttachedInFile>();
 }
 
 /** The parts for attachments in front of \a newest, which can be null, that can be read. */
@@ -282,7 +325,7 @@ inline std::vector<EbmlElement> older_attachments(TagLib::File* file, const Matr
     auto older = older_parts(layout, as_element(newest));
     older.erase(std::remove_if(older.begin(), older.end(),
                                [&](const EbmlElement& part) {
-                                   return attached_files(bytes_of(file, part)).isEmpty();
+                                   return whole_attached_in(bytes_of(file, part)).empty();
                                }),
                 older.end());
     return older;
@@ -298,30 +341,43 @@ inline bool same_file(const AttachedFile& a, const AttachedFile& b) {
            a.description() == b.description() && a.data() == b.data();
 }
 
+/** Whether \a file, of an older part, is hidden by \a held: the pictures count as one field. */
+inline bool is_held(const Attachments::AttachedFileList& held, const AttachedFile& file) {
+    return std::any_of(held.begin(), held.end(), [&](const AttachedFile& other) {
+        return is_picture(file) ? is_picture(other) : same_file(other, file);
+    });
+}
+
+/** What only the \a older parts of \a file hold, and not \a held, the files of the newest. */
+inline std::vector<AttachedInFile> only_in_older(TagLib::File* file,
+                                                 const std::vector<EbmlElement>& older,
+                                                 Attachments::AttachedFileList held) {
+    std::vector<AttachedInFile> files;
+    for (const EbmlElement& part : older) {
+        // Those of one part do not hide each other.
+        const Attachments::AttachedFileList before = held;
+        for (const AttachedInFile& each : whole_attached_in(bytes_of(file, part))) {
+            if (is_held(before, *each.read)) continue;
+            held.append(*each.read);
+            files.push_back(each);
+        }
+    }
+    return files;
+}
+
 /** Add to \a newest what only the parts in front of it hold. */
 inline void read_older_attachments(TagLib::File* file, const MatroskaLayout& layout,
                                    Attachments* newest) {
     const auto older = older_attachments(file, layout, newest);
     if (older.empty()) return;
-    for (const EbmlElement& part : older) {
-        // Those of one part do not hide each other.
-        const Attachments::AttachedFileList held = newest->attachedFileList();
-        const bool hasPicture = std::any_of(held.begin(), held.end(), is_picture);
-        for (const AttachedFile& each : attached_files(bytes_of(file, part))) {
-            const bool isHeld =
-                is_picture(each) ? hasPicture
-                                 : std::any_of(held.begin(), held.end(), [&](const auto& other) {
-                                       return same_file(other, each);
-                                   });
-            if (!isHeld) newest->addAttachedFile(each);
-        }
+    for (const auto& each : only_in_older(file, older, newest->attachedFileList())) {
+        newest->addAttachedFile(*each.read);
     }
-    as_element(newest)->setNeedsRender(false);
 }
 
 }  // namespace matroska_detail
 
-/** Once \a file is read, which has this \a layout: read its other parts for tags and attachments. */
+/** Once \a file is read, which has this \a layout: read its other tags and attachments. */
 inline void read_older_matroska_parts(TagLib::File* file,
                                       const ebml_detail::MatroskaLayout& layout) {
     using namespace matroska_detail;

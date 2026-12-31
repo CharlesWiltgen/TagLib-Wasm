@@ -1303,6 +1303,18 @@ Removing all text, as `clearTags()` does, also removes a tag that has no value o
 
 **Tests.** `tests/matroska-nested-parts.test.ts`.
 
+### Matroska: an edit deletes an attached file that cannot be read
+
+**TagLib.** A save writes all attached files anew, such as covers, from what TagLib has read of
+them. It does not read one without a name or without data. So where damage has hit the name of a
+cover, an edit of the title deletes the cover.
+
+**TagLib-Wasm.** Attached files keep their bytes unless they are edited, also those that TagLib does
+not read. Only half an element at the end is cut off. When you remove or replace all pictures that
+the file shows, one that cannot be read goes too, if it still says that it is a picture.
+
+**Tests.** `tests/matroska-attachments.test.ts`.
+
 ### Matroska: a save reports success, but what is new cannot be read
 
 **TagLib.** Without an index, TagLib reads a file from the start up to damage, or up to where the

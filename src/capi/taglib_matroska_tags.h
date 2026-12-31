@@ -5,7 +5,7 @@
  * anew each time, from what it has read of them. It does not read a chapter or a tag inside
  * another (SORT_WITH in ARTIST), a tag without a value of its own (ORIGINAL), a language such as
  * de-CH, a chapter that is switched off, or a second track that a tag is for. So an edit of the
- * title deleted all of these.
+ * title deleted all of these. For the attachments see taglib_matroska_attached.h.
  *
  * WHAT THIS DOES. Chapters are never edited here: they go back as they are. For the tags,
  * plan_matroska() takes the bytes of the file and replaces the fields that differ from what
@@ -17,9 +17,6 @@
  * A changed value keeps what stands inside its field, except for the name to sort it by. A value
  * that moves takes that along. When all text is removed, so is a tag without a value of its own.
  *
- * Not kept: what an attachment has beside its name, type, description, data and UID, which are
- * only obsolete elements.
- *
  * DELETE this when tests/matroska-nested-parts.test.ts passes without it.
  */
 #ifndef TAGLIB_MATROSKA_TAGS_H
@@ -27,6 +24,7 @@
 
 #include "taglib_ebml.h"
 #include "taglib_id3v2_layout.h"
+#include "taglib_matroska_attached.h"
 #include "taglib_matroska_fields.h"
 #include "taglib_matroska_several.h"
 
@@ -41,7 +39,6 @@
 #include <tpropertymap.h>
 
 #include <algorithm>
-#include <array>
 #include <deque>
 #include <iterator>
 #include <map>
@@ -227,10 +224,7 @@ inline ByteVector tags_after(const ByteVector& before, const SimpleTagsList& now
     return isSame ? element_around(kTags, body) : own;
 }
 
-/**
- * A field that TagLib renders to the size of \a tags. That size can be one that no field has,
- * where a size begins to take another byte: an empty element then fills up \a tags.
- */
+/** A field that TagLib renders, with the tag and the tags around it, to the size of \a tags. */
 inline SimpleTag stand_in(ByteVector& tags) {
     const auto field_of = [](unsigned int length) {
         return SimpleTag("X", ByteVector(length, '\0'), SimpleTag::TargetTypeValue::None, "und",
@@ -238,29 +232,12 @@ inline SimpleTag stand_in(ByteVector& tags) {
     };
     SimpleTagsList one;
     one.append(field_of(0));
-    // The sizes of the four elements around the value: it, its field, the tag, the tags.
     const ByteVector empty = rendered(one);
     const Part whole = parts_of(empty).front();
     const Part tag = parts_of(whole.body).front();
     const Part field = parts_of(tag.body).back();
-    const std::array<unsigned int, 4> around = {0, field.body.size(), tag.body.size(),
-                                                whole.body.size()};
-    const auto size_of = [&](unsigned int length) {
-        unsigned int more = length;
-        for (const unsigned int size : around) more += size_width(size + more) - size_width(size);
-        return empty.size() + more;
-    };
-    const auto fill = [&](unsigned int bytes) {
-        constexpr unsigned int kLeast = 2;
-        tags.append(element_around(kVoid, ByteVector(std::max(bytes, kLeast) - kLeast, '\0')));
-    };
-    if (tags.size() < empty.size()) fill(empty.size() - tags.size());
-    for (;;) {
-        unsigned int length = tags.size() - empty.size();
-        while (length > 0 && size_of(length) > tags.size()) --length;
-        if (size_of(length) == tags.size()) return field_of(length);
-        fill(0);
-    }
+    return field_of(length_within(
+        tags, empty.size(), {0, field.body.size(), tag.body.size(), whole.body.size()}));
 }
 
 }  // namespace matroska_detail
@@ -273,13 +250,13 @@ struct MatroskaPlan {
     TagLib::ByteVector after;
     /** What TagLib has to read after the save. */
     TagLib::Matroska::SimpleTagsList fields;
-    unsigned int attachments = 0;
     /** The fields that TagLib does not get to write, while a stand-in has their place. */
     std::optional<TagLib::Matroska::SimpleTagsList> held;
-    /** Older parts for tags or attachments, which the save takes into the newest. */
+    /** Older parts for tags, which the save takes into the newest. */
     std::vector<ebml_detail::EbmlElement> older;
-    /** Whether the attachments stay in the parts where they are. */
-    bool keepsAttachments = false;
+    /** How many attached files TagLib has to read after the save. */
+    unsigned int attachedFiles = 0;
+    matroska_detail::AttachmentsPlan attachments;
 };
 
 inline unsigned int count_attachments(const TagLib::Matroska::File& file) {
@@ -294,19 +271,8 @@ inline MatroskaPlan plan_matroska(TagLib::File* file) {
     if (plan.file == nullptr) return plan;
     EbmlHeads heads(file);
     plan.layout = matroska_layout(file, heads);
-    plan.attachments = count_attachments(*plan.file);
-    auto* attachments = plan.file->attachments(false);
-    if (const auto older = older_attachments(file, plan.layout, attachments); !older.empty()) {
-        auto* element = as_element(attachments);
-        // read_older_matroska_parts() took this back, so an edit has set it. What TagLib makes of
-        // damage depends on the bytes behind it.
-        plan.keepsAttachments = !element->needsRender() && is_stated(file, *element) &&
-                                is_whole(body_of(file, *element));
-        if (!plan.keepsAttachments) {
-            element->setNeedsRender(true);
-            plan.older = older;
-        }
-    }
+    plan.attachments = plan_attachments(file, plan.layout, plan.file->attachments(false));
+    plan.attachedFiles = count_attachments(*plan.file);
     if (auto* tag = plan.file->tag(false)) {
         plan.fields = tag->simpleTagsList();
         const auto* element = as_element(tag);
@@ -345,10 +311,17 @@ inline void hold_matroska(MatroskaPlan& plan) {
         const auto parts = parts_of(bytes);
         if (!parts.empty() && bytes.startsWith(parts.front().whole)) keep(element, bytes);
     }
-    if (plan.keepsAttachments) {
-        auto* element = as_element(plan.file->attachments(false));
-        keep(element,
-             read_at(plan.file, element->offset(), static_cast<unsigned int>(element->size())));
+    if (AttachmentsPlan& attached = plan.attachments; !attached.before.isEmpty()) {
+        auto* attachments = plan.file->attachments(false);
+        if (attached.after == attached.before) {
+            keep(as_element(attachments), attached.before);
+        } else if (!attached.after.isEmpty()) {
+            attached.isHeld = true;
+            // First, as the files can be large.
+            attachments->clear();
+            attachments->addAttachedFile(attached_stand_in(attached.after));
+        }
+        for (const EbmlElement& part : attached.older) clear_part(plan.file, part);
     }
     for (const EbmlElement& part : plan.older) clear_part(plan.file, part);
     if (plan.before.isEmpty()) return;
@@ -363,22 +336,33 @@ inline void hold_matroska(MatroskaPlan& plan) {
     }
 }
 
-/** After the save, which \a isSaved or failed: the tags, in the place that TagLib made. */
+/** After the save, which \a isSaved or failed: what stand-ins have the place of. */
 inline bool settle_matroska(MatroskaPlan& plan, bool isSaved) {
     using namespace matroska_detail;
-    if (!plan.held) return isSaved;
-    auto* tag = plan.file->tag(false);
-    const auto* element = as_element(tag);
-    const bool hasPlace =
-        isSaved && element->data().size() == plan.after.size() &&
-        read_at(plan.file, element->offset(), plan.after.size()) == element->data();
-    if (hasPlace) {
-        plan.file->seek(element->offset());
-        plan.file->writeBlock(plan.after);
+    const auto write = [&](const TagLib::Matroska::Element* element, const ByteVector& bytes) {
+        const ByteVector& data = element->data();
+        const bool hasPlace = isSaved && data.size() == bytes.size() &&
+                              read_at(plan.file, element->offset(), data.size()) == data;
+        if (hasPlace) {
+            plan.file->seek(element->offset());
+            plan.file->writeBlock(bytes);
+        }
+        return hasPlace;
+    };
+    bool isWritten = isSaved;
+    if (plan.held) {
+        auto* tag = plan.file->tag(false);
+        isWritten = write(as_element(tag), plan.after) && isWritten;
+        tag->clearSimpleTags();
+        tag->addSimpleTags(*plan.held);
     }
-    tag->clearSimpleTags();
-    tag->addSimpleTags(*plan.held);
-    return hasPlace;
+    if (AttachmentsPlan& attached = plan.attachments; attached.isHeld) {
+        auto* attachments = plan.file->attachments(false);
+        isWritten = write(as_element(attachments), attached.after) && isWritten;
+        attachments->clear();
+        for (const AttachedFile& file : attached.files) attachments->addAttachedFile(file);
+    }
+    return isWritten;
 }
 
 /** Whether TagLib reads what \a plan is for from \a saved, the file after the save. */
@@ -386,7 +370,7 @@ inline bool holds_matroska(TagLib::File* saved, const MatroskaPlan& plan) {
     using namespace matroska_detail;
     const auto* file = dynamic_cast<TagLib::Matroska::File*>(saved);
     if (file == nullptr) return true;
-    if (count_attachments(*file) < plan.attachments) return false;
+    if (count_attachments(*file) < plan.attachedFiles) return false;
     // TagLib can then come to others: those of one track, or in a file with an index.
     if (!plan.before.isEmpty() && plan.after.isEmpty()) return true;
     const auto* tag = file->tag(false);
@@ -407,7 +391,7 @@ inline bool hides_new_matroska_parts(const MatroskaPlan& plan) {
     auto* attachments = plan.file->attachments(false);
     const bool isNew =
         (plan.before.isEmpty() && !plan.after.isEmpty()) ||
-        (plan.attachments > 0 && as_element(attachments)->size() == 0);
+        (plan.attachedFiles > 0 && as_element(attachments)->size() == 0);
     const auto& clusters = plan.layout.clusters;
     const bool isReadable = plan.layout.isWhole &&
                             std::all_of(clusters.begin(), clusters.end(),
@@ -437,6 +421,9 @@ inline bool exceeds_matroska_limits(const MatroskaPlan& plan) {
     if (tag != nullptr) written.push_back(as_element(tag));
     if (attachments != nullptr) written.push_back(as_element(attachments));
 
+    std::vector<EbmlElement> older = plan.older;
+    older.insert(older.end(), plan.attachments.older.begin(), plan.attachments.older.end());
+
     EbmlHeads heads(plan.file);
     unsigned long long now = 0;
     unsigned long long after = 0;
@@ -449,25 +436,26 @@ inline bool exceeds_matroska_limits(const MatroskaPlan& plan) {
                             return part.body > each->offset() &&
                                    part.body <= each->offset() + each->size();
                         }) ||
-            std::any_of(plan.older.begin(), plan.older.end(),
+            std::any_of(older.begin(), older.end(),
                         [&](const EbmlElement& each) { return each.start == part.start; });
         if (!isReplaced) after += count;
     }
     if (now > most_in(plan.file->length())) return true;
 
-    offset_t length = plan.file->length() + plan.after.size();
+    offset_t length = plan.file->length();
     for (const auto* each : written) length -= each->size();
-    if (!plan.after.isEmpty()) {
-        TagLib::ByteVectorStream stream(plan.after);
+    for (const ByteVector& part : {plan.after, plan.attachments.after}) {
+        length += part.size();
+        TagLib::ByteVectorStream stream(part);
         id3v2_layout::BytesFile bytes(&stream);
         EbmlHeads inside(&bytes);
-        if (const auto tags = ebml_element(inside, 0); tags && tags->end) {
-            after += count_ebml(inside, *tags);
+        if (const auto whole = ebml_element(inside, 0); whole && whole->end) {
+            after += count_ebml(inside, *whole);
         }
     }
     // The places of new tags and attachments, which the file may not have stated.
     after += 6;
-    if (attachments != nullptr) {
+    if (attachments != nullptr && plan.attachments.before.isEmpty()) {
         after += 6ULL * attachments->attachedFileList().size();
         for (const auto& file : attachments->attachedFileList()) length += file.data().size();
     }

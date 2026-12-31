@@ -39,6 +39,7 @@ constexpr unsigned int kSimpleTag = 0x67C8;
 constexpr unsigned int kTagName = 0x45A3;
 constexpr unsigned int kTagString = 0x4487;
 constexpr unsigned int kTagBinary = 0x4485;
+constexpr unsigned int kAttachedFile = 0x61A7;
 constexpr unsigned int kChecksum = 0xBF;
 constexpr unsigned int kVoid = 0xEC;
 
@@ -67,6 +68,32 @@ inline ByteVector element_around(unsigned int id, const ByteVector& body) {
     const ByteVector stated =
         ByteVector::fromULongLong(body.size() | 1ULL << (7 * width)).mid(8 - width);
     return wide.mid(zeros) + stated + body;
+}
+
+/**
+ * How many bytes to put into an element, which is \a empty bytes long without them, to make it as
+ * long as \a whole. Those \a around the bytes, by the size of their content, state a larger size
+ * then. The length can be one that this never has, where a size begins to take another byte: an
+ * empty element then fills up \a whole.
+ */
+inline unsigned int length_within(ByteVector& whole, unsigned int empty,
+                                  const std::vector<unsigned int>& around) {
+    const auto size_of = [&](unsigned int length) {
+        unsigned int more = length;
+        for (const unsigned int size : around) more += size_width(size + more) - size_width(size);
+        return empty + more;
+    };
+    const auto fill = [&](unsigned int bytes) {
+        constexpr unsigned int kLeast = 2;
+        whole.append(element_around(kVoid, ByteVector(std::max(bytes, kLeast) - kLeast, '\0')));
+    };
+    if (whole.size() < empty) fill(empty - whole.size());
+    for (;;) {
+        unsigned int length = whole.size() - empty;
+        while (length > 0 && size_of(length) > whole.size()) --length;
+        if (size_of(length) == whole.size()) return length;
+        fill(0);
+    }
 }
 
 struct Part {
@@ -103,8 +130,8 @@ inline std::vector<Part> parts_of(const ByteVector& bytes) {
 }
 
 /**
- * \a tags, one or more Tag elements, without half an element at the end, on any level. What TagLib
- * makes of one depends on the bytes behind it, which a save can change.
+ * \a tags, Tag or AttachedFile elements, without half an element at the end, on any level. What
+ * TagLib makes of one depends on the bytes behind it, which a save can change.
  */
 inline ByteVector with_whole_end(const ByteVector& tags, int depth = 0) {
     constexpr int kMaxDepth = 64;
@@ -117,7 +144,10 @@ inline ByteVector with_whole_end(const ByteVector& tags, int depth = 0) {
         return bytes;
     };
     if (last.id == 0) return with_whole_end(before(), depth);
-    if (last.id != kTag && last.id != kTargets && last.id != kSimpleTag) return tags;
+    if (last.id != kTag && last.id != kTargets && last.id != kSimpleTag &&
+        last.id != kAttachedFile) {
+        return tags;
+    }
     if (depth >= kMaxDepth) return tags;
     const ByteVector body = with_whole_end(last.body, depth + 1);
     return body == last.body ? tags : before() + element_around(last.id, body);
@@ -140,22 +170,28 @@ inline ByteVector rendered_field(const SimpleTag& field) {
     return parts_of(parts_of(tags).front().body).back().whole;
 }
 
-/** What TagLib reads of \a tags, one or more Tag elements. */
-inline SimpleTagsList read_tags(const ByteVector& tags) {
+/**
+ * A file that TagLib reads \a part of, one element, with the bytes \a behind it. TagLib reads more
+ * elements in a longer file, one for each 32 bytes, so empty space makes it long enough.
+ */
+inline ByteVector file_around(const ByteVector& part, const ByteVector& behind = {}) {
     constexpr unsigned int kEbml = 0x1A45DFA3;
     constexpr unsigned long long kAlways = 1000;
     constexpr unsigned long long kMost = 1000000;
-    const ByteVector whole = element_around(kTags, tags);
-    TagLib::ByteVectorStream bytes(whole);
+    TagLib::ByteVectorStream bytes(part);
     id3v2_layout::BytesFile counted(&bytes);
     EbmlHeads heads(&counted);
     const auto count = std::min(count_ebml(heads, *ebml_element(heads, 0)), kMost);
-    ByteVector file = element_around(kEbml, {}) + element_around(kSegment, whole);
-    // TagLib reads more elements in a longer file: one for each 32 bytes.
+    ByteVector file = element_around(kEbml, {}) + element_around(kSegment, part + behind);
     if (count > kAlways) {
         file.append(element_around(kVoid, ByteVector(static_cast<unsigned int>(32 * count), '\0')));
     }
-    TagLib::ByteVectorStream stream(file);
+    return file;
+}
+
+/** What TagLib reads of \a tags, one or more Tag elements. */
+inline SimpleTagsList read_tags(const ByteVector& tags) {
+    TagLib::ByteVectorStream stream(file_around(element_around(kTags, tags)));
     const TagLib::Matroska::File read(&stream, false);
     const auto* tag = read.tag(false);
     return tag != nullptr ? tag->simpleTagsList() : SimpleTagsList();
