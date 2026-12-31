@@ -31,6 +31,17 @@ test-files/
 Ogg codec identification, and legacy Ogg FLAC; regenerate them with
 `pnpm exec tsx tests/test-files/_gen/make-thin8-fixtures.ts`.
 
+### Matroska files written while they were recorded
+
+`matroska/live-*.webm` are tones of 2 to 6 s whose segment and clusters state no size. They are
+consumed by `tests/matroska-live-recordings.test.ts`:
+
+- `live-firefox.webm`, `live-chrome.webm`: `MediaRecorder` with `audioBitsPerSecond: 12000`, fed by
+  an `OscillatorNode`, in Firefox 162 with `start()` and in Chrome 159 with `start(500)`
+- `live-mediabunny.webm`: Opus packets of ffmpeg, written by mediabunny's `WebMOutputFormat` with
+  `appendOnly: true`
+- `live-gstreamer.webm`: `audiotestsrc ! opusenc ! taginject ! webmmux streamable=true`
+
 ### Codec-identity fixtures
 
 `aac/empty1s.aac`, `oga/kiss-snippet-flac.oga`, and `speex/kiss-snippet.spx`

@@ -582,6 +582,7 @@ inline SimpleTag stand_in(ByteVector& tags) {
 /** The tags of a Matroska file as a save has to leave them. */
 struct MatroskaPlan {
     TagLib::Matroska::File* file = nullptr;
+    ebml_detail::MatroskaLayout layout;
     TagLib::ByteVector before;
     TagLib::ByteVector after;
     /** What TagLib has to read after the save. */
@@ -601,6 +602,8 @@ inline MatroskaPlan plan_matroska(TagLib::File* file) {
     MatroskaPlan plan;
     plan.file = dynamic_cast<TagLib::Matroska::File*>(file);
     if (plan.file == nullptr) return plan;
+    EbmlHeads heads(file);
+    plan.layout = matroska_layout(file, heads);
     plan.attachments = count_attachments(*plan.file);
     if (auto* tag = plan.file->tag(false)) {
         plan.fields = tag->simpleTagsList();
@@ -679,6 +682,26 @@ inline bool holds_matroska(TagLib::File* saved, const MatroskaPlan& plan) {
 }
 
 /**
+ * Whether the save of \a plan adds tags or attachments that no program would find: behind
+ * damage, or a cluster that breaks off, without an index that leads there.
+ */
+inline bool hides_new_matroska_parts(const MatroskaPlan& plan) {
+    using namespace matroska_detail;
+    if (plan.file == nullptr) return false;
+    auto* attachments = plan.file->attachments(false);
+    const bool isNew =
+        (plan.before.isEmpty() && !plan.after.isEmpty()) ||
+        (plan.attachments > 0 && as_element(attachments)->size() == 0);
+    const auto& clusters = plan.layout.clusters;
+    const bool isReadable = plan.layout.isWhole &&
+                            std::all_of(clusters.begin(), clusters.end(),
+                                        [](const auto& each) { return each.end.has_value(); });
+    return isNew && !isReadable &&
+           std::none_of(plan.layout.parts.begin(), plan.layout.parts.end(),
+                        [](const EbmlElement& part) { return part.id == kSeekHead; });
+}
+
+/**
  * Whether \a plan is for a file with more elements than TagLib reads, or would be by a save: one
  * for each 32 bytes, and at least 1,024 (ebmlmasterelement.cpp, read()). It takes a file with
  * more for one without tags, or does not open it.
@@ -701,7 +724,7 @@ inline bool exceeds_matroska_limits(const MatroskaPlan& plan) {
     EbmlHeads heads(plan.file);
     unsigned long long now = 0;
     unsigned long long after = 0;
-    for (const EbmlElement& part : matroska_parts(plan.file, heads)) {
+    for (const EbmlElement& part : plan.layout.parts) {
         const auto count = count_ebml(heads, part);
         now += count;
         const bool isReplaced = std::any_of(written.begin(), written.end(), [&](const auto* each) {

@@ -481,6 +481,27 @@ for (const backend of ["wasi", "emscripten"] as const) {
       expect(data.body.equals(audio)).toBe(true);
     });
 
+    it("shows the tag of an RF64 with two faults, the later one found first", async () => {
+      await useSimpleBackend(backend === "emscripten");
+      const file = Buffer.concat([
+        text("RF64"),
+        u32(0xffffffff),
+        text("WAVE"),
+        ds64(12),
+        FORMAT,
+        // To TagLib, the chunks end at such a name.
+        text("\0\0\0\0"),
+        u32(4),
+        text("abcd"),
+        LIST,
+        text("data"),
+        u32(0x7ffff000),
+        AUDIO,
+      ]);
+      expect((await readTags(file)).title).toStrictEqual(["Old"]);
+      expect((await readProperties(file)).sampleRate).toBe(44100);
+    });
+
     it("shows the tag of an RF64 without any audio", async () => {
       await useSimpleBackend(backend === "emscripten");
       const file = rf64(0xffffffff, 0).subarray(0, -AUDIO.length);

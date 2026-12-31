@@ -1305,14 +1305,49 @@ Removing all text, as `clearTags()` does, also removes a tag that has no value o
 
 ### Matroska: a save reports success, but what is new cannot be read
 
-**TagLib.** Without an index, TagLib reads a file from the start up to what it cannot get past:
-damage, or a part of a live recording that does not state its size. New tags and pictures at the
-end of the file are not found again, but `save()` returns true.
+**TagLib.** Without an index, TagLib reads a file from the start up to damage, or up to where the
+file breaks off. New tags and pictures at the end of the file are not found again, but `save()`
+returns true.
 
-**TagLib-Wasm.** The tags and pictures are read again after the save. It fails if they are missing.
+**TagLib-Wasm.** Where this can be told in advance, the save throws `SAVE_REFUSED` with the slug
+`unreadable-parts` and changes nothing. After any other save, the tags and pictures are read again.
+It fails with `SAVE_FAILED` if they are missing.
 
-**Tests.** `tests/matroska-nested-parts.test.ts` ("a save fails that would leave tags or pictures
-that cannot be read").
+**Tests.** `tests/matroska-nested-parts.test.ts` ("a save is refused that would leave tags or
+pictures that cannot be read").
+
+### WebM recorded by a browser: the first second is lost, or the new title
+
+**TagLib.** A program that writes a file while it records does not know how long it will be. It
+states the size of the file, and of the clusters that hold the audio, as unknown. Firefox does so,
+and Chrome where a page asks for the recording in pieces. So do GStreamer (`streamable`) and the
+JavaScript libraries mediabunny (`appendOnly`) and webm-muxer (`streaming`).
+
+- A save states the size of the file, but not that of the clusters. Where the file has an index, as
+  Firefox writes one, ffmpeg and Chrome then skip the first cluster: they play a recording without
+  its first second. The audio is still in the file, and Firefox plays it.
+- Without an index, as in the files of Chrome and the others, TagLib finds no tags behind the
+  audio. A new title is written there, but not shown when the file is opened again.
+
+**TagLib-Wasm.** Tags behind such clusters are found. Where an earlier version wrote several, one
+for each save, the last ones are shown. A save leaves the size of the file unknown, as it was. A file
+that has lost its first second in this way is put right by the next edit that is saved, unless
+another program has added something behind it.
+
+Programs that look for tags only in front of the audio, or by the index, do not show those of a
+file without one. ffmpeg is one of these.
+
+**Tests.** `tests/matroska-live-recordings.test.ts`.
+
+### Matroska: after an edit, the index for seeking leads to the wrong places
+
+**TagLib.** Some programs give the size of the file fewer than eight bytes. Where a new size does
+not fit, TagLib makes room for eight, and adds as much to every position in the index for seeking.
+These are counted from behind the size, so all of them are wrong then.
+
+**TagLib-Wasm.** The positions of the clusters stay right.
+
+**Tests.** `tests/matroska-live-recordings.test.ts` ("mediabunny: an edit is read back").
 
 ### Matroska: a small file with many fields loses them all
 

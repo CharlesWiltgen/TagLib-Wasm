@@ -6,6 +6,7 @@
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
 import { TagLib } from "../src/taglib.ts";
+import { expectThrows } from "./_assert-helpers.ts";
 import type { AudioFile } from "../src/taglib.ts";
 
 const FILE = "tests/test-files/matroska/nested-tags-chapters.mka";
@@ -341,7 +342,7 @@ describe("the parts of a Matroska file that TagLib does not read", () => {
       ]).toStrictEqual([undefined, ["New"], ["Album"]]);
     });
 
-    it(`[${backend}] a save fails that would leave tags or pictures that cannot be read`, async () => {
+    it(`[${backend}] a save is refused that would leave tags or pictures that cannot be read`, async () => {
       // Without an index, TagLib reads up to what it cannot make out, and nothing new behind it.
       const bytes = withoutIndex(source.slice());
       parts(bytes, TAGS)[0].whole.fill(0);
@@ -358,7 +359,8 @@ describe("the parts of a Matroska file that TagLib does not read", () => {
         using file = await taglib.open(bytes.slice());
         expect(file.properties()).toStrictEqual({});
         edit(file);
-        expect(() => file.save()).toThrow("The save failed");
+        expectThrows(() => file.save(), "SAVE_REFUSED", "unreadable-parts");
+        expect(Buffer.from(file.getFileBuffer()).equals(bytes)).toBe(true);
       }
     });
 

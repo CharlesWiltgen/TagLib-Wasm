@@ -256,7 +256,7 @@ inline bool asf_header_out_of_bounds(TagLib::File* file) {
  */
 inline bool matroska_out_of_bounds(TagLib::File* file) {
     EbmlHeads heads(file);
-    for (const EbmlElement& part : matroska_parts(file, heads)) {
+    for (const EbmlElement& part : matroska_layout(file, heads).parts) {
         if (!is_written_ebml(part.id)) continue;
         for (offset_t inner = part.body; inner < *part.end;) {
             const auto child = ebml_element(heads, inner);

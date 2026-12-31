@@ -22,6 +22,8 @@
  *     the tag, and what is behind the last chunk stays as it is (taglib_riff_sizes.h);
  *   - an MP4 atom around the tags that states 0, "up to the end of the file", states its
  *     size (taglib_tag_bounds.h);
+ *   - a Matroska file that was written while it was recorded still states no size
+ *     (taglib_matroska_sizes.h);
  *   - in an Ogg file with several streams, each page keeps its number
  *     (taglib_ogg_streams.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags, and a block
@@ -37,7 +39,9 @@
  * TagLib does not find all parts of an
  * MP4 file (taglib_mp4_fragments.h), when a WAV or AIFF has more audio than it can state,
  * or no chunk (taglib_riff_sizes.h), when the size or position that the file states for
- * its tag reaches into the audio (taglib_tag_bounds.h), or when an ID3v2 frame would have
+ * its tag reaches into the audio (taglib_tag_bounds.h), when a Matroska file has more fields
+ * than are read, or new tags would stand behind damage (taglib_matroska_tags.h), or when an
+ * ID3v2 frame would have
  * to be written anew that carries a header flag TagLib's renderer cannot
  * reproduce (opaque_id3v2_frame in taglib_id3v2_frames.h): the tag changes
  * version, or cannot be divided into frames. A compressed frame is inflated then,
@@ -52,6 +56,7 @@
 #include "taglib_id3v2_frames.h"
 #include "taglib_id3v23_text.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_matroska_sizes.h"
 #include "taglib_matroska_tags.h"
 #include "taglib_mp4_fragments.h"
 #include "taglib_mp4_ilst.h"
@@ -353,6 +358,12 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
              "The Matroska file has more fields than can be read in a file of its size, or "
              "would have. A save would lose all of them"});
     }
+    if (taglib_wasm::hides_new_matroska_parts(matroska)) {
+        return refuse(
+            {"unreadable-parts",
+             "The Matroska file breaks off or is damaged, and has no index. New tags or "
+             "pictures behind that could not be found again"});
+    }
     if (taglib_wasm::exceeds_xiph_limits(established)) {
         return refuse(
             {"too-many-fields",
@@ -389,6 +400,8 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     const bool isSaved = save_with_options(*ref, options, id3v1.holds_track_byte(), version,
                                            kept, stacked);
     if (!taglib_wasm::settle_matroska(matroska, isSaved)) return outcome;
+    taglib_wasm::settle_cue_positions(established, matroska.layout);
+    taglib_wasm::settle_segment_size(established, matroska.layout);
     taglib_wasm::settle_stacked_id3v2(established, stacked);
     taglib_wasm::settle_ogg_streams(established, streams);
     taglib_wasm::settle_ape_tag(established, ape);

@@ -26,6 +26,7 @@ using TagLib::offset_t;
 
 struct EbmlElement {
     unsigned int id = 0;
+    offset_t start = 0;
     offset_t body = 0;
     /** Its stated end, or nothing where it states that it is unknown. */
     std::optional<offset_t> end;
@@ -40,8 +41,11 @@ public:
     ByteVector at(offset_t at) {
         constexpr unsigned int kHead = 12;
         constexpr unsigned int kPiece = 4096;
-        if (at < start_ || at + kHead > start_ + piece_.size()) {
-            piece_ = read_at(file_, at, kPiece);
+        const offset_t end = start_ + piece_.size();
+        if (at < start_ || at + kHead > end) {
+            // Behind a large block, such as one of video, the next one is as far away.
+            const bool isNear = at >= start_ && at < end + kPiece;
+            piece_ = read_at(file_, at, isNear ? kPiece : kHead);
             start_ = at;
         }
         return piece_.mid(static_cast<unsigned int>(at - start_), kHead);
@@ -66,6 +70,7 @@ inline std::optional<EbmlElement> ebml_element(EbmlHeads& heads, offset_t at) {
     if (idWidth > 4 || head.size() <= idWidth) return std::nullopt;
     EbmlElement element;
     element.id = head.mid(0, idWidth).toUInt();
+    element.start = at;
     const auto first = static_cast<unsigned char>(head[static_cast<int>(idWidth)]);
     const unsigned int sizeWidth = width(first);
     if (sizeWidth > 8 || head.size() < idWidth + sizeWidth) return std::nullopt;
@@ -81,14 +86,16 @@ inline std::optional<EbmlElement> ebml_element(EbmlHeads& heads, offset_t at) {
 }
 
 constexpr unsigned int kSegment = 0x18538067;
+constexpr unsigned int kSeekHead = 0x114D9B74;
 constexpr unsigned int kCluster = 0x1F43B675;
+constexpr unsigned int kCues = 0x1C53BB6B;
 constexpr unsigned int kAttachments = 0x1941A469;
 constexpr unsigned int kTags = 0x1254C367;
 
 /** The parts of a Matroska segment that TagLib writes. */
 inline bool is_written_ebml(unsigned int id) {
     constexpr std::array<unsigned int, 5> kWritten = {
-        0x114D9B74 /* SeekHead */, 0x1C53BB6B /* Cues */, kAttachments,
+        kSeekHead, kCues, kAttachments,
         0x1043A770 /* Chapters */, kTags};
     return std::find(kWritten.begin(), kWritten.end(), id) != kWritten.end();
 }
@@ -100,29 +107,65 @@ inline bool is_top_ebml(unsigned int id) {
            id == 0x1A45DFA3 /* EBML */;
 }
 
-/** The parts of the segment of \a file that TagLib reads, each with the end that it goes by. */
-inline std::vector<EbmlElement> matroska_parts(TagLib::File* file, EbmlHeads& heads) {
+/** A block of audio and video. */
+struct MatroskaCluster {
+    offset_t start = 0;
+    /** Where the next part starts; nothing where damage hides that. */
+    std::optional<offset_t> end;
+    bool statesSize = false;
+};
+
+struct MatroskaLayout {
+    std::optional<EbmlElement> segment;
+    /** What TagLib reads of the segment, each part with the end that it goes by. */
     std::vector<EbmlElement> parts;
+    std::vector<MatroskaCluster> clusters;
+    /** Whether all of the segment could be read, up to its end. */
+    bool isWhole = false;
+};
+
+/**
+ * What the segment of \a file is made of. A cluster that states no size ends in front of the
+ * next part, so all that it holds is stepped over. With \a isOpening, the walk ends at an index:
+ * TagLib goes by that when it opens a file, and steps over no clusters.
+ */
+inline MatroskaLayout matroska_layout(TagLib::File* file, EbmlHeads& heads,
+                                      bool isOpening = false) {
+    MatroskaLayout layout;
     std::optional<EbmlElement> segment;
     for (offset_t at = 0; at < file->length();) {
         segment = ebml_element(heads, at);
-        if (!segment) return parts;
+        if (!segment) return layout;
         if (segment->id == kSegment) break;
-        if (!segment->end) return parts;
+        if (!segment->end) return layout;
         at = *segment->end;
     }
-    if (!segment || segment->id != kSegment) return parts;
+    if (!segment || segment->id != kSegment) return layout;
+    layout.segment = segment;
     const offset_t end = std::min(segment->end.value_or(file->length()), file->length());
-    for (offset_t at = segment->body; at < end;) {
+    // Whether the last cluster goes on.
+    bool isOpen = false;
+    offset_t at = segment->body;
+    while (at < end) {
         auto part = ebml_element(heads, at);
-        if (!part) return parts;
-        // A cluster of unknown size: go on with what it holds.
+        if (!part) return layout;
+        const bool isTop = is_top_ebml(part->id);
+        if (isOpen && isTop) layout.clusters.back().end = at;
+        if (isTop) isOpen = false;
+        if (!part->end) isOpen = false;
         at = part->end.value_or(part->body);
-        if (part->id == kCluster || !is_top_ebml(part->id)) continue;
-        part->end = std::min(part->end.value_or(end), end);
-        parts.push_back(*part);
+        if (part->id == kCluster) {
+            layout.clusters.push_back({part->start, part->end, part->end.has_value()});
+            isOpen = !part->end;
+        } else if (isTop) {
+            part->end = std::min(part->end.value_or(end), end);
+            layout.parts.push_back(*part);
+            if (isOpening && part->id == kSeekHead) return layout;
+        }
     }
-    return parts;
+    layout.isWhole = at == end;
+    if (isOpen && layout.isWhole) layout.clusters.back().end = end;
+    return layout;
 }
 
 /** Whether TagLib looks for others in an element of a part (ebmlelement.h). */

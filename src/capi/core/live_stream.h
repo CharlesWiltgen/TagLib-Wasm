@@ -15,7 +15,7 @@
  *
  * What else a file states wrongly is found by its format, which can have TagLib read other
  * bytes in their place while it opens the file (Rereading; taglib_riff_sizes.h,
- * taglib_flac_save.h).
+ * taglib_flac_save.h, taglib_ogg_streams.h, taglib_matroska_sizes.h).
  *
  * DELETE this class when tests/id3v2-several-tags.test.ts ("whatever stands for the
  * flagged footer") passes without it.
@@ -49,9 +49,17 @@ public:
     class Rereading {
     public:
         Rereading(LiveStream& stream, std::vector<Reading> readings) : stream_(stream) {
+            std::stable_sort(readings.begin(), readings.end(),
+                             [](const Reading& a, const Reading& b) { return a.at < b.at; });
+            for (const Reading& each : readings) {
+                stream_.longest_ = std::max<TagLib::offset_t>(stream_.longest_, each.bytes.size());
+            }
             stream_.readings_ = std::move(readings);
         }
-        ~Rereading() { stream_.readings_.clear(); }
+        ~Rereading() {
+            stream_.readings_.clear();
+            stream_.longest_ = 0;
+        }
         Rereading(const Rereading&) = delete;
         Rereading& operator=(const Rereading&) = delete;
 
@@ -63,9 +71,12 @@ public:
         using namespace id3v2_layout;
         const TagLib::offset_t at = tell();
         TagLib::ByteVector data = read(length);
-        for (const Reading& reading : readings_) {
-            const bool isIt = at == reading.at && length == reading.bytes.size();
-            if (isIt || !reading.isBlock) put(reading, at, data);
+        auto reading = std::lower_bound(
+            readings_.begin(), readings_.end(), at - longest_,
+            [](const Reading& each, TagLib::offset_t from) { return each.at < from; });
+        for (; reading != readings_.end() && reading->at < tell(); ++reading) {
+            const bool isIt = at == reading->at && length == reading->bytes.size();
+            if (isIt || !reading->isBlock) put(*reading, at, data);
         }
         if (length != TagLib::ID3v2::Header::size() || !flags_footer(data)) return data;
         const TagLib::offset_t next = tell();
@@ -92,7 +103,9 @@ private:
         }
     }
 
+    /** In the order of their positions. */
     std::vector<Reading> readings_;
+    TagLib::offset_t longest_ = 0;
 };
 
 }  // namespace taglib_wasm
