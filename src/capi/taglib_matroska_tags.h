@@ -116,6 +116,13 @@ inline void settle_property(std::deque<TagInFile>& tags, const std::vector<Field
     }
     find_bytes(fields, had);
     for (FieldInFile* each : had) each->after.clear();
+    // TagLib takes a tag with the name of its level alone for one without a level.
+    const auto can_join = [&](size_t at, const SimpleTag& field) {
+        return tags[at].takes(field) &&
+               (!tags[at].has_name_alone() ||
+                std::any_of(had.begin(), had.end(),
+                            [at](const FieldInFile* each) { return each->tag == at; }));
+    };
     size_t last = 0;
     for (const FieldAfter& each : fields) {
         if (each.place) {
@@ -123,7 +130,7 @@ inline void settle_property(std::deque<TagInFile>& tags, const std::vector<Field
             last = each.place->tag;
             continue;
         }
-        while (last < tags.size() && !tags[last].takes(*each.field)) ++last;
+        while (last < tags.size() && !can_join(last, *each.field)) ++last;
         if (last == tags.size()) {
             TagInFile tag;
             tag.like = *each.field;
@@ -222,9 +229,11 @@ inline ByteVector tags_after(const ByteVector& before, const SimpleTagsList& now
     if (!isEdited && (body == source || now.isEmpty())) return with_sizes(before);
     if (body.isEmpty()) return {};
     const SimpleTagsList read = read_tags(body);
-    // Level 50 is no movie to one who edits the album.
-    const bool canBeMovie =
-        hasVideo && shown_values(were, "ALBUM") == shown_values(now, "ALBUM");
+    // Level 50 is no movie to one who edits the album or its artist.
+    const auto is_edited = [&](const char* key) {
+        return shown_values(were, key) != shown_values(now, key);
+    };
+    const bool canBeMovie = hasVideo && !is_edited("ALBUM") && !is_edited("ALBUMARTIST");
     const ByteVector after =
         element_around(kTags, isEdited ? settled_levels(body, canBeMovie) : body);
     if (same_values(read, now)) return after;

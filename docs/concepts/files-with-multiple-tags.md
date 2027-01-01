@@ -180,8 +180,8 @@ their fields: a `TITLE` for the album is its name. Not every program states whic
   unless the file also has one for a song.
 - Fields that TagLib only knows for a song, such as the genre, are shown from either tag.
 - An edit of the tags writes down what was missing. In a file with video, it adds the name `ALBUM`
-  only if it changes the album, or if the song has a title too. Without an edit, the tags stay as
-  they are.
+  only if it changes the album or its artist, or if a tag for the song has a title too. Without an
+  edit, the tags stay as they are.
 
 If a program wrote two titles of one song to two such tags, the first is shown as the album, unless
 that tag has a field named `ALBUM`.

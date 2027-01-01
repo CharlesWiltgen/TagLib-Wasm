@@ -241,17 +241,55 @@ describe.each(["wasi", "emscripten"] as const)(
       ]);
     });
 
-    it("gets the name of its level when it is edited, in a file with video too", async () => {
-      // FFmpeg makes a track for video of the cover of an MP3.
-      const file = withVideo(
-        fileWith(tagFor([level(50)], { PART_NUMBER: "1" })),
+    it.each<[string, string]>([
+      ["album", "TITLE"],
+      ["albumArtist", "ARTIST"],
+    ])(
+      "gets the name of its level in a file with video too, with an edit of %s",
+      async (key, name) => {
+        // FFmpeg makes a track for video of the cover of an MP3.
+        const file = withVideo(
+          fileWith(tagFor([level(50)], { PART_NUMBER: "1" })),
+        );
+        const saved = await edited(file, (each) =>
+          each.setProperty(key, "New"),
+        );
+        expect(tagsIn(saved)).toEqual([
+          [50, "ALBUM", { PART_NUMBER: "1", [name]: "New" }],
+        ]);
+      },
+    );
+
+    it("is no reason to part two values in a tag for a movie", async () => {
+      const file = fileWith(
+        tagFor([named("MOVIE")], { TITLE: "Film", ARTIST: "Ann" }),
       );
-      const first = await edited(file, (each) =>
-        each.setProperty("album", "Hits"),
+      const saved = await edited(file, (each) =>
+        each.setProperties({ title: ["Film", "Alt"], artist: ["Zed", "Ann"] }),
       );
-      expect(tagsIn(first)).toEqual([
-        [50, "ALBUM", { PART_NUMBER: "1", TITLE: "Hits" }],
+      expect(tagsIn(saved).map(([number, name]) => [number, name])).toEqual([
+        [undefined, "MOVIE"],
       ]);
+      expect(await read(saved)).toEqual({
+        title: ["Film", "Alt"],
+        artist: ["Zed", "Ann"],
+      });
+    });
+
+    it("does not take in an artist that changes places", async () => {
+      const file = fileWith(
+        tagFor([], { ARTIST: "Ann" }),
+        tagFor([level(30)], { ARTIST: "Bob" }),
+        tagFor([named("ALBUM")], { TITLE: "Hits", GENRE: "Pop" }),
+      );
+      const saved = await edited(file, (each) =>
+        each.setProperties({ artist: ["Bob", "Ann"] }),
+      );
+      expect(await read(saved)).toEqual({
+        album: ["Hits"],
+        artist: ["Bob", "Ann"],
+        genre: ["Pop"],
+      });
     });
 
     // Files as 3.0.3 left them: it put a further value at the level of a song.

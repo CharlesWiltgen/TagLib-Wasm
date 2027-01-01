@@ -369,6 +369,13 @@ struct TagInFile {
         return std::adjacent_find(ids.begin(), ids.end()) == ids.end();
     }
 
+    /** Whether it states the name of its level without the number, which TagLib does not read. */
+    [[nodiscard]] bool has_name_alone() const {
+        const auto ids = targets();
+        return std::binary_search(ids.begin(), ids.end(), 0x63CAU /* name */) &&
+               !std::binary_search(ids.begin(), ids.end(), 0x68CAU /* number */);
+    }
+
     /** Whether it is for the file or its music, not for one track, chapter or the like. */
     [[nodiscard]] bool is_for_all() const {
         const auto ids = targets();
