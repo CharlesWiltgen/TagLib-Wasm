@@ -260,8 +260,8 @@ no longer splits the pair, and both backends run the same C++ code. Narrowing a
 pair into number + total now happens only on the TYPED
 surface (`mapPropertiesToExtendedTag`), where it is additive and cannot destroy
 the raw value — so `readTags().totalTracks` still answers 12 for a `"3/12"`.
-Explicit write input is never rewritten: `totalTracks` supplied beside a
-combined `trackNumber` is preserved on formats that store them independently.
+An edit of a number or a total is fitted to each tag, so that all tags state the
+same pair (`src/capi/taglib_pair_totals.h`).
 
 Pinned by `property-raw-values.test.ts` ("reports 3/12 raw and identically on
 both backends").

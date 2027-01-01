@@ -3,7 +3,7 @@
  *
  * Both Wasm backends collect, sanitize and write ratings through these helpers:
  * the scales of taglib_rating_scales.h, and one collection model. TypeScript
- * only passes the entries on.
+ * checks what a caller passes in; how a rating is stored is decided here.
  */
 #ifndef TAGLIB_RATING_CORE_H
 #define TAGLIB_RATING_CORE_H
