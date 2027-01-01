@@ -166,6 +166,26 @@ it there and nowhere else. It counts like a title in a further tag:
 - Any other edit leaves it as it is, and does not copy it to the tags.
 - A header without a title gains none.
 
+## The album in a Matroska file
+
+A Matroska or WebM file can have one tag for the album and one for the song, with the same names for
+their fields: a `TITLE` for the album is its name. Not every program states which tag is which:
+
+- A tag with the name `ALBUM`, `OPERA` or `CONCERT` for its level is for the album.
+- A tag that states nothing is for the album if it has a title, and a tag for the song has one too.
+  Without a second title it can't be told, and the fields are shown as those of the song. FFmpeg
+  writes everything to one tag like that, without a title. A tag with a field named `ALBUM` is
+  never taken for the album's: its title is another.
+- The same goes for a tag that is only named `MOVIE` or `EPISODE`: its title is shown as the title,
+  unless the file also has one for a song.
+- Fields that TagLib only knows for a song, such as the genre, are shown from either tag.
+- An edit of the tags writes down what was missing. In a file with video, it adds the name `ALBUM`
+  only if it changes the album, or if the song has a title too. Without an edit, the tags stay as
+  they are.
+
+If a program wrote two titles of one song to two such tags, the first is shown as the album, unless
+that tag has a field named `ALBUM`.
+
 ## Several parts in a Matroska file
 
 A Matroska or WebM file can have several parts for tags, and a damaged one several parts for

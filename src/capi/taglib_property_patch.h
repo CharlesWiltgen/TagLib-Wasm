@@ -416,7 +416,12 @@ inline TagLib::Matroska::SimpleTagsList matroska_edited(
         edited[at] = matroska_with_value(had[at], wanted[at]);
         isUsed[at] = true;
     }
-    // From the end: one in front of another is for the same as that one.
+    // One in front of another is for the same as that one, and one behind all as the last.
+    size_t behind = edited.size();
+    while (behind > 0 && !edited[behind - 1]) --behind;
+    for (size_t at = behind; at > 0 && at < edited.size(); ++at) {
+        edited[at] = matroska_beside(*edited[at - 1], wanted[at]);
+    }
     TagLib::Matroska::SimpleTagsList fields;
     for (size_t at = edited.size(); at-- > 0;) {
         if (edited[at]) {

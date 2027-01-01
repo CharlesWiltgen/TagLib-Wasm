@@ -241,6 +241,13 @@ inline MergedTags merged_tags(TagLib::File* file, const MatroskaLayout& layout,
     return merged;
 }
 
+/** The content of all tags of \a file, the \a newest and older ones, as one part. */
+inline ByteVector whole_tags(TagLib::File* file, const MatroskaLayout& layout,
+                             TagLib::Matroska::Tag* newest) {
+    const MergedTags merged = merged_tags(file, layout, newest);
+    return merged.older.empty() ? body_of(file, *as_element(newest)) : merged.body;
+}
+
 /**
  * What TagLib reads of \a file, an AttachedFile element, or nothing where it reads none. That can
  * depend on the bytes \a behind it. TagLib gets a number for each content, which can be large.

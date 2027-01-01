@@ -176,7 +176,15 @@ describe("the parts of a Matroska file that TagLib does not read", () => {
 
     it(`[${backend}] an edit changes that field alone`, async () => {
       const bytes = await edited((file) => file.setProperty("genre", "Jazz"));
-      const expected = tags(source);
+      // mkvmerge left out the number of the album's level, 50, which an edit states.
+      const expected = tags(source).map((tag) => ({
+        ...tag,
+        targets: tag.targets.map((each) =>
+          each === "63c08863ca85414c42554d"
+            ? "63c08c68ca813263ca85414c42554d"
+            : each,
+        ),
+      }));
       const [added] = tags(bytes).flatMap(({ fields }) =>
         fields.filter(({ name }) => name === "GENRE"),
       );
@@ -262,7 +270,7 @@ describe("the parts of a Matroska file that TagLib does not read", () => {
       const all = names(source);
       expect([
         await without("artist"),
-        await without("artist", "title"),
+        await without("artist", "title", "album"),
       ]).toStrictEqual([
         all.filter((name) => name !== "ARTIST"),
         // What mkvmerge states of the track is no text about the music.
@@ -455,7 +463,7 @@ describe("the parts of a Matroska file that TagLib does not read", () => {
       for (let length = 0; length < 300; length += 1) {
         const text = "x".repeat(length + 1);
         using file = await taglib.open(source.slice());
-        file.setProperties({ title: ["Das Album", text] });
+        file.setProperties({ title: [text] });
         expect(file.save()).toBe(true);
         const bytes = file.getFileBuffer().slice();
         using again = await taglib.open(bytes);
@@ -465,10 +473,13 @@ describe("the parts of a Matroska file that TagLib does not read", () => {
         );
         expect([
           again.properties().title,
+          again.properties().album,
           count(parts(bytes, TAGS)[0].whole),
         ]).toStrictEqual([
-          ["Das Album", text],
-          count(parts(source, TAGS)[0].whole),
+          [text],
+          ["Das Album"],
+          // The number of the album's level is new.
+          count(parts(source, TAGS)[0].whole) + 1,
         ]);
       }
     });

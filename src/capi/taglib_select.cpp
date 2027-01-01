@@ -19,6 +19,7 @@
 #include "taglib_id3v23_text.h"
 #include "taglib_id3v2_file.h"
 #include "taglib_later_id3v2.h"
+#include "taglib_matroska_levels.h"
 #include "taglib_matroska_several.h"
 #include "taglib_matroska_sizes.h"
 #include "taglib_mp4_keyed.h"
@@ -215,6 +216,7 @@ SelectedFile try_format_selected(TagLib::IOStream* stream,
     if (file == nullptr || !file->isValid()) return {};
     taglib_wasm::read_named_mp4_atoms(file.get());
     taglib_wasm::read_older_matroska_parts(file.get(), matroska);
+    taglib_wasm::read_matroska_levels(file.get(), matroska);
     taglib_wasm::read_header_title(file.get());
     taglib_wasm::resolve_mp4_genre_precedence(file.get());
     taglib_wasm::recover_ape_items(file.get());

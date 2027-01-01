@@ -233,15 +233,19 @@ inline TagLib::String order_key(const SimpleTag& field) {
     return shown.isEmpty() ? "=" + field.name() : shown;
 }
 
-/** The titles that properties() shows of \a fields. */
-inline TagLib::StringList titles_of(const SimpleTagsList& fields) {
+/** The values that properties() shows of \a fields under \a key. */
+inline TagLib::StringList shown_values(const SimpleTagsList& fields, const char* key) {
     TagLib::Matroska::Tag scratch;
     scratch.addSimpleTags(fields);
-    TagLib::StringList titles;
-    for (const TagLib::String& title : scratch.properties().value("TITLE")) {
-        if (!title.isEmpty()) titles.append(title);
+    TagLib::StringList values;
+    for (const TagLib::String& value : scratch.properties().value(key)) {
+        if (!value.isEmpty()) values.append(value);
     }
-    return titles;
+    return values;
+}
+
+inline TagLib::StringList titles_of(const SimpleTagsList& fields) {
+    return shown_values(fields, "TITLE");
 }
 
 /** \a fields of the tags, and the \a title in the header of the file where they have none. */

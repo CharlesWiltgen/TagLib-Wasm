@@ -26,6 +26,7 @@
 #include "taglib_id3v2_layout.h"
 #include "taglib_matroska_attached.h"
 #include "taglib_matroska_fields.h"
+#include "taglib_matroska_levels.h"
 #include "taglib_matroska_several.h"
 
 #include <matroskaattachedfile.h>
@@ -128,7 +129,7 @@ inline void settle_property(std::deque<TagInFile>& tags, const std::vector<Field
             tag.like = *each.field;
             SimpleTagsList one;
             one.append(*each.field);
-            const auto written = parts_of(parts_of(rendered(one)).front().body);
+            const auto written = parts_of(parts_of(new_tags(one)).front().body);
             tag.inside = {parts_of(written.front().body).front()};
             tags.push_back(tag);
         }
@@ -182,14 +183,22 @@ inline ByteVector edited_tags(const std::vector<Part>& inside, std::deque<TagInF
     return holdsTag || tags.size() > inFile ? body : ByteVector();
 }
 
+/** \a bytes, one or more elements, each of which states its size. */
+inline ByteVector with_sizes(const ByteVector& bytes) {
+    ByteVector stated;
+    for (const Part& part : parts_of(bytes)) stated.append(part.whole);
+    return stated;
+}
+
 /**
  * \a before, the tags of a file and what fills up their place, with the fields \a now. Where
  * TagLib would not read these from the result, as damage can have it, they are TagLib's own
  * rendering.
  */
-inline ByteVector tags_after(const ByteVector& before, const SimpleTagsList& now) {
+inline ByteVector tags_after(const ByteVector& before, const SimpleTagsList& now,
+                             bool hasVideo) {
     const std::vector<Part> outer = parts_of(before);
-    if (outer.empty() || outer.front().id != kTags) return rendered(now);
+    if (outer.empty() || outer.front().id != kTags) return new_tags(now);
     const std::vector<Part> inside = parts_of(outer.front().body);
     std::deque<TagInFile> tags;
     for (const Part& part : inside) {
@@ -201,27 +210,27 @@ inline ByteVector tags_after(const ByteVector& before, const SimpleTagsList& now
             if (field.read) were.append(*field.read);
         }
     }
-    const auto keep = [&] {
-        ByteVector bytes;
-        for (const Part& part : outer) bytes.append(part.whole);
-        return bytes;
-    };
     const ByteVector& source = outer.front().body;
     const SimpleTagsList all = read_tags(source);
     if (all.size() != were.size()) {
         // Neither read nor edited: these can still be of use to others.
-        return all.isEmpty() && now.isEmpty() ? keep() : rendered(now);
+        return all.isEmpty() && now.isEmpty() ? with_sizes(before) : new_tags(now);
     }
     const bool isEdited =
         !std::equal(were.begin(), were.end(), now.begin(), now.end(), same_whole);
     const ByteVector body = with_whole_end(isEdited ? edited_tags(inside, tags, now) : source);
-    if (!isEdited && (body == source || now.isEmpty())) return keep();
+    if (!isEdited && (body == source || now.isEmpty())) return with_sizes(before);
     if (body.isEmpty()) return {};
     const SimpleTagsList read = read_tags(body);
-    if (same_values(read, now)) return element_around(kTags, body);
-    const ByteVector own = rendered(now);
+    // Level 50 is no movie to one who edits the album.
+    const bool canBeMovie =
+        hasVideo && shown_values(were, "ALBUM") == shown_values(now, "ALBUM");
+    const ByteVector after =
+        element_around(kTags, isEdited ? settled_levels(body, canBeMovie) : body);
+    if (same_values(read, now)) return after;
+    const ByteVector own = new_tags(now);
     const bool isSame = !own.isEmpty() && same_values(read, read_tags(parts_of(own).front().body));
-    return isSame ? element_around(kTags, body) : own;
+    return isSame ? after : own;
 }
 
 /** A field that TagLib renders, with the tag and the tags around it, to the size of \a tags. */
@@ -309,8 +318,14 @@ inline MatroskaPlan plan_matroska(TagLib::File* file) {
             const MergedTags merged = merged_tags(file, plan.layout, tag);
             const ByteVector whole =
                 merged.older.empty() ? plan.before : element_around(kTags, merged.body);
-            divide_title(plan, read_tags(parts_of(whole).front().body));
-            plan.after = tags_after(whole, plan.fields);
+            const ByteVector body = parts_of(whole).front().body;
+            const ByteVector leveled = with_levels(body);
+            const bool isLeveled = leveled != body;
+            const ByteVector start = isLeveled ? element_around(kTags, leveled) : whole;
+            divide_title(plan, read_tags(leveled));
+            plan.after = tags_after(start, plan.fields, has_video(file, plan.layout));
+            // Only an edit states the levels in the file.
+            if (isLeveled && plan.after == start) plan.after = with_sizes(whole);
             if (plan.after == whole && !merged.isRepaired) {
                 plan.after = plan.before;
             } else {
@@ -318,7 +333,7 @@ inline MatroskaPlan plan_matroska(TagLib::File* file) {
             }
         } else {
             divide_title(plan, {});
-            if (!plan.fields.isEmpty()) plan.after = rendered(plan.fields);
+            if (!plan.fields.isEmpty()) plan.after = new_tags(plan.fields);
         }
     }
     return plan;
@@ -397,9 +412,7 @@ inline void hold_matroska(MatroskaPlan& plan) {
     }
     plan.held = tag->simpleTagsList();
     tag->clearSimpleTags();
-    if (plan.before.isEmpty()) {
-        tag->addSimpleTags(plan.fields);
-    } else if (!plan.after.isEmpty()) {
+    if (!plan.after.isEmpty()) {
         tag->addSimpleTag(stand_in(plan.after));
     }
 }

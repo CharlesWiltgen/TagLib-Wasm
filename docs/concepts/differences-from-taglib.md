@@ -1294,6 +1294,23 @@ See [Files with multiple tags](./files-with-multiple-tags.md#the-title-in-the-he
 
 **Tests.** `tests/matroska-header-title.test.ts`.
 
+### Matroska: the album is taken for a second title, and an edit deletes it
+
+**TagLib.** In Matroska the album is a `TITLE` at level 50, and the title of the song one at level 30.
+A level has a number and can have a name, `ALBUM`. The number 50 is the default, so `mkvmerge` and
+`mkvpropedit` leave it out. TagLib doesn't apply the default, and shows the album and its artist as a
+second title and artist. An edit of these then deletes the album. TagLib also writes the number
+without the name, by which FFmpeg goes: it shows the album as the title, and `ffmpeg -c copy` writes
+that to the new file.
+
+**TagLib-Wasm.** The album is read where its level has the name alone, or neither the name nor the
+number. New tags for an album have both, and an edit of the tags adds what is missing. In a file with
+video, where level 50 can be a movie, it adds the name only if it changes the album, or if the file
+also has a title for a song. A cover that FFmpeg copied from an MP3 counts as video.
+See [Files with multiple tags](./files-with-multiple-tags.md#the-album-in-a-matroska-file).
+
+**Tests.** `tests/matroska-album.test.ts`.
+
 ### Matroska: an edit deletes nested chapters and tags
 
 **TagLib.** Each save writes all chapters and tags anew, from what TagLib has read of them. It does
