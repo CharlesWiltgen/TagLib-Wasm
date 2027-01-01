@@ -119,7 +119,7 @@ Understanding memory usage helps optimize performance:
 
 ```typescript
 // Memory usage breakdown:
-// - Base Wasm module: ~2-4MB
+// - Base Wasm module: 16 MB reserved at the start
 // - Per file overhead: ~2x file size
 // - Peak usage during save: ~3x file size
 
@@ -127,7 +127,7 @@ function estimateMemoryUsage(fileSizeMB: number): {
   minimum: number;
   peak: number;
 } {
-  const baseOverhead = 4; // MB
+  const baseOverhead = 16; // MB
   const fileOverhead = fileSizeMB * 2;
   const peakOverhead = fileSizeMB * 3;
 

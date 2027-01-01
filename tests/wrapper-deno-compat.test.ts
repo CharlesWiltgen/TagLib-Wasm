@@ -44,7 +44,7 @@ const PATCH_NAMES = [
  * one patch of five and take the build down with it. */
 const PARTIAL = `if(!ENVIRONMENT_IS_NODE){throw new Error("x")}`;
 
-/** Full glue, minified the way a release (-O3) build emits it. */
+/** Full glue, minified the way a release build emits it. */
 const MINIFIED = [
   `var ENVIRONMENT_IS_WEB=typeof window=="object";`,
   `var UTF8Decoder=globalThis.TextDecoder&&new TextDecoder;`,

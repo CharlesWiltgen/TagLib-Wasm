@@ -7,7 +7,7 @@ optimal performance.
 
 ### Base Memory Requirements
 
-- **Wasm Module**: ~2-4MB (loaded once)
+- **Wasm Module**: 16 MB, reserved once when it starts
 - **Per File**: ~2x file size during processing
 - **Peak Usage**: ~3x file size during save operations
 

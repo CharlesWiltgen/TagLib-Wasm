@@ -38,6 +38,15 @@ PROJECT_ROOT="$(dirname "$BUILD_DIR")"
 TAGLIB_DIR="$PROJECT_ROOT/lib/taglib"
 OUTPUT_DIR="$BUILD_DIR"
 
+# The C++ sources, the functions that JavaScript calls and the optimization are those of the
+# WASI build, which has them.
+WASI_BUILD="$BUILD_DIR/build-wasi.sh"
+OPTIMIZE="$(sed -nE 's|^OPTIMIZE="(-O[^"]+)"$|\1|p' "$WASI_BUILD")"
+if [ -z "$OPTIMIZE" ]; then
+  echo "❌ Could not read the optimization from $WASI_BUILD"
+  exit 1
+fi
+
 # Create CMake build directory (clean rebuild to ensure flag changes take effect)
 CMAKE_BUILD_DIR="$BUILD_DIR/cmake-build"
 rm -rf "$CMAKE_BUILD_DIR"
@@ -57,6 +66,8 @@ emcmake cmake "$PROJECT_ROOT/scripts/taglib-cxx20" \
   -DCMAKE_CXX_FLAGS="-Wno-character-conversion -frtti -sUSE_ZLIB=1 -fwasm-exceptions" \
   -DCMAKE_C_FLAGS="-sUSE_ZLIB=1 -fwasm-exceptions" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_CXX_FLAGS_RELEASE="$OPTIMIZE -DNDEBUG" \
+  -DCMAKE_C_FLAGS_RELEASE="$OPTIMIZE -DNDEBUG" \
   -DBUILD_SHARED_LIBS=OFF \
   -DBUILD_TESTING=OFF \
   -DBUILD_EXAMPLES=OFF \
@@ -73,9 +84,6 @@ emmake make install
 
 echo "🔗 Compiling Wasm module..."
 
-# The C++ sources and the functions that JavaScript calls are those of the WASI build,
-# which has the lists.
-WASI_BUILD="$BUILD_DIR/build-wasi.sh"
 CAPI_SOURCES=()
 while IFS= read -r src; do
   CAPI_SOURCES+=("$PROJECT_ROOT/src/capi/$src")
@@ -108,10 +116,10 @@ mkdir -p "$MPACK_EMBUILD"
 for mpack_src in mpack-common mpack-expect mpack-node mpack-platform \
                   mpack-reader mpack-writer; do
   emcc -c "$PROJECT_ROOT/lib/mpack/src/mpack/$mpack_src.c" \
-    -I"$PROJECT_ROOT/lib/mpack/src" -O3 \
+    -I"$PROJECT_ROOT/lib/mpack/src" $OPTIMIZE \
     -o "$MPACK_EMBUILD/$mpack_src.o"
 done
-emcc -c "$PROJECT_ROOT/src/capi/taglib_boundary.c" -O3 \
+emcc -c "$PROJECT_ROOT/src/capi/taglib_boundary.c" $OPTIMIZE \
   -o "$MPACK_EMBUILD/taglib_boundary.o"
 
 emcc "${CAPI_SOURCES[@]}" \
@@ -150,7 +158,7 @@ emcc "${CAPI_SOURCES[@]}" \
   -sUSE_ZLIB=1 \
   --no-entry \
   -std=c++20 \
-  -O3
+  $OPTIMIZE
 
 # Name the .wasm and its glue after this build, so that neither accepts another's.
 echo "🔗 Pairing the Wasm file with its glue..."

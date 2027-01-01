@@ -10,7 +10,7 @@ TagLib-Wasm has a dual-backend architecture:
 | ---------------- | ----------------------------------------------- | ----------------------------------------------------- |
 | **C++ bindings** | C shim — FileRef with MessagePack serialization | The same                                              |
 | **I/O model**    | Buffer: entire file loaded into Wasm memory     | Seek-based: reads only headers/tags via WASI syscalls |
-| **Binary**       | `taglib-web.wasm` (1.0 MB)                      | `taglib-wasi.wasm` (1.2 MB)                           |
+| **Binary**       | `taglib-web.wasm` (1.0 MB)                      | `taglib-wasi.wasm` (1.1 MB)                           |
 | **Selection**    | Auto for browsers, Workers                      | Auto for Node.js, Bun, Deno                           |
 
 A unified loader (`src/runtime/unified-loader.ts`) auto-selects the backend

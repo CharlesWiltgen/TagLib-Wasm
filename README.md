@@ -670,7 +670,7 @@ A one-file app that calls the function named, minified by esbuild, without the W
 | `pictureToDataURL` from `taglib-wasm/web` | 156 KB         | 0.2 KB         |
 
 A browser bundle is 51 KB with gzip. The browser also loads `taglib-web.wasm`, which is
-1,155 KB, or 416 KB with gzip. Rollup, Vite and webpack give similar sizes.
+988 KB, or 380 KB with gzip. Rollup, Vite and webpack give similar sizes.
 
 - **Import what you need** – In a Node.js bundle, an import from `taglib-wasm` adds only what
   you use. The browser entries are bundled in advance, so they cost about the same whatever

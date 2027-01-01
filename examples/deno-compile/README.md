@@ -31,7 +31,7 @@ For offline-only scenarios, see `app.ts` for a more complex example that
 attempts to embed the WASM. Note that this approach:
 
 - ❌ Doesn't benefit from streaming compilation
-- ❌ Creates larger binaries (+500KB)
+- ❌ Creates larger binaries (+1 MB)
 - ❌ More complex to maintain
 - ✅ Works completely offline
 
@@ -57,10 +57,10 @@ console.log("Artist:", tags.artist?.[0]);
 
 ## Trade-offs
 
-| Approach      | Pros                          | Cons                        |
-| ------------- | ----------------------------- | --------------------------- |
-| Embedded WASM | Works offline, single binary  | Larger binary size (+500KB) |
-| CDN Loading   | Smaller binary, always latest | Requires network access     |
+| Approach      | Pros                          | Cons                       |
+| ------------- | ----------------------------- | -------------------------- |
+| Embedded WASM | Works offline, single binary  | Larger binary size (+1 MB) |
+| CDN Loading   | Smaller binary, always latest | Requires network access    |
 
 ## Tips
 

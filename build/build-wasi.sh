@@ -22,6 +22,13 @@ TAGLIB_DIR="$PROJECT_ROOT/lib/taglib"
 BUILD_DIR="$PROJECT_ROOT/build/wasi"
 OUT_DIR="$BUILD_DIR/out"
 
+# Every browser downloads the file, so what we compile is built for size. wasm-ld and
+# wasm-opt take the first word. build-wasm.sh reads this too. Without the loop option, -Oz
+# clears memory one byte at a time, which made opening 40 MB from memory take 16 ms and
+# not 2. Measured against -O3 on 2026-12-31: 27 percent smaller. Small files take up to
+# 0.2 ms longer, and a save 2 to 7 ms longer for each MB of pictures.
+OPTIMIZE="-Oz -mllvm -enable-loop-header-duplication-at-minsize"
+
 # Source WASI environment
 source "$SCRIPT_DIR/wasi-env.sh"
 
@@ -52,7 +59,8 @@ ZLIB_VERSION="1.4"
 ZLIB_SHA256="02dd159783677a749c04adbdd02b55b8a2bcc7e054f51b76b549199a916ad584"
 ZLIB_BUILD_DIR="$BUILD_DIR/zlib"
 
-if [ ! -f "$ZLIB_BUILD_DIR/libz.a" ]; then
+# Older than this script: perhaps built with other options.
+if [ ! "$ZLIB_BUILD_DIR/libz.a" -nt "$SCRIPT_DIR/build-wasi.sh" ]; then
     ZLIB_SRC_DIR="$BUILD_DIR/zlib-src"
     if [ ! -f "$ZLIB_SRC_DIR/CMakeLists.txt" ]; then
         rm -rf "$ZLIB_SRC_DIR"
@@ -102,7 +110,7 @@ if [ ! -f "$ZLIB_BUILD_DIR/libz.a" ]; then
         "$WASI_SDK_PATH/bin/clang" \
             --target=wasm32-wasip1 \
             --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
-            -O3 -fwasm-exceptions \
+            $OPTIMIZE -fwasm-exceptions \
             -I"$ZLIB_SRC_DIR" \
             -c -o "$ZLIB_BUILD_DIR/$src.o" "$ZLIB_SRC_DIR/$src.c"
     done
@@ -155,8 +163,10 @@ cmake "$PROJECT_ROOT/scripts/taglib-cxx20" \
     -DWITH_ZLIB=ON \
     -DZLIB_LIBRARY="$BUILD_DIR/zlib/libz.a" \
     -DZLIB_INCLUDE_DIR="$BUILD_DIR/zlib" \
-    -DCMAKE_CXX_FLAGS="-O3 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false" \
-    -DCMAKE_C_FLAGS="-O3 -fwasm-exceptions"
+    -DCMAKE_CXX_FLAGS="-fwasm-exceptions -mllvm -wasm-use-legacy-eh=false" \
+    -DCMAKE_C_FLAGS="-fwasm-exceptions" \
+    -DCMAKE_CXX_FLAGS_RELEASE="$OPTIMIZE -DNDEBUG" \
+    -DCMAKE_C_FLAGS_RELEASE="$OPTIMIZE -DNDEBUG"
 
 # Build TagLib
 echo "Building TagLib..."
@@ -180,7 +190,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 MPACK_DIR="$PROJECT_ROOT/lib/mpack"
 MPACK_BUILD_DIR="$BUILD_DIR/mpack"
 
-if [ ! -f "$MPACK_BUILD_DIR/libmpack.a" ]; then
+if [ ! "$MPACK_BUILD_DIR/libmpack.a" -nt "$SCRIPT_DIR/build-wasi.sh" ]; then
     echo "Building mpack library..."
     mkdir -p "$MPACK_BUILD_DIR"
     cd "$MPACK_BUILD_DIR"
@@ -196,7 +206,7 @@ if [ ! -f "$MPACK_BUILD_DIR/libmpack.a" ]; then
         --target=wasm32-wasip1 \
         --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
         -I"$MPACK_DIR/src" \
-        -O3 -fwasm-exceptions -c
+        $OPTIMIZE -fwasm-exceptions -c
 
     # Create static library
     "$WASI_SDK_PATH/bin/llvm-ar" rcs libmpack.a *.o
@@ -252,7 +262,7 @@ for src in "${CAPI_SOURCES[@]}"; do
             --target=wasm32-wasip1 \
             --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
             -I"$SRC_DIR" -I"$MPACK_DIR/src" \
-            -O3 -fwasm-exceptions -c -o "$BUILD_DIR/$obj_name"
+            $OPTIMIZE -fwasm-exceptions -c -o "$BUILD_DIR/$obj_name"
     elif [[ "$(basename "$src")" == "taglib_shim_common.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_file_type.cpp" ]] || \
          [[ "$(basename "$src")" == "taglib_select.cpp" ]] || \
@@ -279,7 +289,7 @@ for src in "${CAPI_SOURCES[@]}"; do
             --target=wasm32-wasip1 \
             --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
             "${TAGLIB_INCLUDES[@]}" \
-            -O3 -std=c++20 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
+            $OPTIMIZE -std=c++20 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
             -c -o "$BUILD_DIR/$obj_name"
     else
         echo "Compiling C++ support file with Wasm EH: $src"
@@ -289,7 +299,7 @@ for src in "${CAPI_SOURCES[@]}"; do
             --sysroot="$WASI_SDK_PATH/share/wasi-sysroot" \
             -I"$SRC_DIR" \
             -I"$MPACK_DIR/src" \
-            -O3 -std=c++20 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
+            $OPTIMIZE -std=c++20 -fwasm-exceptions -mllvm -wasm-use-legacy-eh=false \
             -c -o "$BUILD_DIR/$obj_name"
     fi
     CAPI_OBJECTS+=("$BUILD_DIR/$obj_name")
@@ -348,7 +358,7 @@ done
     -Wl,--export=__data_end \
     -Wl,--initial-memory=16777216 \
     -Wl,--max-memory=2147483648 \
-    -O3 \
+    "${OPTIMIZE%% *}" \
     -std=c++20 \
     -fwasm-exceptions \
     -lunwind
@@ -367,7 +377,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 
 if command -v wasm-opt &> /dev/null; then
     echo "Optimizing with wasm-opt..."
-    wasm-opt -Oz \
+    wasm-opt "${OPTIMIZE%% *}" \
         --enable-bulk-memory \
         --enable-exception-handling \
         "$OUT_DIR/taglib-wasi.wasm" \
@@ -415,7 +425,7 @@ echo "Output files:"
 echo "  📦 WASM: $OUT_DIR/taglib-wasi.wasm ($WASM_SIZE)"
 echo ""
 echo "Target environments: Node.js (WASI), Cloudflare Workers"
-echo "Optimizations: Size-optimized (-Oz), stripped"
+echo "Optimizations: ${OPTIMIZE%% *}, stripped"
 
 # Copy WASI binary to build/ for distribution
 cp "$OUT_DIR/taglib-wasi.wasm" "$PROJECT_ROOT/build/taglib-wasi.wasm"

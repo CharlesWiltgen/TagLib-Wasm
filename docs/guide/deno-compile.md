@@ -338,10 +338,10 @@ One row per method, in the order they appear above:
 
 | Method                                            | Offline Support  | Binary Size | Complexity | Best For                     |
 | ------------------------------------------------- | ---------------- | ----------- | ---------- | ---------------------------- |
-| 1. Auto-Detection (`TagLib.initialize()`)         | ✅ when embedded | +500KB      | Simple     | Deno compiled binaries       |
+| 1. Auto-Detection (`TagLib.initialize()`)         | ✅ when embedded | +1 MB       | Simple     | Deno compiled binaries       |
 | 2. CDN Loading (`wasmUrl`)                        | ❌               | Small       | Simple     | Online tools, web services   |
-| 3. Explicit Helper (`initializeForDenoCompile()`) | ✅ when embedded | +500KB      | Medium     | A custom embedded Wasm path  |
-| 4. Manual Control (`wasmBinary`)                  | ✅ when embedded | +500KB      | Complex    | A custom resolution strategy |
+| 3. Explicit Helper (`initializeForDenoCompile()`) | ✅ when embedded | +1 MB       | Medium     | A custom embedded Wasm path  |
+| 4. Manual Control (`wasmBinary`)                  | ✅ when embedded | +1 MB       | Complex    | A custom resolution strategy |
 
 Methods 1 and 3 both load an embedded Wasm when one is present — they differ
 only in whether you call `TagLib.initialize()` or

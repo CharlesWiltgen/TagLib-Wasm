@@ -671,7 +671,7 @@ async function validateAudioFile(path: string) {
 
 ### Q: Why is the Wasm file so large?
 
-**A**: The Wasm file (~2MB) includes the entire TagLib library with support for
+**A**: The Wasm file (1 MB, or 380 KB with gzip) includes the entire TagLib library with support for
 all audio formats. This is a one-time download that gets cached by browsers.
 
 ### Q: Can I reduce the bundle size?
