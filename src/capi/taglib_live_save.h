@@ -22,9 +22,8 @@
  *     the tag, and what is behind the last chunk stays as it is (taglib_riff_sizes.h);
  *   - an MP4 atom around the tags that states 0, "up to the end of the file", states its
  *     size (taglib_tag_bounds.h);
- *   - in a Matroska file, the sizes and the index for seeking go together
- *     (taglib_matroska_sizes.h), and the title in its header changes with the one that is
- *     shown (taglib_matroska_title.h);
+ *   - in a Matroska file, the sizes go together (taglib_matroska_sizes.h), and the title
+ *     in its header changes with the one that is shown (taglib_matroska_title.h);
  *   - an Ogg file that is joined to the edited one keeps its page numbers
  *     (taglib_ogg_streams.h);
  *   - a new Vorbis comment of a FLAC gets no copies from the other tags, and a block
@@ -401,7 +400,6 @@ inline LiveSaveOutcome save_live_file(std::unique_ptr<TagLib::FileRef>& ref,
     const bool isSaved = save_with_options(*ref, options, id3v1.holds_track_byte(), version,
                                            kept, stacked);
     if (!taglib_wasm::settle_matroska(matroska, isSaved)) return outcome;
-    taglib_wasm::settle_cue_positions(established, matroska.layout);
     taglib_wasm::settle_segment_size(established, matroska.layout);
     taglib_wasm::settle_stacked_id3v2(established, stacked);
     taglib_wasm::settle_ogg_streams(established, streams);

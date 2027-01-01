@@ -22,7 +22,6 @@
 
 #include "taglib_ebml.h"
 #include "taglib_matroska_fields.h"
-#include "taglib_matroska_sizes.h"
 #include "taglib_matroska_tags.h"
 
 #include <algorithm>
@@ -223,9 +222,7 @@ inline bool insert_info(TagLib::File* file, const MatroskaLayout& layout, const 
     element->setSize(*info.end - info.start);
     const bool isSaved = plan.file->save();
     const bool isWritten = write_over(file, element, bytes, isSaved);
-    if (!settle_attachments(plan, isSaved) || !isWritten) return false;
-    settle_cue_positions(file, layout);
-    return true;
+    return settle_attachments(plan, isSaved) && isWritten;
 }
 
 }  // namespace matroska_detail

@@ -1400,13 +1400,14 @@ for the details.
 
 ### Matroska: after an edit, the index for seeking leads to the wrong places
 
-**TagLib.** Some programs give the size of the file fewer than eight bytes. Where a new size does
-not fit, TagLib makes room for eight, and adds as much to every position in the index for seeking.
-These are counted from behind the size, so all of them are wrong then.
+**TagLib up to 2.3.2.** Some programs give the size of the file fewer than eight bytes. Where a new
+size did not fit, TagLib made room for eight, and added as much to every position in the index for
+seeking. These are counted from behind the size, so all of them were wrong then.
 
-**TagLib-Wasm.** The positions of the clusters stay right.
+**TagLib-Wasm, and TagLib 2.3.3.** The positions stay right.
 
-**Tests.** `tests/matroska-live-recordings.test.ts` ("mediabunny: an edit is read back").
+**Tests.** `tests/matroska-live-recordings.test.ts` ("an index for seeking
+stays right where the size of the segment has no room").
 
 ### Matroska: a small file with many fields loses them all
 

@@ -344,7 +344,7 @@ describe("a WebM file that was written while it was recorded", () => {
       ]);
     });
 
-    // TagLib widens the size of the segment, and moves the positions in the index too far.
+    // TagLib up to 2.3.2 widened the size of the segment, and moved the positions in the index too far.
     it(`[${backend}] an index for seeking stays right where the size of the segment has no room`, async () => {
       const { segment } = layout(recordings.mediabunny);
       const size = Buffer.alloc(2);
