@@ -14,9 +14,8 @@ namespace TagLib {
 }
 
 /**
- * One native interpretation of a file's audio properties, shared by the WASI
- * snapshot encoder and the Emscripten wrapper. Bindings only transport these
- * fields; codec/container/lossless decisions live here once.
+ * One interpretation of a file's audio properties, for both backends. TypeScript
+ * only passes these fields on; codec/container/lossless decisions live here once.
  */
 struct AudioPropertiesData {
     int lengthInSeconds = 0;

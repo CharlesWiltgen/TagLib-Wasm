@@ -1,5 +1,5 @@
 /**
- * @fileoverview One native file-class selection routine for both bindings.
+ * @fileoverview One native file-class selection routine for both backends.
  *
  * Content decides by weighing evidence (owner decision D1), using TagLib's own
  * probes and parsers: anchored container magic and self-validating tracker
@@ -42,7 +42,7 @@ SelectedFile select_file(TagLib::IOStream* stream, const char* filename_hint);
 /**
  * Why the last select_file call selected nothing because the content is a
  * valid file of several formats and no filename broke the tie (owner decision
- * D1), or "" when it was not a tie. The message names the formats; the bindings
+ * D1), or "" when it was not a tie. The message names the formats; both backends
  * report it as AMBIGUOUS_FORMAT, whose text has the remedy.
  */
 const char* last_selection_ambiguity();

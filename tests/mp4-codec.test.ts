@@ -2,9 +2,9 @@
  * @fileoverview MP4 codec mapping across the extended Codec enum (taglib 2.3.2).
  *
  * TagLib 2.3.2 detects AC-3/E-AC-3/DTS/FLAC/Opus sample entries in MP4; before
- * that every non-ALAC track read as "AAC" on the WASI shim and "unknown" on
- * Emscripten. Both shims now map the full enum (src/capi/taglib_audio_props.cpp
- * and build/taglib_embind.cpp — twins, kept in sync).
+ * that every non-ALAC track read as "AAC" on the WASI backend and "unknown" on
+ * Emscripten. The Wasm bridge now maps the full enum for both
+ * (src/capi/taglib_audio_props.cpp).
  *
  * `codecId` is the raw sample-entry four-CC (taglib-0zuq): the friendly
  * `codec` name is lossy for names the Codec enum lacks, so both are asserted.

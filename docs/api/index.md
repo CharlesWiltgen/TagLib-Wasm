@@ -583,7 +583,7 @@ zero-length input or junk bytes throw `INVALID_FORMAT`, a path that is not
 there throws `FILE_NOT_FOUND`, and none of them reports a `source`.
 
 **A path (or a File/NamedAudioInput name) carries a filename hint; an anonymous
-buffer has none.** Both bindings use the same native selector, which weighs the
+buffer has none.** Both backends use the same native selector, which weighs the
 evidence. Anchored content wins outright: container magic at the header
 position (after any ID3v2 tag; Ogg's probe is not yet anchored, taglib-mfmy.19), a TrueAudio header whose checksum holds, or an
 IT, S3M or XM parse that validates. So an MP4 that merely contains `fLaC`, a WAV

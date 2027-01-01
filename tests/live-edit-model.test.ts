@@ -528,10 +528,10 @@ it("a FLAC's ID3v2 holding only TXXX:TRACKTOTAL takes a new total on both backen
   }
 });
 
-// Both bindings take a property patch as the same MessagePack bytes and
+// Both backends take a property patch as the same MessagePack bytes and
 // decode it with the same C++ (src/capi/taglib_property_patch_decode.h): a
-// patch is exactly {edits}, and anything else is rejected whole.
-describe("native property patch decoding agrees on both bindings", () => {
+// patch is {edits}, with an optional boolean `strict`, and anything else is rejected whole.
+describe("native property patch decoding agrees on both backends", () => {
   const good = toNativePropertyPatch({ TITLE: ["T"] });
   const shapes: Array<[string, unknown, boolean]> = [
     ["a well-formed patch", good, true],
@@ -621,7 +621,7 @@ describe("native property patch decoding agrees on both bindings", () => {
 });
 
 // An invalidated handle refuses a property write the same way on both
-// bindings, and says why: it is not a malformed patch.
+// backends, and says why: it is not a malformed patch.
 it("a property write on an invalidated handle reports the handle on both backends", async () => {
   const seed = new Uint8Array(await readFile(FIXTURE_PATH.mp3));
   const messages: Record<string, string> = {};

@@ -255,10 +255,9 @@ Emscripten reported the raw string. It was lossless but real, and once the raw
 string became a public typed field it meant the same input produced different
 FILES depending on which backend loaded it (`taglib-febo`).
 
-Resolved by making the raw string canonical everywhere (`taglib-asg`): the C shim
-no longer transforms the PropertyMap in either direction, so both backends defer
-to TagLib and agree by construction rather than by two transformations being kept
-in sync. Narrowing a pair into number + total now happens only on the TYPED
+Resolved by making the raw string canonical everywhere (`taglib-asg`): a read
+no longer splits the pair, and both backends run the same C++ code. Narrowing a
+pair into number + total now happens only on the TYPED
 surface (`mapPropertiesToExtendedTag`), where it is additive and cannot destroy
 the raw value — so `readTags().totalTracks` still answers 12 for a `"3/12"`.
 Explicit write input is never rewritten: `totalTracks` supplied beside a

@@ -6,7 +6,7 @@
  * that do not carry those tag types.
  */
 
-/** Wire codes for the `id3v1` save mode; mirrored in the C++ write shims. */
+/** Wire codes for the `id3v1` save mode; mirrored in the Wasm bridge. */
 export const ID3V1_SAVE_MODES = {
   write: 0,
   keep: 1,

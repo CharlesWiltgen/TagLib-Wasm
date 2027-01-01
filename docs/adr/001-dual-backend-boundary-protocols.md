@@ -1,6 +1,7 @@
 # ADR-001: Dual Wasm/JS boundary protocols (Embind imperative vs. WASI declarative)
 
-- **Status:** Superseded — 2026-12-14. Historical record of the retired
+- **Status:** Superseded — 2026-12-14, by the live-handle model, which
+  [ADR-002](./002-the-wasm-bridge.md) (2027-01-01) records. Historical record of the retired
   declarative WASI snapshot protocol.
 - **Current architecture:** Both backends hold one live parsed TagLib file as
   the state: an integer handle
@@ -30,6 +31,9 @@
 > returned by `tl_live_get_state`, while structured-verb arguments (for
 > example `_addPicture`, `_replacePictureByType`, `_mp4ChapterStyle`,
 > `_mp4AtomEdits`) are transient write verbs.
+>
+> The C++ code that this document calls the WASI shim is the **Wasm bridge**
+> now, and serves both backends.
 
 ## Context
 

@@ -5,7 +5,7 @@
  * written) and properties() reports untranslated attributes as unsupported
  * data (never surfaced) — so ReplayGain/ITUNESADVISORY/R128 on WMA were
  * silently dropped, and the WASI same-handle read echoed the write back
- * (optimistic cache). The shim now writes ignored keys as real ASF
+ * (optimistic cache). The Wasm bridge now writes ignored keys as real ASF
  * attributes and reports unsupported ones on read.
  */
 

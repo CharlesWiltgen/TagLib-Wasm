@@ -1,8 +1,5 @@
 /**
- * @fileoverview Pure C Boundary - WASI API Exports
- *
- * Memory allocation. Content detection / file-class selection and the
- * canonical file-type projection live in C++ and are shared by both bindings.
+ * @fileoverview Taking and freeing memory for the caller, in both backends.
  */
 
 #include "core/taglib_core.h"

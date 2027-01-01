@@ -1,5 +1,5 @@
 /**
- * @fileoverview One canonical native file-type projection for both bindings.
+ * @fileoverview One canonical native file-type projection for both backends.
  *
  * The live projection reports the file type of
  * the established TagLib file object through this routine, so the backends

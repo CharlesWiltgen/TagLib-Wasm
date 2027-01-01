@@ -349,7 +349,7 @@ pass a list: `setProperties({ genre: ["Pop", "Rock"] })`.
 
 **Tests.** `tests/thin6-text-boundary.test.ts` ("strings with an embedded NUL")
 and `tests/live-edit-model.test.ts` ("native property patch decoding agrees on
-both bindings").
+both backends").
 
 ### Any format: a field that the format cannot store is dropped
 

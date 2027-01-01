@@ -142,7 +142,7 @@ struct RenderedId3v2Frame {
 };
 
 /**
- * Render one frame and extract its field data shared by both bindings.
+ * Render one frame and extract its field data shared by both backends.
  *
  * Frame::render() always emits a 10-byte v2.3/v2.4 header (4-char ID,
  * sync-safe size, flags) even when the frame's source header is v2.2 (6

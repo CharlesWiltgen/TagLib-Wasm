@@ -1,7 +1,7 @@
 /**
  * Thin-6 text boundary: empty property keys, ill-formed UTF-16 strings and
  * embedded NULs are rejected at the shared public boundary before either
- * binding mutates.
+ * backend mutates.
  */
 
 import { isTagLibError } from "../src/errors.ts";
@@ -62,7 +62,7 @@ function expectInvalidArgument(operation: () => void): void {
 
 describe("empty property keys", () => {
   for (const backend of BACKENDS) {
-    it(`[${backend}] rejects empty keys before either binding mutates`, async () => {
+    it(`[${backend}] rejects empty keys before either backend mutates`, async () => {
       const tl = await TagLib.initialize({ forceWasmType: backend });
       const seed = await seedBinaryBarcode(tl);
       const file = await tl.open(seed.slice());

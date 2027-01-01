@@ -59,7 +59,7 @@ echo "📦 Configuring TagLib with Emscripten..."
 #
 # NOTE: -fwasm-exceptions must match the final emcc link below (and the WASI
 # build). Mixing Wasm EH with the legacy JS exception model across objects
-# breaks linkage, so TagLib and the shim must be compiled the same way.
+# breaks linkage, so TagLib and the Wasm bridge must be compiled the same way.
 emcmake cmake "$PROJECT_ROOT/scripts/taglib-cxx20" \
   -DTAGLIB_SOURCE_DIR="$TAGLIB_DIR" \
   -DCMAKE_WARN_DEPRECATED=OFF \

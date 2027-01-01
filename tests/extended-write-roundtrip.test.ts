@@ -3,7 +3,7 @@
  *
  * Verifies that albumArtist, composer, discNumber, bpm, MusicBrainz IDs,
  * ReplayGain, AcoustID, and other extended fields survive a write-read
- * roundtrip through the WASI C++ shim.
+ * roundtrip through the Wasm bridge.
  *
  * NOTE: `readTagsViaPath` reads the RAW msgpack wire data, not the typed
  * `readTags()` API. Since taglib-qpl every text property crosses that wire as

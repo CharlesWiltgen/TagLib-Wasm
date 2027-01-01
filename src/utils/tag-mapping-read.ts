@@ -124,7 +124,7 @@ export const NUMBERS_WITH_TOTAL = [
 
 /**
  * A pair written as "n/total" in ONE field is narrowed into number + total on
- * the typed surface only. The shim no longer splits it on the PropertyMap
+ * the typed surface only. The Wasm bridge no longer splits it on the PropertyMap
  * (taglib-asg: the two backends disagreed, and the raw string is canonical
  * now), but `totalTracks`/`totalDiscs` remain useful, and deriving them here is
  * additive — `properties().trackNumber` keeps the raw "3/12".

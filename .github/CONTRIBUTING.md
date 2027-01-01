@@ -130,6 +130,13 @@ simulate an npm consumer in a scratch directory.
   tag that holds the field. A new setter compares its argument with what its own getter returns,
   before converting it, and joins the table in `tests/live-edit-model.test.ts` ("writing back
   what was read saves the same bytes as no edit").
+- **TypeScript, unless it has to be inside the Wasm module.** The **Wasm bridge** is our
+  code inside the Wasm module (`src/capi`). It connects the TypeScript API to TagLib, and
+  protects data that TagLib would lose or damage in a save. Code belongs there if it has
+  to be inside the module to work with TagLib's open file or with the bytes around a save.
+  All else belongs in TypeScript: names, types, errors, defaults, and what is about the
+  platform. Where both would work, TypeScript wins.
+  [ADR-002](../docs/adr/002-the-wasm-bridge.md) has examples and the reasons.
 - **Avoid patch-on-patch solutions.** Owner standing directive: _"Avoid
   patch-on-patch solutions — you own the entire codebase."_ When a defect
   exposes a wrong boundary or model, fix that layer and migrate every caller.
@@ -146,13 +153,13 @@ TagLib-Wasm/
 │   ├── simple.ts   # Simple API entry point      │ barrels: one per
 │   ├── folder.ts   # Folder API entry point      │ published subpath
 │   ├── web.ts, rating.ts, disc-folder.ts, *.browser.ts
-│   ├── capi/       # C/C++ binding layer (Wasm shim, MessagePack, boundary)
+│   ├── capi/       # The Wasm bridge (C++): our code inside the Wasm module
 │   └── runtime/    # WASI host implementation
 ├── build/          # Build scripts (Emscripten + WASI)
 ├── tests/          # Test files
 ├── docs/           # Documentation site
 ├── examples/       # Usage examples
-└── lib/            # Git submodules (taglib, mpack, msgpack)
+└── lib/            # Git submodules (taglib, mpack)
 ```
 
 `dist/` mirrors `src/` one-for-one: `src/index.ts` → `dist/index.js` +
@@ -163,11 +170,11 @@ entry base to the repo root and nests everything under `dist/src/`.
 ### Key Files
 
 - `src/capi/taglib_live_wasi.cpp` - The functions that TypeScript calls, in both backends
-- `src/capi/taglib_read.cpp` / `src/capi/taglib_write.cpp` - C++ shim halves (shared `taglib_shim_common.cpp`)
-- `src/capi/core/taglib_boundary.c` - Pure C exports
+- `src/capi/taglib_read.cpp` / `src/capi/taglib_write.cpp` - What they read and write (shared `taglib_shim_common.cpp`)
+- `src/capi/taglib_boundary.c` - Taking and freeing memory
 - `src/taglib.ts` - Core TypeScript API
 - `src/simple.ts` - Simple API entry point
-- `tests/index.test.ts` - Main test suite
+- `tests/` - The test suite
 
 ## 🧪 Testing
 
@@ -337,9 +344,8 @@ changes, rebuild both and test thoroughly.
 ### C++ Guidelines
 
 - All C++ files **must** use `-fwasm-exceptions` (not `-fexceptions`) for consistent EH
-- The WASI boundary layer (`taglib_boundary.c`) is pure C — keep it that way
+- The functions that TypeScript calls (`tl_*`) take and give only numbers and places in memory. The caller takes the memory for what it passes in, and checks that it got it. Property maps, pictures and other structured values cross as MessagePack
 - Validate all inputs from JavaScript/TypeScript side
-- C++ stdlib constructs (`std::string`, `thread_local`, `std::vector`) generate Itanium EH symbols (`__cxa_*`) even under `-fwasm-exceptions` — keep boundary code to C types
 
 ## 📚 Documentation
 

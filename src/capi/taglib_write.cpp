@@ -1,5 +1,5 @@
 /**
- * @fileoverview WASI C++ shim - live structured write dispatch and property patch.
+ * @fileoverview The Wasm bridge: live structured write dispatch and property patch.
  *
  * The MessagePack argument map of a structured live-handle write carries only
  * dedicated channel arguments (pictures, ratings, chapters, synchronized

@@ -96,7 +96,7 @@ function refresh(state: HandleState): void {
         typeof entry === "boolean",
     );
     // Keep an empty list: it is a native PropertyMap entry, and alias
-    // precedence above the bindings decides whether it wins over a populated
+    // precedence in TypeScript decides whether it wins over a populated
     // alias spelling.
     Object.defineProperty(properties, toTagLibKey(key), {
       value: strings.map(String),

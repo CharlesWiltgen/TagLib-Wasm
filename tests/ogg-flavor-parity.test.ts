@@ -8,11 +8,9 @@
  * Ogg FLAC file indistinguishable from Ogg Vorbis through `getFormat()`
  * (taglib-f6a3).
  *
- * The WASI shim reports container "OGG" with codec "FLAC"/"Speex" for those
- * branches (src/capi/taglib_audio_props.cpp:146-159); the Emscripten binding
- * maps TagLib::Ogg::FLAC::File / Ogg::Speex::File to the OGG file type
- * (build/taglib_embind.cpp, post-35c7621). The fix derives the file type from
- * the reported codec on WASI and splits the container mapping on Emscripten.
+ * The WASI backend reported container "OGG" with codec "FLAC"/"Speex" for those,
+ * and the Emscripten backend mapped both classes to the OGG file type. Now
+ * src/capi/taglib_file_type.cpp decides for both.
  *
  * Fixtures are 2s of kiss-snippet run through ffmpeg + flac --ogg / speexenc;
  * regenerate with `tests/test-files/_gen/make-codec-identity-fixtures.sh`.

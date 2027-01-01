@@ -1,5 +1,5 @@
 /**
- * @fileoverview WASI C++ shim - live state projection.
+ * @fileoverview The Wasm bridge: live state projection.
  *
  * Projects TagLib state into the MessagePack snapshot: properties, tag
  * scalars, derived audio fields, pictures, ratings, chapters, BWF and
@@ -62,7 +62,7 @@ struct PayloadData {
 uint32_t count_properties(const TagLib::PropertyMap& props) {
     // Every native entry crosses, including an empty value list: the empty
     // list is a real PropertyMap state (alias precedence decides its meaning
-    // above the binding).
+    // in TypeScript).
     return static_cast<uint32_t>(props.size());
 }
 
@@ -115,7 +115,7 @@ void write_property_entry(
     const std::pair<const TagLib::String, TagLib::StringList>& entry) {
     const std::string prop_key = entry.first.to8Bit(true);
     // Length-aware and key-verbatim: the native PropertyMap spelling crosses
-    // unchanged (alias resolution happens once above both bindings), and a
+    // unchanged (alias resolution happens once in TypeScript), and a
     // key with an embedded NUL is never truncated to a different property.
     mpack_write_str(writer, prop_key.data(),
                     static_cast<uint32_t>(prop_key.size()));

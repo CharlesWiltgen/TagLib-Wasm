@@ -1,5 +1,5 @@
 /**
- * Thin-8: one content-first native selection routine for both bindings.
+ * Thin-8: one content-first native selection routine for both backends.
  *
  * Regressions:
  *  - a real MOD whose 20-byte title starts with "ID3" must stay a MOD through

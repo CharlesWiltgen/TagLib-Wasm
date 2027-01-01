@@ -146,8 +146,8 @@ WASI mode provides:
 - **Seek-based file access** — a path open reads tags from disk instead of
   loading the whole file
 - **Native memory management** with RAII patterns
-- **Similar binary size** to the Emscripten build; the difference is the
-  binding layer, not the TagLib core
+- **Similar binary size** to the Emscripten build: both contain the same code, built with
+  different compilers
 
 ### Advanced: Manual Override
 

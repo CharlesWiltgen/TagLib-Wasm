@@ -691,12 +691,12 @@ function buildV24FlaggedMp3(audio: Uint8Array): Uint8Array {
 }
 
 for (const backend of BACKENDS) {
-  // TagLib structural limitation, not a shim bug: Frame::Header::render() in
+  // TagLib structural limitation, not a bug of the Wasm bridge: Frame::Header::render() in
   // lib/taglib/taglib/mpeg/id3v2/id3v2frame.cpp hardcodes blank flag bytes
   // ("just blank for the moment", per TagLib's own comment) whenever a frame
   // is re-rendered, so header flags read from disk can never survive through
   // to the msgpack boundary on either backend. `flags?` stays in the public
-  // `Id3v2Frame` type for forward-compat (a future TagLib fix or a shim that
+  // `Id3v2Frame` type for forward-compat (a future TagLib fix or a bridge that
   // reads flags pre-render would populate it) but is currently never set.
   it(`[${backend}] frame header flags are not surfaced (TagLib blanks flags at render)`, async () => {
     const taglib = await TagLib.initialize({ forceWasmType: backend });

@@ -1,6 +1,6 @@
 /**
  * Thin-7 text boundary: one well-formed-string policy covers every public
- * textual write before either binding sees a mutation, and complete lists are
+ * textual write before either backend sees a mutation, and complete lists are
  * validated before anything is written.
  */
 import { withCode } from "./_assert-helpers.ts";

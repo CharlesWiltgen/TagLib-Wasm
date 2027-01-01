@@ -140,7 +140,7 @@ echo "━━━━━━━━━━━━━━━━━━━━━━━━�
 
 WASI_SDK_DIR="$PROJECT_ROOT/build/wasi-sdk"
 # Must match CI (.github/workflows/ci.yml). SDK 33 is the first with the stock
-# eh/ multilib sysroot that FileRef's exceptions/RTTI need — 30 won't build the shim.
+# eh/ multilib sysroot that FileRef's exceptions/RTTI need — 30 won't build the Wasm bridge.
 WASI_VERSION="34.0"
 
 # Determine WASI SDK download URL based on OS and architecture

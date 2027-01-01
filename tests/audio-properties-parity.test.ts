@@ -1,6 +1,6 @@
 /**
  * Thin-6 shared audio-property interpretation: hybrid WavPack and WMA Lossless
- * must report the same codec/container/lossless values on both bindings.
+ * must report the same codec/container/lossless values on both backends.
  */
 
 import { describe, expect, it } from "vite-plus/test";

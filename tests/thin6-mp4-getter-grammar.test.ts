@@ -1,6 +1,6 @@
 /**
  * Thin-6 cleanup: the public MP4 exact getter applies one freeform key grammar
- * before either binding reads, so malformed atoms cannot diverge by backend.
+ * before either backend reads, so malformed atoms cannot diverge by backend.
  */
 
 import { describe, expect, it } from "vite-plus/test";

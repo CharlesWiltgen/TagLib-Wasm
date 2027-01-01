@@ -42,7 +42,7 @@ struct MP4ItemValue {
     std::string value;
 };
 
-/** The raw item-type string form used by both bindings. */
+/** The raw item-type string form used by both backends. */
 inline std::string mp4_item_value_string(const TagLib::MP4::Item& item) {
     using enum TagLib::MP4::Item::Type;
     switch (item.type()) {
@@ -68,7 +68,7 @@ inline std::string mp4_item_value_string(const TagLib::MP4::Item& item) {
 }
 
 /**
- * The string form `getMP4Item()` reports, shared by both bindings: mapped
+ * The string form `getMP4Item()` reports, shared by both backends: mapped
  * 4CC atoms render through TagLib's own itemToProperty; unmapped/freeform
  * atoms use the raw item-type switch.
  */

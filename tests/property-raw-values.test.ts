@@ -47,9 +47,8 @@ afterAll(cleanupTempFiles);
 const PLAIN_TRACK_FORMATS = ["flac", "ogg", "wav"] as const;
 
 /**
- * The shim splits "n/total" into trackNumber + totalTracks on read and merges it
- * back on write. Zero-padding without a "/" is untouched, so these formats
- * appear in both the padded cases and the split cases below.
+ * These formats keep "n/total" in one field. Only mp3 is also in the padded cases: MP4 stores
+ * integers.
  */
 const INT_PAIR_FORMATS = ["mp3", "m4a"] as const;
 
@@ -181,12 +180,12 @@ describe("properties() raw-string fidelity (taglib-qpl)", () => {
     }
   }
 
-  // Formerly a PINNED DIVERGENCE: the shim split "3/12" into
+  // Formerly a PINNED DIVERGENCE: the WASI backend split "3/12" into
   // trackNumber + totalTracks for MPEG/MP4 while Emscripten reported the raw
   // string, so the same file read differently per backend — and once the raw
   // string became a public typed field, the same input produced different FILES.
-  // The shim no longer transforms the PropertyMap at all, so the raw string is
-  // canonical everywhere and the backends agree by construction (taglib-asg).
+  // No read splits the pair any more, so the raw string is canonical everywhere, and both
+  // backends run the same C++ code (taglib-asg).
   for (const format of INT_PAIR_FORMATS) {
     it(`reports "3/12" raw and identically on both backends [${format}]`, async () => {
       for (const backend of BACKENDS) {

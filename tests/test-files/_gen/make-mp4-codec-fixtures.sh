@@ -4,7 +4,7 @@
 #   bash tests/test-files/_gen/make-mp4-codec-fixtures.sh --regen
 #
 # These guard the MP4 codec mapping on both backends: TagLib 2.3.2 detects
-# ac-3/ec-3/dtsc/fLaC/Opus sample entries, so the shim must report the real
+# ac-3/ec-3/dtsc/fLaC/Opus sample entries, so the Wasm bridge must report the real
 # codec instead of "AAC" (the pre-2.3.2 behavior for every non-ALAC track).
 # Requires ffmpeg (ac3/eac3/flac/opus encoders). ALAC additionally needs Apple
 # `afconvert` (macOS): TagLib's ALAC branch requires the classic 88-byte stsd

@@ -120,7 +120,7 @@ public:
 
     /**
      * The read projection of the live object, in the same MessagePack shape
-     * the WASI read boundary emits. Generated on every call from TagLib
+     * that tl_live_get_state gives. Generated on every call from TagLib
      * accessors; never stored and never used as write input.
      */
     tl_error_code encodeState(uint8_t** outBuf, size_t* outSize) const;

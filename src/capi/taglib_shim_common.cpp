@@ -1,5 +1,5 @@
 /**
- * @fileoverview Shared WASI shim helpers: buffer-mode file factory.
+ * @fileoverview Shared helpers of the Wasm bridge: buffer-mode file factory.
  *
  * Split out of taglib_shim.cpp (taglib-1zc.b6d).
  */

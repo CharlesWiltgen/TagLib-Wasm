@@ -1,6 +1,6 @@
 /**
  * Thin-4: the scalar tag numeric setters normalize once in the shared public
- * facade so both bindings receive the same value (negative, fractional and
+ * facade so both backends receive the same value (negative, fractional and
  * out-of-range inputs).
  */
 

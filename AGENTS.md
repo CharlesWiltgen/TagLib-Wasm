@@ -893,9 +893,15 @@ pins the file set a publish ships).
 ### Architecture
 
 Two Wasm backends: **Emscripten** (browsers) and **WASI** (Node.js/Bun/Deno).
-Auto-selected at runtime. Both wrap TagLib via a C boundary layer: the code that becomes
-TagLib 2.3.3 (planned for January 23, 2027), at the commit that `lib/taglib` pins. When 2.3.3
+Auto-selected at runtime. Both contain TagLib and the **Wasm bridge**. TagLib is the code that
+becomes 2.3.3 (planned for January 23, 2027), at the commit that `lib/taglib` pins. When 2.3.3
 is released, the pin moves to its tag.
+
+The Wasm bridge is our code inside the Wasm module (`src/capi`, in C++). It connects the
+TypeScript API to TagLib, and protects data that TagLib would lose or damage in a save. Code
+belongs in TypeScript, unless it has to be inside the Wasm module to work with TagLib's open file
+or with the bytes around a save. Where both would work, TypeScript wins. Examples and reasons:
+`docs/adr/002-the-wasm-bridge.md` in the repository.
 
 Both are built from the same C++ sources and export the same `tl_*` functions; the
 lists of both are in `build/build-wasi.sh`, and `build/build-wasm.sh` reads them there.
@@ -911,7 +917,7 @@ backends), `src/taglib.ts` (core TS API).
 
 Dependencies are git submodules: `lib/taglib`, `lib/mpack`. (The C
 `lib/msgpack` submodule was removed with the orphan Emscripten C-API path;
-the C++ code speaks MessagePack through `lib/mpack`, and the
+the Wasm bridge speaks MessagePack through `lib/mpack`, and the
 TS side has an encoder/decoder pair in `src/msgpack/` built on the
 `@msgpack/msgpack` runtime dependency — its one runtime dependency.)
 

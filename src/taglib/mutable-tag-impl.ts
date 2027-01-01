@@ -21,7 +21,7 @@ import {
 const UINT32_MAX = 0xffffffff;
 
 /**
- * One numeric policy for both bindings: TagLib's Tag year/track setters take
+ * One numeric policy for both backends: TagLib's Tag year/track setters take
  * an unsigned 32-bit int. Normalize negative values to 0 (clear), truncate
  * fractions toward zero, and reject out-of-range or non-finite input before
  * it can wrap differently in Emscripten and WASI.

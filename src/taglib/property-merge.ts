@@ -190,7 +190,7 @@ export function toNativePropertyPatch(
 
 /**
  * Make a caller's property edit on a file of `format`. `run` hands the encoded patch
- * to a binding and returns its outcome, encoded; one C++ function answers for both
+ * to a backend and returns its outcome, encoded; one C++ function answers for both
  * (src/capi/taglib_property_patch_decode.h, run_property_patch).
  *
  * `notStored` has the keys no tag of the file holds in full, as the caller wrote

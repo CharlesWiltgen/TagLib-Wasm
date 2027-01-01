@@ -28,7 +28,7 @@ note: |
   it genuinely does not take ownership — ast-grep matches syntax, not types,
   and cannot tell the two overloads apart from `.get()` alone.
 files:
-  # Our shim only. lib/taglib is upstream and not ours to lint.
+  # The Wasm bridge only. lib/taglib is upstream and not ours to lint.
   - "src/capi/**"
   - "build/*.cpp"
 rule:

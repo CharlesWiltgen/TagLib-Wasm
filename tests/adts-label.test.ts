@@ -3,7 +3,7 @@
  *
  * TagLib parses ADTS through MPEG::File (`MPEG::Header::isADTS()`,
  * lib/taglib/taglib/mpeg/mpegheader.cpp:113-117; fileref.cpp:159 maps the .AAC
- * extension to MPEG::File). Both taglib-wasm shims skipped the isADTS() check
+ * extension to MPEG::File). Both backends skipped the isADTS() check
  * and hardcoded codec/container "MP3" for every MPEG::File, so properties of an
  * .aac file claimed to be an MP3 (taglib-v4n).
  *

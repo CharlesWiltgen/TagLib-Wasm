@@ -77,7 +77,7 @@ export function getMP4ItemFromHandle(
 ): string | undefined {
   assertMp4(handle, format);
   assertItemKey(key, "read");
-  // One read grammar above both bindings: malformed freeform keys and bare
+  // One read grammar above both backends: malformed freeform keys and bare
   // non-4CC keys read as undefined rather than letting a backend's item map
   // decide, and a `----:` atom with a colon-bearing name is never addressed.
   if (!isReadableItemKey(key)) return undefined;

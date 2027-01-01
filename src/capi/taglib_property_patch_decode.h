@@ -168,7 +168,7 @@ inline tl_error_code read_patch_edits(
 /*!
  * Decode a property patch, `{edits: {key: values, ...}, strict: boolean}`
  * (src/taglib/property-merge.ts NativePropertyPatch). `edits` is required and
- * nothing else is accepted. This is the one decoder: both bindings pass it the
+ * nothing else is accepted. This is the one decoder: both backends pass it the
  * bytes src/msgpack/encoder.ts produces. Refused before the module has the
  * spellings table, without which an edit would leave other spellings behind.
  */

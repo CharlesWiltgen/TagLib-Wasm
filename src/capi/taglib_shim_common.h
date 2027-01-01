@@ -1,5 +1,5 @@
 /**
- * @fileoverview Shared declarations for the WASI C++ shim.
+ * @fileoverview Shared declarations of the Wasm bridge.
  *
  * Split out of taglib_shim.cpp (taglib-1zc.b6d): the buffer-mode file factory
  * is used by both the read and write halves.

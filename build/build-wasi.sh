@@ -230,8 +230,8 @@ echo "Linking C API with TagLib and MessagePack..."
 
 # build-wasm.sh compiles this list too, and exports the tl_* functions of the link below.
 CAPI_SOURCES=(
-    "$SRC_DIR/taglib_boundary.c"           # Pure C boundary (no exceptions) - WASI exports
-    "$SRC_DIR/taglib_shim_common.cpp"     # Shared WASI file factory
+    "$SRC_DIR/taglib_boundary.c"           # Taking and freeing memory
+    "$SRC_DIR/taglib_shim_common.cpp"     # Shared file factory
     "$SRC_DIR/taglib_file_type.cpp"       # Shared canonical native file-type projection
     "$SRC_DIR/taglib_select.cpp"           # Shared content-first file-class selection
     "$SRC_DIR/taglib_read.cpp"            # Read half: live state projection
