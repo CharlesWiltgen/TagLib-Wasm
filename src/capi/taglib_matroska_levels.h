@@ -15,6 +15,10 @@
  * bytes. Tags that a save writes have the name too, and are not left to be told apart so
  * (settled_levels()).
  *
+ * A copy of a file by FFmpeg has all fields in one tag, those of a level with a name as NAME/FIELD,
+ * such as ALBUM/TITLE. uncopied_levels() makes the tags of them that the file had. Only the fields
+ * of a movie stay as they are where a song could have the same (is_clear()).
+ *
  * DELETE this when tests/matroska-album.test.ts passes without it.
  */
 #ifndef TAGLIB_MATROSKA_LEVELS_H
@@ -29,6 +33,9 @@
 #include <matroskatag.h>
 
 #include <algorithm>
+#include <iterator>
+#include <map>
+#include <optional>
 #include <set>
 #include <vector>
 
@@ -183,19 +190,160 @@ struct LeveledTags {
     }
 };
 
+/** What FFmpeg makes one name of: that of a level, and that of a field. */
+struct CopiedName {
+    TagLib::String level;
+    TagLib::String field;
+};
+
+inline std::optional<CopiedName> copied_name(const TagLib::String& name) {
+    static const char* const kLevels[] = {"ALBUM",   "OPERA", "CONCERT", "MOVIE",
+                                          "EPISODE", "TRACK", "SONG"};
+    const int at = name.find("/");
+    // With another one behind, it was a field inside of a field.
+    if (at < 0 || at + 1 == static_cast<int>(name.size()) || name.find("/", at + 1) >= 0) return {};
+    const TagLib::String level = name.substr(0, at);
+    const bool isLevel = std::any_of(std::begin(kLevels), std::end(kLevels),
+                                     [&](const char* each) { return level == each; });
+    if (!isLevel) return {};
+    return CopiedName{level, name.substr(at + 1)};
+}
+
+/** A field, by what is \a inside of it, with another \a name. */
+inline ByteVector renamed(const std::vector<Part>& inside, const TagLib::String& name) {
+    ByteVector body;
+    for (const Part& part : inside) {
+        if (part.id == kChecksum) continue;
+        const bool isName = part.id == kTagName;
+        body.append(isName ? element_around(kTagName, name.data(TagLib::String::UTF8)) : part.whole);
+    }
+    return element_around(kSimpleTag, body);
+}
+
+/** Whether a tag as FFmpeg writes them can have names of levels in front of its fields. */
+inline bool can_be_copy(const LevelOfTag& tag) {
+    return tag.isForAll && tag.level == 0 && tag.name.isEmpty();
+}
+
+/**
+ * \a body, the content of a Tags element, with a tag for each level that \a isMeant tells of those
+ * FFmpeg made one of, behind the others: what was set after the copy comes first.
+ */
+template <typename IsMeant>
+inline ByteVector uncopied(const ByteVector& body, IsMeant isMeant) {
+    ByteVector kept;
+    std::map<TagLib::String, ByteVector> levels;
+    for (const Part& tag : parts_of(body)) {
+        if (tag.id == kChecksum) continue;
+        ByteVector fields;
+        bool isCopy = false;
+        if (can_be_copy(level_of(tag))) {
+            for (const Part& part : parts_of(tag.body)) {
+                if (part.id == kChecksum || part.id == kTargets) continue;
+                const std::vector<Part> inside = parts_of(part.body);
+                const auto copied = part.id == kSimpleTag && has_text(inside)
+                                        ? copied_name(text_of(inside, kTagName))
+                                        : std::nullopt;
+                const bool isThis = copied && isMeant(copied->level);
+                if (isThis) levels[copied->level].append(renamed(inside, copied->field));
+                else fields.append(part.whole);
+                isCopy = isCopy || isThis;
+            }
+        }
+        if (!isCopy) kept.append(tag.whole);
+        else if (!fields.isEmpty()) kept.append(tag_for(tag, {}, fields));
+    }
+    if (levels.empty()) return body;
+    for (const auto& [name, fields] : levels) {
+        ByteVector level = element_around(kLevelName, name.data(TagLib::String::UTF8));
+        if (name == "TRACK" || name == "SONG") {
+            const ByteVector number(1, static_cast<char>(SimpleTag::TargetTypeValue::Track));
+            level = element_around(kLevel, number) + level;
+        }
+        kept.append(element_around(kTag, element_around(kTargets, level) + fields));
+    }
+    return kept;
+}
+
+/**
+ * Whether the fields that \a body has for the \a movie, a level, can only be meant for the file.
+ * FFmpeg leaves out which level had no name, and has its title in the \a header. So where a song has
+ * a title or an artist of its own, those of its movie would be taken for more of them.
+ */
+inline bool is_clear(const ByteVector& body, const char* movie, const TagLib::String& header) {
+    const LeveledTags tags(body);
+    std::set<TagLib::String> ofMovie;
+    std::set<TagLib::String> others;
+    bool hasSongTitle = false;
+    for (const LevelOfTag& tag : tags.levels) {
+        const bool isAlbum = tag.level == SimpleTag::TargetTypeValue::Album ||
+                             LeveledTags::is_named_album(tag);
+        const bool isMovie = tag.level == 0 && (tag.name == "MOVIE" || tag.name == "EPISODE");
+        if (!tag.isForAll || isAlbum || isMovie) continue;
+        hasSongTitle = hasSongTitle ||
+                       (tag.level == SimpleTag::TargetTypeValue::Track && tag.has("TITLE"));
+        for (const TagLib::String& name : tag.fields) {
+            const auto copied = can_be_copy(tag) ? copied_name(name) : std::nullopt;
+            if (!copied) others.insert(name);
+            else if (copied->level == movie) ofMovie.insert(copied->field);
+        }
+    }
+    // It is then told from the song as an album is.
+    if (hasSongTitle && ofMovie.count("TITLE") != 0) return true;
+    if (std::any_of(ofMovie.begin(), ofMovie.end(), [&](const TagLib::String& name) {
+            return goes_by_level(name) && others.count(name) != 0;
+        })) {
+        return false;
+    }
+    if (header.isEmpty() || ofMovie.count("TITLE") == 0) return true;
+    const ByteVector own = uncopied(body, [&](const TagLib::String& level) {
+        return level == movie;
+    });
+    return titles_of(read_tags(own)).contains(header);
+}
+
+/** \a body, the content of a Tags element, with the tags that FFmpeg made one of. */
+inline ByteVector uncopied_levels(const ByteVector& body, const TagLib::String& header) {
+    ByteVector changed = uncopied(body, [](const TagLib::String& level) {
+        return level != "MOVIE" && level != "EPISODE";
+    });
+    for (const char* movie : {"MOVIE", "EPISODE"}) {
+        if (!is_clear(changed, movie, header)) continue;
+        changed = uncopied(changed, [&](const TagLib::String& level) { return level == movie; });
+    }
+    return changed;
+}
+
+/**
+ * \a body, the content of a Tags element after an edit, where the names that uncopied_levels() left
+ * alone stay so: another title could make them clear, and they would become other fields.
+ */
+inline ByteVector with_names_kept(const ByteVector& body) {
+    const ByteVector changed = LeveledTags(body).changed(
+        [](const LevelOfTag& tag) {
+            return can_be_copy(tag) &&
+                   std::any_of(tag.fields.begin(), tag.fields.end(),
+                               [](const TagLib::String& name) { return copied_name(name); });
+        },
+        [](const Part& tag) { return with_level(tag, SimpleTag::TargetTypeValue::Track); });
+    return changed.isEmpty() ? body : changed;
+}
+
 /**
  * \a body, the content of a Tags element, with the number of each level that it implies. As it is
- * where TagLib would read more fields then, or less, as damage can have it.
+ * where TagLib would read more fields then, or less, as damage can have it. The \a header is the title
+ * in that of the file.
  */
-inline ByteVector with_levels(const ByteVector& body) {
-    const LeveledTags tags(body);
-    const ByteVector changed = tags.changed(
+inline ByteVector with_levels(const ByteVector& body, const TagLib::String& header) {
+    const ByteVector parted = uncopied_levels(body, header);
+    const LeveledTags tags(parted);
+    const ByteVector leveled = tags.changed(
         [&](const LevelOfTag& tag) {
             return LeveledTags::is_named_album(tag) || tags.is_implied_album(tag);
         },
         [](const Part& tag) { return with_level(tag, SimpleTag::TargetTypeValue::Album); });
-    const bool isSame =
-        changed.isEmpty() || read_tags(changed).size() != read_tags(body).size();
+    const ByteVector& changed = leveled.isEmpty() ? parted : leveled;
+    const bool isSame = changed == body || read_tags(changed).size() != read_tags(body).size();
     return isSame ? body : changed;
 }
 
@@ -220,8 +368,9 @@ inline ByteVector named_levels(const ByteVector& body, bool canBeMovie) {
     return changed.isEmpty() ? body : changed;
 }
 
-/** \a body, the content of a Tags element after an edit, with its levels as they are read now. */
-inline ByteVector settled_levels(const ByteVector& body, bool canBeMovie) {
+/** \a edited, the content of a Tags element, with its levels as they are read now. */
+inline ByteVector settled_levels(const ByteVector& edited, bool canBeMovie) {
+    const ByteVector body = with_names_kept(edited);
     const LeveledTags tags(body);
     const ByteVector songs = tags.changed(
         [&](const LevelOfTag& tag) { return tags.is_implied_album(tag); },
@@ -266,11 +415,11 @@ inline void read_matroska_levels(TagLib::File* file, const ebml_detail::Matroska
     const SimpleTagsList fields = tag->simpleTagsList();
     const bool isOpen = std::any_of(fields.begin(), fields.end(), [](const SimpleTag& field) {
         return field.targetTypeValue() == SimpleTag::TargetTypeValue::None &&
-               goes_by_level(field.name());
+               (goes_by_level(field.name()) || copied_name(field.name()));
     });
     if (!isOpen) return;
     const ByteVector body = whole_tags(file, layout, tag);
-    const ByteVector leveled = with_levels(body);
+    const ByteVector leveled = with_levels(body, header_title(*matroska));
     if (leveled == body) return;
     const SimpleTagsList read = read_tags(leveled);
     if (read.size() != fields.size()) return;

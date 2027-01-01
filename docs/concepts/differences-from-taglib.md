@@ -1307,7 +1307,7 @@ that to the new file.
 number. New tags for an album have both, and an edit of the tags adds what is missing. In a file with
 video, where level 50 can be a movie, it adds the name only if it changes the album or its artist, or
 if the file also has a tag with a title for a song. A cover that FFmpeg copied from an MP3 counts as
-video.
+video. In a copy by FFmpeg, where TagLib shows fields such as `ALBUM/TITLE`, the album is read too.
 See [Files with multiple tags](./files-with-multiple-tags.md#the-album-in-a-matroska-file).
 
 **Tests.** `tests/matroska-album.test.ts`.

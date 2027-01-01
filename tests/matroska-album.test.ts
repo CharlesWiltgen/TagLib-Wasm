@@ -5,6 +5,11 @@
  *
  * album-mkvmerge.mka is a file that TagLib-Wasm tagged before it wrote the name, after mkvmerge 104.
  * Its first tag states level 30, and the second none.
+ *
+ * album-ffmpeg-copy.mka is a copy by FFmpeg 9.1 (-c copy) of a file with a tag for the album and
+ * one for the song, both with the name of their level. FFmpeg puts that in front of each field,
+ * such as ALBUM/TITLE, and all into one tag. film-ffmpeg-copy.mka is one of a file with a tag for a
+ * movie, and one for a song without the name of its level: the title of that went to the header.
  */
 import { readFile } from "node:fs/promises";
 import { describe, expect, it } from "vite-plus/test";
@@ -12,6 +17,8 @@ import { type AudioFile, TagLib } from "../src/taglib.ts";
 
 const FOLDER = "tests/test-files/matroska";
 const merged = await readFile(`${FOLDER}/album-mkvmerge.mka`);
+const copied = await readFile(`${FOLDER}/album-ffmpeg-copy.mka`);
+const filmCopied = await readFile(`${FOLDER}/film-ffmpeg-copy.mka`);
 const byFfmpeg = await readFile(`${FOLDER}/header-title-ffmpeg.mka`);
 const recording = await readFile(`${FOLDER}/live-chrome.webm`);
 
@@ -332,7 +339,164 @@ describe.each(["wasi", "emscripten"] as const)(
       if ("album" in edit) expect(after).not.toHaveProperty("album");
     });
 
+    it("is read from a copy by FFmpeg as from the file itself", async () => {
+      expect(await read(copied)).toEqual({
+        ...BOTH,
+        discNumber: ["1"],
+        genre: ["Pop"],
+        trackNumber: ["3"],
+        // It is none that TagLib can show in the file either.
+        "ALBUM/ARTIST/SORT_WITH": ["Band, The"],
+      });
+    });
+
+    it("is edited in a copy by FFmpeg", async () => {
+      const saved = await edited(copied, (file) =>
+        file.setProperties({ title: ["New"], album: ["More"], genre: [] }),
+      );
+      expect(tagsIn(saved)).toEqual(
+        expect.arrayContaining([
+          [50, "ALBUM", { TITLE: "More", ARTIST: "Band", PART_NUMBER: "1" }],
+          [30, "TRACK", { TITLE: "New", ARTIST: "Ann", PART_NUMBER: "3" }],
+        ]),
+      );
+      const names = tagsIn(saved).flatMap(([, , fields]) =>
+        Object.keys(fields as Fields),
+      );
+      expect(names.filter((name) => name.includes("/"))).toEqual([
+        "ALBUM/ARTIST/SORT_WITH",
+      ]);
+    });
+
+    it("is not taken for the title of a movie in a copy by FFmpeg", async () => {
+      const file = fileWith(
+        tagFor([], { "MOVIE/TITLE": "Film", "MOVIE/ARTIST": "Act" }),
+      );
+      expect(await read(file)).toEqual({ title: ["Film"], artist: ["Act"] });
+      const saved = await edited(file, (each) =>
+        each.setProperty("title", "New"),
+      );
+      expect(tagsIn(saved)).toEqual([
+        [undefined, "MOVIE", { TITLE: "New", ARTIST: "Act" }],
+      ]);
+    });
+
+    it("keeps the name of the level of a song in a copy by FFmpeg", async () => {
+      const file = fileWith(
+        tagFor([], {
+          "MOVIE/TITLE": "Film",
+          "SONG/TITLE": "Tune",
+          "SONG/ARTIST": "Ann",
+        }),
+      );
+      expect(await read(file)).toEqual({
+        album: ["Film"],
+        title: ["Tune"],
+        artist: ["Ann"],
+      });
+      const saved = await edited(file, (each) =>
+        each.setProperty("genre", "Pop"),
+      );
+      expect(tagsIn(saved)).toEqual(
+        expect.arrayContaining([
+          [30, "SONG", expect.objectContaining({ TITLE: "Tune" })],
+        ]),
+      );
+    });
+
+    it.each([
+      ["the title of the movie", ["Film"]],
+      ["no title", []],
+    ])("leaves a movie its title, with an edit to %s", async (_, title) => {
+      const file = Buffer.from(filmCopied);
+      file.write("PEOPLE", file.indexOf("MOVIE/ARTIST") + "MOVIE/".length);
+      const { title: before, ...others } = await read(file);
+      expect(before).toEqual(["Tune"]);
+      expect(others["MOVIE/TITLE"]).toEqual(["Film"]);
+      const saved = await edited(file, (each) => each.setProperties({ title }));
+      expect(await read(saved)).toEqual(
+        title.length ? { ...others, title } : others,
+      );
+    });
+
+    it("comes first where it was set after the copy, and an edit reaches both", async () => {
+      const file = fileWith(
+        tagFor([], { "ALBUM/TITLE": "Old", ARTIST: "Ann" }),
+        tagFor([level(50)], { TITLE: "New" }),
+      );
+      expect(await read(file)).toEqual({
+        album: ["New", "Old"],
+        artist: ["Ann"],
+      });
+      const saved = await edited(file, (each) =>
+        each.setProperties({ album: [] }),
+      );
+      expect(tagsIn(saved)).toEqual([
+        [undefined, undefined, { ARTIST: "Ann" }],
+      ]);
+    });
+
     // Those from here on hold without the fix as well: it must not reach too far.
+    const FILM = { "MOVIE/TITLE": ["Film"], "MOVIE/ARTIST": ["Act"] };
+    it.each([
+      ["another title", { title: ["New"] }],
+      ["the title of the movie", { title: ["Film"] }],
+      ["no title", { title: [] }],
+      ["another artist", { artist: ["New"] }],
+      ["no artist", { artist: [] }],
+      ["a genre", { genre: ["Pop"] }],
+    ])(
+      "does not give a song the fields of its movie, with an edit to %s",
+      async (_, edit) => {
+        const before = await read(filmCopied);
+        expect(before).toEqual(
+          expect.objectContaining({
+            title: ["Tune"],
+            artist: ["Ann"],
+            ...FILM,
+          }),
+        );
+        const saved = await edited(filmCopied, (file) =>
+          file.setProperties(edit),
+        );
+        const expected = Object.entries({ ...before, ...edit }).filter(
+          ([, each]) => each.length,
+        );
+        expect(await read(saved)).toEqual(Object.fromEntries(expected));
+      },
+    );
+
+    it("is not parted from the title of its movie where the header has the same", async () => {
+      const file = Buffer.from(filmCopied);
+      file.write("Film", file.indexOf("Tune"));
+      const properties = await read(file);
+      expect(properties).toEqual(
+        expect.objectContaining({
+          title: ["Film"],
+          artist: ["Ann"],
+          "MOVIE/ARTIST": ["Act"],
+        }),
+      );
+    });
+
+    it.each([
+      ["beside other tags", merged],
+      ["in a file without tags", recording],
+      ["beside a tag by FFmpeg", byFfmpeg],
+    ])(
+      "is not made of a field that is named like a copy, %s",
+      async (_, file) => {
+        const saved = await edited(file, (each) =>
+          each.setProperties({ "ALBUM/TITLE": ["X"], "MOVIE/ARTIST": ["Y"] }),
+        );
+        expect(await read(saved)).toEqual({
+          ...(await read(file)),
+          "ALBUM/TITLE": ["X"],
+          "MOVIE/ARTIST": ["Y"],
+        });
+      },
+    );
+
     it("is not taken from a tag that shares only the artist", async () => {
       // By mkvpropedit, and then with a second artist by 3.0.3.
       const file = fileWith(
@@ -380,6 +544,18 @@ describe.each(["wasi", "emscripten"] as const)(
       ).toHaveLength(1);
     });
 
+    it.each([
+      ["one track", tagFor([FOR_TRACK], { "ALBUM/TITLE": "Hits" }), {}],
+      [
+        "an unknown level",
+        tagFor([], { "MY/TITLE": "Hits" }),
+        { "MY/TITLE": ["Hits"] },
+      ],
+      ["nothing", tagFor([], { "ALBUM/": "Hits" }), { "ALBUM/": ["Hits"] }],
+    ])("is not read from a name for %s", async (_, tag, expected) => {
+      expect(await read(fileWith(tag))).toEqual(expected);
+    });
+
     it("is not the title of a movie without a number", async () => {
       const file = fileWith(tagFor([named("MOVIE")], { TITLE: "Film" }));
       expect(await read(file)).toEqual({ title: ["Film"] });
@@ -407,6 +583,7 @@ describe.each(["wasi", "emscripten"] as const)(
     it.each([
       ["mkvmerge", merged],
       ["FFmpeg", byFfmpeg],
+      ["FFmpeg, a copy", copied],
     ])("stays as it is without an edit: %s", async (_, bytes) => {
       const saved = await edited(bytes, (file) =>
         file.setProperties(file.properties()),

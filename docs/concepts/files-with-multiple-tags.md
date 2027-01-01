@@ -178,6 +178,11 @@ their fields: a `TITLE` for the album is its name. Not every program states whic
   never taken for the album's: its title is another.
 - The same goes for a tag that is only named `MOVIE` or `EPISODE`: its title is shown as the title,
   unless the file also has one for a song.
+- FFmpeg copies all tags to one, and puts the name of the level in front of each field, such as
+  `ALBUM/TITLE`, `TRACK/TITLE` or `MOVIE/TITLE`. Those for an album, a song or a movie are shown
+  without it, each as what it is. If an album was set after the copy, both are shown, the newer one
+  first, and an edit reaches both. The fields of a movie keep names such as `MOVIE/TITLE` if the file
+  also has another title, artist or number without such a name, which can be those of a song.
 - Fields that TagLib only knows for a song, such as the genre, are shown from either tag.
 - An edit of the tags writes down what was missing. In a file with video, it adds the name `ALBUM`
   only if it changes the album or its artist, or if a tag for the song has a title too. Without an

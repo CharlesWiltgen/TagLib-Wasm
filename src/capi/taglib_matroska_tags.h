@@ -328,11 +328,16 @@ inline MatroskaPlan plan_matroska(TagLib::File* file) {
             const ByteVector whole =
                 merged.older.empty() ? plan.before : element_around(kTags, merged.body);
             const ByteVector body = parts_of(whole).front().body;
-            const ByteVector leveled = with_levels(body);
+            const ByteVector leveled = with_levels(body, header_title(*plan.file));
             const bool isLeveled = leveled != body;
             const ByteVector start = isLeveled ? element_around(kTags, leveled) : whole;
             divide_title(plan, read_tags(leveled));
             plan.after = tags_after(start, plan.fields, has_video(file, plan.layout));
+            if (plan.headerTitle && !plan.after.isEmpty()) {
+                const ByteVector now = parts_of(plan.after).front().body;
+                const ByteVector kept = with_names_kept(now);
+                if (kept != now) plan.after = element_around(kTags, kept);
+            }
             // Only an edit states the levels in the file.
             if (isLeveled && plan.after == start) plan.after = with_sizes(whole);
             if (plan.after == whole && !merged.isRepaired) {
