@@ -65,7 +65,7 @@ import { TagLib } from "npm:taglib-wasm";
 const taglib = await TagLib.initialize({
   // The version that you installed
   wasmUrl:
-    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.3/dist/taglib-web.wasm",
+    "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.4/dist/taglib-web.wasm",
 });
 
 using file = await taglib.open("audio.mp3");
@@ -181,7 +181,7 @@ async function initializeTagLib(): Promise<TagLib> {
   return await TagLib.initialize({
     // The version that you installed
     wasmUrl:
-      "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.3/dist/taglib-web.wasm",
+      "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.4/dist/taglib-web.wasm",
   });
 }
 
@@ -329,7 +329,7 @@ Support runtime configuration:
 // The version that you installed
 const WASM_URL =
   Deno.env.get("TAGLIB_WASM_URL") ||
-  "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.3/dist/taglib-web.wasm";
+  "https://cdn.jsdelivr.net/npm/taglib-wasm@3.0.4/dist/taglib-web.wasm";
 ```
 
 ## Comparison Table
